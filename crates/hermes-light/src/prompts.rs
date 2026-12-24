@@ -223,14 +223,25 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = result {
-            if let Some(ui) = self.prompt_ui.get_mut(id) {
-                ui.sending = false;
+        let secret =
+            self.transcript.prompts().iter().any(|p| p.id == id && matches!(p.kind, PromptKind::Secret { .. }));
+        match (result, self.prompt_ui.get_mut(id)) {
+            // A password must not stay in the field until the server takes the card away.
+            (Ok(()), Some(ui)) if secret => {
+                for field in &ui.fields {
+                    field.update(cx, |field, cx| field.set_value("", window, cx));
+                }
             }
-            if error.reason() == "stale_generation" {
-                self.load(window, cx);
-            } else {
-                toast(&error, t("approval.send_failed"), window, cx);
+            (Ok(()), _) => {}
+            (Err(error), ui) => {
+                if let Some(ui) = ui {
+                    ui.sending = false;
+                }
+                if error.reason() == "stale_generation" {
+                    self.load(window, cx);
+                } else {
+                    toast(&error, t("approval.send_failed"), window, cx);
+                }
             }
         }
         cx.notify();
