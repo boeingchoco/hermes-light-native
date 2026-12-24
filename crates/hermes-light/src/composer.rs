@@ -639,7 +639,22 @@ fn as_png(file: LocalFile, svg: &SvgRenderer) -> LocalFile {
     }
 }
 
+/// The renderer opens every file that a drawing names. Such a name can mean another computer, and Windows
+/// signs in there with the account of the user.
+fn stands_alone(svg: &[u8]) -> bool {
+    let Ok(svg) = std::str::from_utf8(svg) else { return false };
+    let inside = |rest: &str| {
+        let value = rest.trim_start().strip_prefix('=').map(str::trim_start).unwrap_or_default();
+        ["\"#", "'#", "\"data:", "'data:"].iter().any(|start| value.starts_with(start))
+    };
+    // An entity can hold such a name in pieces.
+    !svg.contains("<!ENTITY") && svg.split("href").skip(1).all(inside)
+}
+
 fn drawn(bytes: &[u8], svg: &SvgRenderer) -> Option<image::DynamicImage> {
+    if !stands_alone(bytes) {
+        return None;
+    }
     let drawn = svg.render_single_frame(bytes, 1.).ok()?;
     let (size, mut pixels) = (drawn.size(0), drawn.as_bytes(0)?.to_vec());
     // GPUI has BGRA.
@@ -738,6 +753,19 @@ mod tests {
             assert_eq!((broken.name.as_str(), broken.is_image()), ("broken.bin", false));
         }
         assert!(as_png(file("a.jpg", "image/jpeg", b"as it is"), &svg()).is_image());
+    }
+
+    #[test]
+    fn a_drawing_that_names_a_file_is_not_drawn() {
+        let is_drawn = |start: &str, body: &str| {
+            let names = r#"xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink""#;
+            let drawing = format!(r#"{start}<svg {names} width="4" height="2">{body}</svg>"#);
+            as_png(file("a.svg", "image/svg+xml", drawing.as_bytes()), &svg()).is_image()
+        };
+        assert!(!is_drawn("", r#"<image href="\\\\server\\share\\a.png"/>"#));
+        assert!(!is_drawn("", r#"<image x:href = '/home/a.png'/>"#));
+        assert!(!is_drawn(r##"<!DOCTYPE svg [<!ENTITY i "<image hr&#101;f='/home/a.png'/>">]>"##, "&i;"));
+        assert!(is_drawn("", r##"<rect id="r" width="4" height="2"/><use x:href="#r"/><image href="data:,"/>"##));
     }
 
     #[test]
