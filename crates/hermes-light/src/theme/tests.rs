@@ -6,7 +6,7 @@ use super::model::{Colors, Theme};
 use super::registry::{Themes, built_in};
 use super::saved::Saved;
 use super::{Place, State, from_package, from_text, skin};
-use hermes_client::marketplace::Package;
+use hermes_client::marketplace::{MAX_FILE, Package};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
@@ -60,6 +60,8 @@ fn a_file_of_vs_code_gives_the_same_theme() {
     // The desktop app takes these for comments.
     let strings = r##"{"name": "a // b /* c */", "colors": {"editor.background": "#fff",}}"##;
     assert_eq!(from_text(strings).unwrap().label, "a // b /* c */");
+    let long = |spaces| format!("{{{}\"colors\": {{\"editor.background\": \"#fff\"}}}}", " ".repeat(spaces));
+    assert!(from_text(&long(1000)).is_some() && from_text(&long(MAX_FILE)).is_none());
     for junk in ["", "[]", "{", "{\"name\": \"x\"}", "{\"colors\": []}", "<html>", "\"colors\""] {
         assert!(from_text(junk).is_none(), "{junk:?}");
     }

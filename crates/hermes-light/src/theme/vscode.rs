@@ -2,14 +2,17 @@
 
 use super::color::{BLACK, Rgb, hex};
 use super::model::{Colors, Theme, is_dark};
-use hermes_client::marketplace::Package;
+use hermes_client::marketplace::{MAX_FILE, Package};
 use serde_json::{Map, Value};
 
 /// What the description of a theme from the Marketplace starts with. The id of the extension follows.
 const FROM: &str = "VS Code · ";
 
-/// One file, for both modes.
+/// One file, for both modes. It takes as much work as it is long, so not on the thread of the window.
 pub fn from_text(text: &str) -> Option<Theme> {
+    if text.len() > MAX_FILE {
+        return None;
+    }
     let raw = parse(text)?;
     let (colors, _) = convert(&raw)?;
     let label = raw["name"].as_str().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("VS Code Theme");

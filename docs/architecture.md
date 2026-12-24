@@ -78,7 +78,8 @@ the user. A change that comes later does, as the user, or Hermes on their behalf
 skin (`customCSS`) needs a browser engine and is ignored.
 
 `hermes-client::marketplace` downloads extensions from the VS Code Marketplace, only when the user asks. It reads the theme
-files in memory and never runs or stores anything else of them.
+files in memory and never runs or stores anything else of them. The limits are those of the desktop app: 40 MiB for the
+package, 64 theme files, 16 MiB for each and 64 MiB for all of them. A pasted or opened theme has at most 16 MiB too.
 
 `tools/themes.mjs` makes `assets/themes.json` from the sources of the desktop app.
 

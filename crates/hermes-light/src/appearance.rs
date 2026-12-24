@@ -20,7 +20,6 @@ use std::time::Duration;
 
 /// The pointer has to rest on a theme before the whole window changes.
 const REST: Duration = Duration::from_millis(120);
-const MAX_FILE: u64 = 4 << 20;
 
 /// A theme in the grid, with the colours of its picture.
 struct Card {
@@ -174,9 +173,24 @@ impl AppearancePage {
         cx.notify();
     }
 
-    fn paste(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-        self.add(theme::from_text(&text), cx);
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        self.read(|| text, window, cx);
+    }
+
+    /// Reads a theme beside the window: it can be a large one, or no theme at all.
+    fn read(
+        &mut self,
+        text: impl FnOnce() -> Option<String> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let theme = cx.background_spawn(async move { theme::from_text(&text()?) });
+        cx.spawn_in(window, async move |this, cx| {
+            let theme = theme.await;
+            let _ = this.update(cx, |this, cx| this.add(theme, cx));
+        })
+        .detach();
     }
 
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -189,8 +203,7 @@ impl AppearancePage {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let theme = cx.background_spawn(async move { theme::from_text(&read_text(path)?) }).await;
-            let _ = this.update(cx, |this, cx| this.add(theme, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.read(|| read_text(path), window, cx));
         })
         .detach();
     }
@@ -498,7 +511,7 @@ impl AppearancePage {
                     .child(
                         framed_button("paste-theme", cx)
                             .label(t("theme.paste"))
-                            .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.paste(window, cx))),
                     )
                     .child(
                         framed_button("open-theme", cx)
@@ -652,7 +665,8 @@ fn refused(error: &Error) -> String {
 fn read_text(path: PathBuf) -> Option<String> {
     let mut text = String::new();
     let file = std::fs::File::open(path).ok()?;
-    file.take(MAX_FILE).read_to_string(&mut text).ok()?;
+    // One byte more than a theme may have tells that it is too long.
+    file.take(marketplace::MAX_FILE as u64 + 1).read_to_string(&mut text).ok()?;
     Some(text)
 }
 
