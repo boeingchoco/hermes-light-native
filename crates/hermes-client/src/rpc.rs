@@ -538,6 +538,8 @@ impl Driver {
             Command::Close { id } => return self.close(&id),
             Command::Reconnect => return self.reconnect(),
             Command::Nudge => return self.nudge(),
+            // Every request that is refused says so.
+            Command::SignedOut if matches!(self.stopped(), Some(Error::SignInRequired)) => return,
             Command::SignedOut => return self.down(Error::SignInRequired),
             Command::Open { key, reply } => return self.open(key, reply),
             Command::Watch { profiles } => {

@@ -512,3 +512,17 @@ async fn coming_back_to_the_window_ends_an_ordinary_wait() {
     client.nudge();
     socket.request("gateway.ping").await;
 }
+
+#[tokio::test]
+async fn the_end_of_the_login_is_reported_once() {
+    let gateway = Gateway::with_rest(|_, _| (401, json!({"detail": "Unauthorized"}))).await;
+    let (client, mut events) = gateway.client();
+    let (first, second) = tokio::join!(client.get("/api/profiles"), client.get("/api/profiles"));
+    assert_eq!((reason(first), reason(second)), ("sign_in_required".into(), "sign_in_required".into()));
+    settle().await;
+    let mut ends = 0;
+    while let Some(state) = events.waiting_state() {
+        ends += usize::from(state == ConnState::SignInRequired);
+    }
+    assert_eq!(ends, 1);
+}
