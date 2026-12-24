@@ -285,6 +285,25 @@ fn a_view_that_is_too_big_is_cut_and_the_rest_stays() {
     assert!(frame.missing.iter().any(|m| m == "large view"));
 }
 
+/// The documentation of the full app tells plugins to ask for these with `typeof` or `?.`. What it promises to be there
+/// refuses with the answer that it documents.
+#[test]
+fn a_plugin_that_asks_first_finds_its_other_way() {
+    let e = engine(
+        r#"export default {id:'test',register(ctx){
+          const absent=[ctx.onRequest,ctx.pet,ctx.preview,ctx.files,sdk.host.retainProfileSocket]
+          const refused=[ctx.runAction('view.showBrowser').ok,ctx.listActions().length,typeof ctx.socket('/x',()=>{})]
+          ctx.register({id:'a',area:'composer.top',
+            render:()=>h('b',{},absent.every(v=>v===undefined)?refused.join():'stub')})
+          ctx.onRequest('foo',()=>{})
+        }}"#,
+    );
+    let frame = turn(&e, json!({}));
+    assert!(find(frame.tree.as_ref().unwrap(), "b", "false,0,function").is_some(), "{:?}", frame.tree);
+    assert!(frame.missing.contains(&"ctx.onRequest".into()));
+    assert!(frame.errors.iter().any(|e| e.contains("TypeError")), "a call without asking: {:?}", frame.errors);
+}
+
 #[test]
 fn a_name_that_is_not_there_can_be_asked_for() {
     let e = engine(

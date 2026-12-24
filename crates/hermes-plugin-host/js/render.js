@@ -152,7 +152,7 @@ function context(id) {
       return track(()=>all.forEach(off=>off()))
     },
     onDispose:fn=>{track(fn)},onEvent:(type,fn)=>track(api.ctx.onEvent(type,fn)),
-    onRequest:()=>{missing('ctx.onRequest');return noop},
+    // For these a refusal is a normal answer: the full app gives none on some servers either.
     socket:()=>{missing('ctx.socket');return noop},
     runAction:id=>{missing('ctx.runAction');return {ok:false,reason:'unavailable',error:`${id} is not available in this app`}},listActions:()=>[],
     // These end with the plugin.
