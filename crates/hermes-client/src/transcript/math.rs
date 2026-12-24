@@ -450,6 +450,7 @@ mod tests {
             ("```\n$$ x\n```\n\n$x$", "```\n$$ x\n```\n\n⟨x⟩"),
             // A line without the marks of the list ends the table, and what follows is code.
             ("- a\n  |-|\nb\n    - $x$", "- a\n  |-|\nb\n    - $x$"),
+            ("> a\n> |-|\n.`- a|b\n  -|-\n$x$`", "> a\n> |-|\n.`- a|b\n  -|-\n$x$`"),
         ]);
     }
 
@@ -491,7 +492,14 @@ mod tests {
 
     #[test]
     fn a_text_that_the_parser_cannot_read_stays_as_it_is() {
-        for text in ["$$x$$\n=\n=\n$y$\n-", "--\n=\n=\n$$y$$\n=", "[a]:.\n-\n$x$\n-", "a\n===\n---\n$x$\n==="] {
+        for text in [
+            "$$x$$\n=\n=\n$y$\n-",
+            "--\n=\n=\n$$y$$\n=",
+            "[a]:.\n-\n$x$\n-",
+            "a\n===\n---\n$x$\n===",
+            "$x$\n\n- a\n  |-|\n>   `",
+            "$x$\n\n> a\n> |-|\n+ ><b title=",
+        ] {
             assert_eq!(read(text, false), text);
         }
         check(&[("a\n===\n$x$\n---\n$y$", "a\n===\n⟨x⟩\n---\n⟨y⟩"), ("a\n---\n\n---\n\n$x$", "a\n---\n\n---\n\n⟨x⟩")]);
