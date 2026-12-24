@@ -665,7 +665,7 @@ fn what_the_server_could_not_store_stays_in_its_place() {
 
     // The disk was full: only the event has the answer.
     let full = json!({"status": "complete", "outcome": "completed", "text": "답 b", "warning": "디스크가 가득 찼어요",
-                      "failure_reason": "disk_full"});
+                      "unsaved": "disk_full"});
     ask(&mut s, 2, "b", full);
     let kept = ["첫 질문", "첫 답", "질문 b", "답 b", "(디스크가 가득 찼어요)"];
     assert_eq!(words(&s), kept);
@@ -690,6 +690,62 @@ fn what_the_server_could_not_store_stays_in_its_place() {
     assert_eq!(words(&s), [&kept[..], &["질문 d", "답 d"]].concat());
     s.load(vec![], &Value::Null, &[]);
     assert!(s.rows.is_empty());
+}
+
+#[test]
+fn an_answer_the_server_could_not_store_stays_even_in_a_new_chat() {
+    // The store was locked at the end: the question and the step are stored, the answer is not.
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    s.apply(&e("message.interim", json!({"text": "볼게", "already_streamed": false, "segment": 0})));
+    s.apply(&e("tool.start", json!({"tool_id": "c", "name": "terminal", "args": {"command": "ls"}})));
+    s.apply(&e("tool.complete", json!({"tool_id": "c", "result": "{\"output\":\"a\",\"exit_code\":0}"})));
+    s.apply(&e("message.delta", json!({"text": "다 봤어", "segment": 1, "offset": 0})));
+    let end = json!({"status": "complete", "outcome": "completed", "text": "다 봤어", "unsaved": "locked", "warning": "저장 못 함"});
+    s.apply(&e("message.complete", end));
+    let call = json!([{"id": "c", "function": {"name": "terminal", "arguments": "{\"command\":\"ls\"}"}}]);
+    s.reconcile(vec![
+        json!({"id": 1, "role": "assistant", "content": "볼게", "display_commentary": ["먼저"], "tool_calls": call}),
+        json!({"id": 2, "role": "tool", "tool_call_id": "c", "content": "{\"output\":\"a\",\"exit_code\":0}"}),
+    ]);
+    assert_eq!(s.texts(), ["먼저", "볼게", "다 봤어"], "stored commentary must not take the place of the answer");
+    assert!(matches!(&s.rows.last().unwrap().kind, RowKind::Notice { title, .. } if title == "저장 못 함"));
+
+    // Nothing at all is stored: the message can be sent again from what is on the screen.
+    let mut s = Shadow::default();
+    let changes = s.transcript.local_send("a", "질문", vec![]);
+    s.check(&changes);
+    s.apply(&e(
+        "session.info",
+        json!({"running": true, "pending": [{"input_id": "a", "status": "started", "text": "질문"}]}),
+    ));
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    s.apply(&e("message.complete", json!({"status": "error", "outcome": "failed", "text": "실패"})));
+    assert!(s.reconcile(vec![]).is_empty());
+    assert!(s.transcript.is_unsaved(s.rows[0].id));
+    let before = s.rows.clone();
+    s.load(vec![], &Value::Null, &[]);
+    assert_eq!(s.rows, before);
+}
+
+#[test]
+fn a_stored_notice_does_not_take_the_place_of_a_side_answer() {
+    let mut s = Shadow::default();
+    s.load(vec![json!({"id": 1, "role": "user", "content": "시작"})], &Value::Null, &[]);
+    s.apply(&e("btw.complete", json!({"question": "몇 시야?", "text": "세 시"})));
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    s.apply(&e("message.complete", json!({"status": "complete", "outcome": "completed", "text": "끝"})));
+    s.reconcile(vec![
+        json!({"id": 1, "role": "user", "content": "시작"}),
+        json!({"id": 2, "role": "user", "display_kind": "model_switch", "content": "", "display_metadata": {"display_text": "모델 변경"}}),
+        json!({"id": 3, "role": "assistant", "content": "끝"}),
+    ]);
+    let notices = s.rows.iter().filter_map(|r| match &r.kind {
+        RowKind::Notice { title, .. } => Some(title.as_str()),
+        _ => None,
+    });
+    let notices: HashSet<_> = notices.collect();
+    assert_eq!(notices, HashSet::from(["몇 시야?", "모델 변경"]));
 }
 
 #[test]

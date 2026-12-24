@@ -430,8 +430,9 @@ impl Transcript {
             let row = self.insert(self.turn_end(), RowKind::Notice { title: warning.into(), body: None }, out);
             self.loose.insert(row);
         }
-        // Some failed turns are not stored, and on a full disk not even the good ones.
-        if failed || p["failure_reason"] == "disk_full" {
+        // Some failed turns are not stored. `unsaved` names what kept a good answer out of the store; a
+        // full disk that is noticed only after the turn comes as `failure_reason` instead.
+        if failed || p["unsaved"].is_string() || p["failure_reason"] == "disk_full" {
             let queued = |row: &Row| matches!(&row.kind, RowKind::User(user) if user.delivery != Delivery::Sent);
             let live = self.rows.iter().skip(self.keys.len()).filter(|row| !queued(row));
             self.loose.extend(live.map(|row| row.id));

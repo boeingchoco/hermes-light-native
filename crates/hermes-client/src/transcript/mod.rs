@@ -36,7 +36,7 @@ pub struct SessionInfo {
 }
 
 /// Something that was on the screen and that the server does not store, such as the reason why it could
-/// not store the answer. It keeps its place behind the stored row `after`.
+/// not store the answer. It keeps its place behind the stored row `after`, or before all of them.
 struct Note {
     after: Option<String>,
     id: RowId,
