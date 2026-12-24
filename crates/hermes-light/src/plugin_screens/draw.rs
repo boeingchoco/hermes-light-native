@@ -467,6 +467,9 @@ impl Screens {
             d = if span == 0 { d.col_span_full() } else { d.col_span(span) };
         }
         let inner = around.within(n, style, flow);
+        if let Some(room) = least_width(&words(n), own, inner.size, around.scene.room.rem) {
+            d = d.min_w(rems(room));
+        }
         d = match (tag, flow) {
             ("table", _) => d.children(self.table(i, n, inner, window, cx)),
             (_, Flow::Grid) => self.grid(i, n, d, style, around, window, cx),
@@ -778,14 +781,10 @@ impl Screens {
         let flow = flow(n, &style);
         let around = around.within(n, &style, flow);
         let rem = around.scene.room.rem;
-        let of = |l: Option<Length>| match l {
-            Some(Length::Definite(DefiniteLength::Absolute(l))) => Some(f32::from(l.to_pixels(px(rem))) / rem),
-            _ => None,
-        };
-        if let Some(width) = of(style.base.size.width) {
+        if let Some(width) = in_rem(style.base.size.width, rem) {
             return width;
         }
-        let edge = |l: Option<DefiniteLength>| of(l.map(Into::into)).unwrap_or(0.);
+        let edge = |l: Option<DefiniteLength>| in_rem(l.map(Into::into), rem).unwrap_or(0.);
         let pad = edge(style.base.padding.left) + edge(style.base.padding.right);
         let own = match n.tag.as_str() {
             "icon" | "spinner" | "svg" | "img" => number(n, "size").unwrap_or(16.) / rem,
@@ -1025,6 +1024,25 @@ impl Screens {
     }
 }
 
+fn in_rem(length: Option<Length>, rem: f32) -> Option<f32> {
+    match length {
+        Some(Length::Definite(DefiniteLength::Absolute(l))) => Some(f32::from(l.to_pixels(px(rem))) / rem),
+        _ => None,
+    }
+}
+
+/// In rem: a mark at a corner keeps its longest word whole, however small the box is that it stands in. A browser lets
+/// it stand out there. What has a width, or both sides, has that.
+fn least_width(text: &str, style: &StyleRefinement, size: f32, rem: f32) -> Option<f32> {
+    let set = |side: Option<Length>| matches!(side, Some(Length::Definite(_)));
+    let free = style.size.width.is_none() && !(set(style.inset.left) && set(style.inset.right));
+    if style.position != Some(Position::Absolute) || !free || style.min_size.width.is_some() {
+        return None;
+    }
+    let edge = |l: Option<DefiniteLength>| in_rem(l.map(Into::into), rem).unwrap_or(0.);
+    Some((widest_word(text) * size).min(9.) + edge(style.padding.left) + edge(style.padding.right))
+}
+
 fn row_of(style: &Style) -> Style {
     let mut row = Style { inline: None, ..style.clone() };
     row.base.display = Some(Display::Flex);
@@ -1095,6 +1113,18 @@ mod tests {
             text,
             "a [x](https://e.test/p.png) &lt;img src=\"https://e.test/q\"> 1 < 2 <https://e.test> &lt;/b>"
         );
+    }
+
+    #[test]
+    fn a_mark_at_a_corner_keeps_its_words_whole() {
+        let mark = || div().absolute().right_1();
+        let least = |mut d: Div| least_width("in the corner", d.style(), 0.75, 16.);
+        let bare = least(mark()).unwrap();
+        assert!((2. ..3.).contains(&bare), "{bare}: six letters of 12 px");
+        assert_eq!(least(mark().px(px(16.))), Some(bare + 2.));
+        for other in [mark().left_0(), mark().w(px(20.)), mark().min_w_0(), div().relative().right_1(), div()] {
+            assert_eq!(least(other), None);
+        }
     }
 
     #[test]
