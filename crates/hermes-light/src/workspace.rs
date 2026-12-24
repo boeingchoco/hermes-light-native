@@ -385,9 +385,10 @@ impl Workspace {
     }
 
     /// Two views of one chat would share its events. The one on the screen stays, with the unsent words of both.
-    fn join(&mut self, adopted: &Entity<Chat>, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+    /// `false` when there is only one.
+    fn join(&mut self, adopted: &Entity<Chat>, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let same = |chat: &&Entity<Chat>| *chat != adopted && chat.read(cx).key.as_ref() == Some(key);
-        let Some(other) = self.chats.iter().find(same).cloned() else { return };
+        let Some(other) = self.chats.iter().find(same).cloned() else { return false };
         let (stays, goes) = if *adopted == self.active { (adopted, &other) } else { (&other, adopted) };
         // Not `drop_chat`: that would also end the events of the view that stays.
         self.chats.retain(|chat| chat != goes);
@@ -403,14 +404,22 @@ impl Workspace {
             if let Some(unsent) = unsent {
                 chat.give_unsent(unsent, window, cx);
             }
+            // The other view wrote its own words to the same place.
+            chat.keep(cx);
             chat.load(window, cx);
         });
+        true
     }
 
     fn on_chat(&mut self, chat: &Entity<Chat>, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            ChatEvent::Adopted(key) => {
-                self.join(chat, key, window, cx);
+            ChatEvent::Adopted { key, draft } => {
+                if !self.join(chat, key, window, cx)
+                    && let Some(draft) = draft
+                {
+                    let composer = chat.read(cx).composer.clone();
+                    composer.update(cx, |composer, cx| composer.restore(draft, Vec::new(), window, cx));
+                }
                 if *chat == self.active {
                     self.remember(Some(key.clone()), cx);
                     self.sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(key.clone()), cx));
