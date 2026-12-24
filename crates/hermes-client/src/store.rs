@@ -9,8 +9,9 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
@@ -143,21 +144,47 @@ impl Store {
     }
 }
 
-fn failed(error: std::io::Error) -> Error {
+fn failed(error: io::Error) -> Error {
     Error::Storage(error.to_string())
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Puts the finished file `temp` in the place of `path`.
+pub fn replace(temp: &Path, path: &Path) -> io::Result<()> {
+    patiently(|| fs::rename(temp, path))
+}
+
+/// Tries for half a second. A virus scanner or a backup opens a file right after it was written, and until it is
+/// done Windows refuses to write or replace it.
+fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut pauses = [10, 30, 60, 100, 300].into_iter();
+    loop {
+        let result = work();
+        match (&result, pauses.next()) {
+            (Err(error), Some(pause)) if is_held(error) => std::thread::sleep(Duration::from_millis(pause)),
+            _ => return result,
+        }
+    }
+}
+
+/// ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION. Elsewhere the numbers mean something else.
+fn is_held(error: &io::Error) -> bool {
+    cfg!(any(windows, test)) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = path.with_extension("tmp");
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temp)?;
+    let mut file = patiently(|| options.open(&temp))?;
+    // The mode above is for a new file. One that a crash left behind keeps its own.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(temp, path)
+    replace(&temp, path)
 }
 
 fn open_saved(saved: &Saved) -> Option<Connection> {
@@ -479,6 +506,33 @@ mod tests {
             let sealed = BASE64_STANDARD.decode(&saved.connections[0].secret).unwrap();
             assert!(!sealed.windows(6).any(|part| part == b"tester"));
         }
+    }
+
+    #[test]
+    fn a_file_held_by_another_program_is_written_a_moment_later() {
+        let attempts = |code: i32, held: u32| {
+            let mut count = 0;
+            let result = patiently(|| {
+                count += 1;
+                if count <= held { Err(io::Error::from_raw_os_error(code)) } else { Ok(()) }
+            });
+            (count, result.is_ok())
+        };
+        assert_eq!(attempts(32, 2), (3, true));
+        assert_eq!(attempts(5, 99), (6, false), "it does not wait for ever");
+        assert_eq!(attempts(112, 99), (1, false), "waiting does not help against a full disk");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_file_does_not_open_the_secrets_to_others() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = Folder::new();
+        let (temp, path) = (folder.0.join("connections.tmp"), folder.0.join("connections.json"));
+        fs::write(&temp, "half a file").unwrap();
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{}").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]

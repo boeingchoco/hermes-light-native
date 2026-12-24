@@ -2,6 +2,7 @@
 
 use crate::{i18n::Language, theme::Appearance};
 use gpui_kit::{App, Global};
+use hermes_client::store::replace;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -90,10 +91,7 @@ impl Env {
                 if version != NEWEST.load(Ordering::Relaxed) {
                     return; // A later edit writes everything.
                 }
-                let temp = path.with_extension("tmp");
-                if tokio::fs::write(&temp, json).await.is_ok() {
-                    let _ = tokio::fs::rename(&temp, &path).await;
-                }
+                let _ = tokio::task::spawn_blocking(move || write(&path, "tmp", &json)).await;
             });
         }
     }
@@ -106,11 +104,15 @@ pub fn save_now(cx: &App) {
         // An older write must not come after this one.
         NEWEST.fetch_add(1, Ordering::Relaxed);
         let _guard = WRITING.blocking_lock();
-        let path = env.dir.join("settings.json");
-        let temp = path.with_extension("quit.tmp");
-        if let Err(error) = std::fs::write(&temp, json).and_then(|()| std::fs::rename(&temp, &path)) {
-            log::warn!("cannot save the settings: {error}");
-        }
+        write(&env.dir.join("settings.json"), "quit.tmp", &json);
+    }
+}
+
+/// `temp` is the extension of the file until it is complete.
+fn write(path: &Path, temp: &str, json: &[u8]) {
+    let temp = path.with_extension(temp);
+    if let Err(error) = std::fs::write(&temp, json).and_then(|()| replace(&temp, path)) {
+        log::warn!("cannot save the settings: {error}");
     }
 }
 
