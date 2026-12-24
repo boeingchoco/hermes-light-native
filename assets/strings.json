@@ -2509,7 +2509,7 @@
  ],
  "screen.directive": [
   "Show with {A}",
-  "{A}로 보기"
+  "{A}에서 보기"
  ],
  "screen.submit": [
   "Send this message from {A} to this chat?",
