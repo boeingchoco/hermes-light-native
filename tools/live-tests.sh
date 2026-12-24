@@ -14,8 +14,11 @@ wait "$first"
 
 cd "$here/.."
 export HLN_LIVE=$root/live/info.json HLN_LIVE_GATED=$root/live-gated/info.json
+tests=(${CARGO:-cargo} test -p hermes-client --no-fail-fast)
 failed=0
-${CARGO:-cargo} test -p hermes-client --test 'live_*' --no-fail-fast || failed=1
-# This one kills the gateway, so it runs alone.
-HLN_RESTART="$server restart live" ${CARGO:-cargo} test -p hermes-client --test live_reconnect a_gateway_crash || failed=1
+"${tests[@]}" --test 'live_*' -- --skip token_connect_and_lists || failed=1
+# These two need the server for themselves: one expects its chat to be the newest, the other kills the gateway.
+"${tests[@]}" --test live_chats token_connect_and_lists || failed=1
+HLN_RESTART="$server restart live" "${tests[@]}" --test live_reconnect a_gateway_crash || failed=1
+if [ $failed = 1 ]; then tail -n 60 "$root"/live*/serve.log; fi
 exit $failed
