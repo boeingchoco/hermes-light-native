@@ -203,11 +203,49 @@ enum Mode {
     Interrupt,
 }
 
-/// Choices made before the server confirmed them, or before there is a session.
-#[derive(Clone, Default)]
+/// A choice that is shown before the server has confirmed it, or before there is a session.
+struct Choice<T> {
+    shown: Option<T>,
+    /// The newest one the server said yes to. A refusal of a later one goes back to it.
+    accepted: Option<T>,
+    number: u64,
+}
+
+impl<T> Default for Choice<T> {
+    fn default() -> Self {
+        Self { shown: None, accepted: None, number: 0 }
+    }
+}
+
+impl<T: Clone> Choice<T> {
+    /// The number tells the answer to this choice from the answers to others.
+    fn choose(&mut self, value: T) -> u64 {
+        self.shown = Some(value);
+        self.number += 1;
+        self.number
+    }
+
+    /// `false` when something else was chosen since: then the refusal is no news to the user.
+    fn refuse(&mut self, number: u64) -> bool {
+        let newest = self.number == number;
+        if newest {
+            self.shown = self.accepted.clone();
+        }
+        newest
+    }
+
+    /// The server told what it uses.
+    fn settle(&mut self) {
+        (self.shown, self.accepted) = (None, None);
+    }
+}
+
+#[derive(Default)]
 struct Picks {
-    model: Option<(String, String)>,
-    effort: Option<String>,
+    /// Model and provider.
+    model: Choice<(String, String)>,
+    effort: Choice<String>,
+    /// Only until the server has answered. Then [`Chat::fast`] tells.
     fast: Option<bool>,
 }
 
@@ -268,6 +306,8 @@ pub struct Chat {
     fast: bool,
     note: Option<Entity<TextViewState>>,
     menu: Option<(Entity<ModelMenu>, Subscription)>,
+    /// Where the mouse press was that closed the menu. The click it belongs to must not open it again.
+    menu_closed: Option<Point<Pixels>>,
     turn_started: Option<Instant>,
     ticker: Option<Task<()>>,
     draft_task: Option<Task<()>>,
@@ -337,6 +377,7 @@ impl Chat {
             fast: false,
             note: None,
             menu: None,
+            menu_closed: None,
             turn_started: None,
             ticker: None,
             draft_task: None,
@@ -700,10 +741,12 @@ impl Chat {
                     self.read_id += 1;
                 }
                 "message.complete" if !payload["status"].is_null() => ended = true,
-                "session.info" if payload["model"].is_string() => {
-                    self.picks.model = None;
-                    self.picks.effort = None;
-                    self.picks.fast = None;
+                "session.info" => {
+                    if payload["model"].is_string() {
+                        self.picks.model.settle();
+                        self.picks.effort.settle();
+                    }
+                    // Comes without the model when nothing else changed.
                     if let Some(fast) = payload["fast"].as_bool() {
                         self.fast = fast;
                     }
@@ -1066,7 +1109,12 @@ impl Chat {
                 self.submit(text.clone(), files.clone(), *queue, window, cx);
             }
             ComposerEvent::Stop => self.stop(window, cx),
-            ComposerEvent::PickModel => self.toggle_model_menu(window, cx),
+            ComposerEvent::PickModel { press } => {
+                // The press of this click closed the menu a moment ago.
+                if self.menu_closed.take().is_none_or(|at| Some(at) != *press) {
+                    self.toggle_model_menu(window, cx);
+                }
+            }
             ComposerEvent::Changed => self.save_draft(cx),
             ComposerEvent::Recall => self.recall(window, cx),
         }
@@ -1235,8 +1283,8 @@ impl Chat {
             return Task::ready(Ok(key));
         }
         if !std::mem::replace(&mut self.asked_to_create, true) {
-            (self.creating.model, self.creating.provider) = self.picks.model.clone().unzip();
-            self.creating.reasoning = self.picks.effort.clone();
+            (self.creating.model, self.creating.provider) = self.picks.model.shown.clone().unzip();
+            self.creating.reasoning = self.picks.effort.shown.clone();
             self.creating.service_tier = self.picks.fast.map(tier);
         }
         let (client, new) = (self.client(cx), self.creating.clone());
@@ -1274,17 +1322,18 @@ impl Chat {
 
     /// Choices made after the first try to create the session, which had to go on unchanged.
     fn late_picks(&mut self, made: &NewSession, window: &mut Window, cx: &mut Context<Self>) {
-        let picks = self.picks.clone();
-        if let Some((model, provider)) = picks.model
+        if let Some((model, provider)) = self.picks.model.shown.clone()
             && (Some(&model), Some(&provider)) != (made.model.as_ref(), made.provider.as_ref())
         {
             self.set_model(model, provider, None, window, cx);
         }
-        if let Some(effort) = picks.effort.filter(|effort| Some(effort) != made.reasoning.as_ref()) {
+        if let Some(effort) = self.picks.effort.shown.clone().filter(|effort| Some(effort) != made.reasoning.as_ref()) {
             self.set_effort(effort, window, cx);
         }
-        if let Some(fast) = picks.fast.filter(|fast| Some(tier(*fast)) != made.service_tier) {
-            self.set_fast(fast, window, cx);
+        match self.picks.fast {
+            Some(fast) if Some(tier(fast)) != made.service_tier => self.set_fast(fast, window, cx),
+            Some(fast) => (self.fast, self.picks.fast) = (fast, None),
+            None => {}
         }
     }
 
@@ -1621,12 +1670,12 @@ impl Chat {
         let info = self.transcript.info();
         let defaults = self.server.read(cx).defaults.get(&self.profile).cloned().unwrap_or_default();
         let fresh = self.key.is_none();
-        let (model, provider) = match &self.picks.model {
+        let (model, provider) = match &self.picks.model.shown {
             Some((model, provider)) => (Some(model.clone()), Some(provider.clone())),
             None if fresh => (defaults.model, defaults.provider),
             None => (info.model.clone().or(defaults.model), info.provider.clone().or(defaults.provider)),
         };
-        let effort = self.picks.effort.clone().or_else(|| info.reasoning_effort.clone()).or(defaults.effort);
+        let effort = self.picks.effort.shown.clone().or_else(|| info.reasoning_effort.clone()).or(defaults.effort);
         let fast = self.picks.fast.unwrap_or(if fresh { defaults.fast } else { self.fast });
         (model, provider, effort, fast)
     }
@@ -1646,8 +1695,9 @@ impl Chat {
             }
             ModelMenuEvent::Effort(effort) => this.set_effort(effort.clone(), window, cx),
             ModelMenuEvent::Fast(fast) => this.set_fast(*fast, window, cx),
-            ModelMenuEvent::Dismiss => {
+            ModelMenuEvent::Dismiss { press } => {
                 this.menu = None;
+                this.menu_closed = *press;
                 this.focus(window, cx);
                 cx.notify();
             }
@@ -1664,7 +1714,7 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let before = self.picks.model.replace((model.clone(), provider.clone()));
+        let choice = self.picks.model.choose((model.clone(), provider.clone()));
         self.sync_composer(cx);
         let Some(key) = self.key.clone() else { return };
         let client = self.client(cx);
@@ -1672,18 +1722,22 @@ impl Chat {
             let result = client.set_model(&key, &model, &provider, confirm.as_deref()).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(Applied::Now) => {}
-                    Ok(Applied::NextTurn) => {
-                        let text = ta("model.deferred", ui::model_name(&model));
-                        window.push_notification(Notification::info(text), cx);
-                    }
                     Ok(Applied::Confirm { token, message }) => {
-                        this.picks.model = before;
-                        this.confirm_model(model, provider, token, message, window, cx);
+                        if this.picks.model.refuse(choice) {
+                            this.confirm_model(model, provider, token, message, window, cx);
+                        }
+                    }
+                    Ok(applied) => {
+                        if applied == Applied::NextTurn {
+                            let text = ta("model.deferred", ui::model_name(&model));
+                            window.push_notification(Notification::info(text), cx);
+                        }
+                        this.picks.model.accepted = Some((model, provider));
                     }
                     Err(error) => {
-                        this.picks.model = before;
-                        toast(&error, t("model.failed"), window, cx);
+                        if this.picks.model.refuse(choice) {
+                            toast(&error, t("model.failed"), window, cx);
+                        }
                     }
                 }
                 this.sync_composer(cx);
@@ -1716,7 +1770,7 @@ impl Chat {
 
     /// A pick made during a turn asks for its confirmation when the turn ends.
     fn confirm_from_event(&mut self, payload: &Value, window: &mut Window, cx: &mut Context<Self>) {
-        self.picks.model = None;
+        self.picks.model.settle();
         let model = text_of(&payload["target_model"]).or_else(|| text_of(&payload["payload"]["model"]));
         let provider = text_of(&payload["target_provider"]).or_else(|| text_of(&payload["payload"]["provider"]));
         if let (Some(model), Some(provider), Some(token)) = (model, provider, text_of(&payload["confirm"])) {
@@ -1726,7 +1780,7 @@ impl Chat {
     }
 
     fn set_effort(&mut self, effort: String, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.picks.effort.replace(effort.clone());
+        let choice = self.picks.effort.choose(effort.clone());
         self.sync_composer(cx);
         let Some(key) = self.key.clone() else { return };
         let client = self.client(cx);
@@ -1734,14 +1788,17 @@ impl Chat {
             let result = client.set_reasoning(&key, &effort).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(Applied::NextTurn) => {
-                        let text = ta("model.deferred", ui::effort_name(&effort));
-                        window.push_notification(Notification::info(text), cx);
+                    Ok(applied) => {
+                        if applied == Applied::NextTurn {
+                            let text = ta("model.deferred", ui::effort_name(&effort));
+                            window.push_notification(Notification::info(text), cx);
+                        }
+                        this.picks.effort.accepted = Some(effort);
                     }
-                    Ok(_) => {}
                     Err(error) => {
-                        this.picks.effort = before;
-                        toast(&error, t("effort.failed"), window, cx);
+                        if this.picks.effort.refuse(choice) {
+                            toast(&error, t("effort.failed"), window, cx);
+                        }
                     }
                 }
                 this.sync_composer(cx);
@@ -1751,7 +1808,7 @@ impl Chat {
     }
 
     fn set_fast(&mut self, fast: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.picks.fast.replace(fast);
+        self.picks.fast = Some(fast);
         self.sync_composer(cx);
         let Some(key) = self.key.clone() else { return };
         let (client, profile) = (self.client(cx), self.profile.clone());
@@ -1761,10 +1818,10 @@ impl Chat {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(_) => this.fast = fast,
-                    Err(error) => {
-                        this.picks.fast = before;
-                        toast(&error, t("speed.failed"), window, cx);
-                    }
+                    Err(error) => toast(&error, t("speed.failed"), window, cx),
+                }
+                if this.picks.fast == Some(fast) {
+                    this.picks.fast = None;
                 }
                 this.sync_composer(cx);
             });
@@ -2369,5 +2426,23 @@ mod tests {
         assert_eq!(escape_markdown("see https://a.b/c_d_e"), "see <https://a.b/c_d_e>");
         assert_eq!(escape_markdown("  x"), "\u{a0}\u{a0}x");
         assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m"), "red");
+    }
+
+    #[test]
+    fn a_refused_choice_goes_back_to_the_last_one_that_was_taken() {
+        let mut choice = Choice::default();
+        let first = choice.choose("a");
+        let second = choice.choose("b");
+        assert!(!choice.refuse(first), "b was chosen since, so nobody asks about a");
+        assert_eq!(choice.shown, Some("b"));
+        choice.accepted = Some("a");
+        assert!(choice.refuse(second));
+        assert_eq!(choice.shown, Some("a"));
+
+        // The server told its own state while the answer was on its way.
+        let third = choice.choose("c");
+        choice.settle();
+        assert!(choice.refuse(third));
+        assert_eq!(choice.shown, None);
     }
 }

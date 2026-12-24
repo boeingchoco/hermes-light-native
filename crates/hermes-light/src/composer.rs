@@ -50,7 +50,10 @@ pub enum ComposerEvent {
         queue: bool,
     },
     Stop,
-    PickModel,
+    /// `press`: where the mouse went down, if it was the mouse.
+    PickModel {
+        press: Option<Point<Pixels>>,
+    },
     Changed,
     /// Up in an empty box.
     Recall,
@@ -535,7 +538,13 @@ impl Render for Composer {
                             quiet_button("model", cx)
                                 .h(px(34.))
                                 .tooltip(self.model_id.clone())
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::PickModel)))
+                                .on_click(cx.listener(|_, click, _, cx| {
+                                    let press = match click {
+                                        ClickEvent::Mouse(click) => Some(click.down.position),
+                                        _ => None,
+                                    };
+                                    cx.emit(ComposerEvent::PickModel { press });
+                                }))
                                 .child(
                                     div()
                                         .flex()

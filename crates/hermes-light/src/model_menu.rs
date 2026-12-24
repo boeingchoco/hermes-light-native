@@ -25,10 +25,16 @@ pub struct Pick {
 }
 
 pub enum ModelMenuEvent {
-    Model { model: String, provider: String },
+    Model {
+        model: String,
+        provider: String,
+    },
     Effort(String),
     Fast(bool),
-    Dismiss,
+    /// `press`: where the mouse went down outside of the panel.
+    Dismiss {
+        press: Option<Point<Pixels>>,
+    },
 }
 
 #[derive(Clone)]
@@ -102,14 +108,14 @@ impl ModelMenu {
 
     fn choose(&mut self, model: String, provider: String, cx: &mut Context<Self>) {
         cx.emit(ModelMenuEvent::Model { model, provider });
-        cx.emit(ModelMenuEvent::Dismiss);
+        cx.emit(ModelMenuEvent::Dismiss { press: None });
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let lines = self.lines(cx);
         let count = lines.iter().filter(|l| matches!(l, Line::Model { .. })).count();
         match event.keystroke.key.as_str() {
-            "escape" => cx.emit(ModelMenuEvent::Dismiss),
+            "escape" => cx.emit(ModelMenuEvent::Dismiss { press: None }),
             "down" if count > 0 => self.selected = (self.selected + 1) % count,
             "up" if count > 0 => self.selected = (self.selected + count - 1) % count,
             _ => return,
@@ -159,6 +165,21 @@ impl ModelMenu {
     }
 }
 
+/// Whether `slug` is the provider of the pick, which may be known under another name of that provider.
+fn provider_is(models: &Models, slug: &str, pick: &Pick) -> bool {
+    pick.provider.as_deref().is_none_or(|current| {
+        current == slug || models.providers.iter().any(|p| p.slug == slug && p.aliases.iter().any(|a| a == current))
+    })
+}
+
+/// The same model can have a fast mode at one provider and none at another. A provider that is not in the
+/// list tells nothing.
+fn can_fast(models: &Models, pick: &Pick) -> bool {
+    let listed = models.providers.iter().any(|p| provider_is(models, &p.slug, pick));
+    let of_pick = models.providers.iter().filter(|p| !listed || provider_is(models, &p.slug, pick));
+    of_pick.flat_map(|p| &p.models).any(|m| Some(&m.id) == pick.model.as_ref() && m.fast == Some(true))
+}
+
 fn lines(models: &Models, query: &str) -> Vec<Line> {
     let mut out = Vec::new();
     for provider in &models.providers {
@@ -186,26 +207,12 @@ impl Render for ModelMenu {
         let lines = self.lines(cx);
         let models = self.server.read(cx).models.get(&self.profile).cloned();
         let loaded = models.is_some();
-        // A model of the chat's provider may be known under another name of that provider.
-        let same_provider = |slug: &str| match &self.pick.provider {
-            None => true,
-            Some(current) => {
-                current == slug
-                    || models.as_ref().is_some_and(|m| {
-                        m.providers.iter().any(|p| p.slug == slug && p.aliases.iter().any(|a| a == current))
-                    })
-            }
-        };
+        let same_provider = |slug: &str| models.as_ref().is_some_and(|m| provider_is(m, slug, &self.pick));
         let current = lines
             .iter()
             .position(|l| matches!(l, Line::Model { id, provider } if Some(id) == self.pick.model.as_ref() && same_provider(provider)))
             .or_else(|| lines.iter().position(|l| matches!(l, Line::Model { id, .. } if Some(id) == self.pick.model.as_ref())));
-        let can_fast = models.as_ref().is_some_and(|m| {
-            m.providers
-                .iter()
-                .flat_map(|p| &p.models)
-                .any(|m| Some(&m.id) == self.pick.model.as_ref() && m.fast == Some(true))
-        });
+        let can_fast = models.as_ref().is_some_and(|m| can_fast(m, &self.pick));
         let height = px((lines.len().clamp(1, 10) as f32) * 34.);
         let selected = self.selected;
         let list = lines.clone();
@@ -220,7 +227,9 @@ impl Render for ModelMenu {
             .text_size(rems(0.875))
             .text_color(tk.text)
             .capture_key_down(cx.listener(Self::key))
-            .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(ModelMenuEvent::Dismiss)))
+            .on_mouse_down_out(cx.listener(|_, event: &MouseDownEvent, _, cx| {
+                cx.emit(ModelMenuEvent::Dismiss { press: Some(event.position) });
+            }))
             .child(
                 h_flex()
                     .p_2()
@@ -311,5 +320,31 @@ impl Render for ModelMenu {
                         ))),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hermes_client::api::{Model, ModelProvider};
+    // GPUI has a `test` of its own.
+    use std::prelude::v1::test;
+
+    #[test]
+    fn fast_mode_belongs_to_the_provider_of_the_chat() {
+        let provider = |slug: &str, fast: bool| ModelProvider {
+            slug: slug.into(),
+            aliases: vec![format!("{slug}-old")],
+            models: vec![Model { id: "m".into(), fast: Some(fast), ..Model::default() }],
+            ..ModelProvider::default()
+        };
+        let models = Models { providers: vec![provider("quick", true), provider("slow", false)], ..Models::default() };
+        let at = |provider: Option<&str>| {
+            let pick = Pick { model: Some("m".into()), provider: provider.map(Into::into), ..Pick::default() };
+            can_fast(&models, &pick)
+        };
+        assert!(at(Some("quick")) && at(Some("quick-old")));
+        assert!(!at(Some("slow")) && !at(Some("slow-old")));
+        assert!(at(None) && at(Some("not listed")));
     }
 }
