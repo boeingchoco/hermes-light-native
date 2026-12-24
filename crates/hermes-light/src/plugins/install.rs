@@ -149,11 +149,20 @@ impl Review {
         self.step = Step::Reading;
         self.error = None;
         let (client, profile, origin) = (self.client.clone(), self.profile.clone(), self.origin.clone());
+        let entry = self.entry.as_deref().cloned();
+        // The catalogue can be read again for it, which is several megabytes.
+        let answer = cx.background_spawn(async move { read_source(&client, &profile, &origin, entry).await });
         self.reading = cx.spawn(async move |this, cx| {
-            let answer = client.inspect_plugin(&profile, &origin).await;
+            let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
                 match answer {
-                    Ok(inspection) => this.step = Step::Ready(inspection),
+                    Ok((inspection, None)) => this.step = Step::Ready(inspection),
+                    Ok((inspection, Some(entry))) => {
+                        this.step = Step::Ready(inspection);
+                        this.origin = entry.origin();
+                        this.entry = Some(Box::new(entry));
+                        this.store.update(cx, |store, cx| store.need_catalogue(true, cx));
+                    }
                     Err(error) => {
                         this.step = Step::Asking;
                         // Nothing was changed, so this is not the text for a lost install.
@@ -376,6 +385,29 @@ impl Render for Review {
     }
 }
 
+/// What the source of an entry or an address holds, and the entry as it is now if it was another one. The gateway
+/// always reads the newest entry, while the list here can be an hour old: what that says about the plugin, and
+/// where it comes from, holds only for the commit it names.
+async fn read_source(
+    client: &Client,
+    profile: &str,
+    origin: &Origin,
+    entry: Option<Entry>,
+) -> Result<(Inspection, Option<Entry>), Error> {
+    let seen = client.inspect_plugin(profile, origin).await?;
+    match entry {
+        Some(entry) if !describes(&entry, &entry.name, &seen) => {
+            let now = client.plugin_catalogue().await?.into_iter().find(|now| describes(now, &entry.name, &seen));
+            now.map(|now| (seen, Some(now))).ok_or_else(|| Error::Invalid(t("plug.entry_changed").into()))
+        }
+        _ => Ok((seen, None)),
+    }
+}
+
+fn describes(entry: &Entry, name: &str, seen: &Inspection) -> bool {
+    entry.name == name && entry.sha.eq_ignore_ascii_case(&seen.sha)
+}
+
 /// How tall the text of a dialog may get before it scrolls.
 fn dialog_room(window: &Window) -> Pixels {
     (window.viewport_size().height - px(260.)).max(px(140.))
@@ -483,10 +515,15 @@ struct Values {
 }
 
 impl Values {
+    /// Saving, or anything else happens to the plugin.
+    fn is_busy(&self, cx: &App) -> bool {
+        self.saving || self.store.read(cx).work_of(&self.profile, &self.plugin).is_some()
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.rows.iter().map(|(name, field)| (name.clone(), field.read(cx).value().trim().to_owned()));
         let typed: Vec<_> = typed.filter(|(_, value)| !value.is_empty()).collect();
-        if self.saving || typed.is_empty() {
+        if self.is_busy(cx) || typed.is_empty() {
             return;
         }
         self.saving = true;
@@ -525,7 +562,7 @@ impl Render for Values {
                         v_flex()
                             .gap_1()
                             .child(div().font_family(FONT_MONO).text_size(rems(0.78)).child(name.clone()))
-                            .child(Input::new(field).small().mask_toggle())
+                            .child(Input::new(field).small().mask_toggle().disabled(self.saving))
                     })),
             )
             .children(self.error.clone().map(|error| report("values-error", error, &tk)))
@@ -541,7 +578,7 @@ impl Render for Values {
                     )
                     .child(
                         main_button("save-values", t("common.save"), false)
-                            .disabled(self.saving)
+                            .disabled(self.is_busy(cx))
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),
             )
@@ -557,6 +594,14 @@ mod tests {
     fn only_a_whole_commit_is_one() {
         assert!(is_commit(&"a1".repeat(20)));
         assert!(!is_commit("a1b2c3d") && !is_commit("main") && !is_commit(&"g1".repeat(20)));
+    }
+
+    #[test]
+    fn an_entry_describes_only_the_commit_it_names() {
+        let entry = Entry { name: "a".into(), sha: "ab".repeat(20), ..Entry::default() };
+        let seen = |sha: String| Inspection { sha, ..Inspection::default() };
+        assert!(describes(&entry, "a", &seen("AB".repeat(20))));
+        assert!(!describes(&entry, "a", &seen("cd".repeat(20))) && !describes(&entry, "b", &seen("ab".repeat(20))));
     }
 
     #[test]

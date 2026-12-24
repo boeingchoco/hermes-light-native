@@ -31,8 +31,9 @@ struct Row {
 }
 
 impl Row {
-    fn new(field: Field, window: &mut Window, cx: &mut Context<FieldForm>) -> Row {
-        let text = first_text(&field);
+    /// `typed` is what the user has already changed it to.
+    fn new(field: Field, typed: Option<String>, window: &mut Window, cx: &mut Context<FieldForm>) -> Row {
+        let text = typed.unwrap_or_else(|| first_text(&field));
         let (control, typed) = match field.kind {
             FieldKind::Switch | FieldKind::Choice => (Control::Pick(text), None),
             FieldKind::Json => {
@@ -74,7 +75,7 @@ pub struct FieldForm {
 
 impl FieldForm {
     pub fn new(store: Entity<PluginStore>, plugin: &Plugin, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let rows = plugin.fields.iter().map(|field| Row::new(field.clone(), window, cx)).collect();
+        let rows = plugin.fields.iter().map(|field| Row::new(field.clone(), None, window, cx)).collect();
         let profile = store.read(cx).profile.clone();
         Self { store, id: plugin.id().to_owned(), profile, rows, error: None, saving: false }
     }
@@ -90,8 +91,26 @@ impl FieldForm {
         self.rows.iter().any(|row| row.text(cx) != first_text(&row.field))
     }
 
+    /// The plugin as the gateway has it now. An update can bring other fields, and another window other values.
+    /// What the user has typed stays where it still fits.
+    pub fn follow(&mut self, plugin: &Plugin, window: &mut Window, cx: &mut Context<Self>) {
+        let before: Vec<_> = self.rows.iter().map(|row| &row.field).collect();
+        if self.saving || before == plugin.fields.iter().collect::<Vec<_>>() {
+            return;
+        }
+        let typed: Vec<_> = self.rows.iter().map(|row| (row.field.clone(), row.text(cx))).collect();
+        self.rows =
+            plugin.fields.iter().map(|field| Row::new(field.clone(), kept(&typed, field), window, cx)).collect();
+        cx.notify();
+    }
+
+    /// Saving, or anything else happens to the plugin.
+    fn is_busy(&self, cx: &App) -> bool {
+        self.saving || self.store.read(cx).work_of(&self.profile, &self.id).is_some()
+    }
+
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
+        if self.is_busy(cx) {
             return;
         }
         let texts: Vec<_> = self.rows.iter().map(|row| (&row.field, row.text(cx))).collect();
@@ -123,7 +142,7 @@ impl FieldForm {
             let fields = self.store.read(cx).plugin(&self.id).map(|plugin| plugin.fields.clone());
             // New boxes, so that no secret stays behind in an old one.
             let fields = fields.unwrap_or_else(|| self.rows.iter().map(|row| row.field.clone()).collect());
-            self.rows = fields.into_iter().map(|field| Row::new(field, window, cx)).collect();
+            self.rows = fields.into_iter().map(|field| Row::new(field, None, window, cx)).collect();
         }
         cx.notify();
     }
@@ -146,10 +165,13 @@ impl FieldForm {
             _ => field.description.clone(),
         };
         let below = match &row.control {
-            Control::Line(state) => Some(Input::new(state).small().into_any_element()),
-            Control::Lines(state) => {
-                Some(div().font_family(FONT_MONO).child(Textarea::new(state).small()).into_any_element())
-            }
+            Control::Line(state) => Some(Input::new(state).small().disabled(self.saving).into_any_element()),
+            Control::Lines(state) => Some(
+                div()
+                    .font_family(FONT_MONO)
+                    .child(Textarea::new(state).small().disabled(self.saving))
+                    .into_any_element(),
+            ),
             Control::Pick(_) => None,
         };
         let beside = match &row.control {
@@ -158,6 +180,7 @@ impl FieldForm {
                     .small()
                     .accessibility_label(title(field))
                     .checked(on == "true")
+                    .disabled(self.saving)
                     .on_change(cx.listener(move |this, on: &bool, _, cx| this.pick(ix, on.to_string(), cx)))
                     .into_any_element(),
             ),
@@ -173,7 +196,8 @@ impl FieldForm {
 
     fn render_choices(&self, ix: usize, now: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (this, choices, now) = (cx.entity().downgrade(), self.rows[ix].field.choices.clone(), now.to_owned());
-        soft_button(("field", ix), cx).label(now.clone()).dropdown_caret(true).dropdown_menu(move |menu, _, _| {
+        let button = soft_button(("field", ix), cx).label(now.clone()).dropdown_caret(true).disabled(self.saving);
+        button.dropdown_menu(move |menu, _, _| {
             choices.iter().fold(menu.scrollable(true), |menu, choice| {
                 let (this, choice) = (this.clone(), choice.clone());
                 menu.item(PopupMenuItem::new(choice.clone()).checked(choice == now).on_click(move |_, _, cx| {
@@ -202,7 +226,7 @@ impl Render for FieldForm {
                 h_flex()
                     .gap_2()
                     .child(
-                        save.disabled(self.saving || !self.is_changed(cx))
+                        save.disabled(self.is_busy(cx) || !self.is_changed(cx))
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     )
                     .when(self.saving, |d| d.child(Spinner::new(14.))),
@@ -221,6 +245,13 @@ fn first_text(field: &Field) -> String {
         (_, Value::String(text)) => text.clone(),
         (_, value) => value.to_string(),
     }
+}
+
+/// What the user typed into a field, if it is still one of the same kind and with that choice.
+fn kept(typed: &[(Field, String)], now: &Field) -> Option<String> {
+    let (field, text) = typed.iter().find(|(field, _)| field.key == now.key && field.kind == now.kind)?;
+    let fits = now.kind != FieldKind::Choice || now.choices.contains(text);
+    (fits && *text != first_text(field)).then(|| text.clone())
 }
 
 /// Secrets by their variable and values by their key, only what the user changed. Fails with a text to show.
@@ -324,6 +355,21 @@ mod tests {
             env: (kind == FieldKind::Secret).then(|| "MY_KEY".into()),
             has_value: false,
         }
+    }
+
+    #[test]
+    fn an_update_keeps_what_was_typed_where_it_fits() {
+        let days = field("days", FieldKind::Number, json!(3));
+        let units = field("units", FieldKind::Choice, json!("a"));
+        let typed = [(days.clone(), "5".to_owned()), (units.clone(), "b".to_owned())];
+        // The default changed, and the user's number stays.
+        assert_eq!(kept(&typed, &Field { value: json!(7), ..days.clone() }).as_deref(), Some("5"));
+        assert_eq!(kept(&typed, &field("days", FieldKind::Text, json!("3"))), None);
+        assert_eq!(kept(&typed, &units).as_deref(), Some("b"));
+        assert_eq!(kept(&typed, &Field { choices: vec!["a".into(), "c".into()], ..units }), None);
+        // Untouched: the new value shows.
+        assert_eq!(kept(&[(days.clone(), "3".into())], &Field { value: json!(7), ..days }), None);
+        assert_eq!(kept(&typed, &field("new", FieldKind::Text, json!(""))), None);
     }
 
     #[test]

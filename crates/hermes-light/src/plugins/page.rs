@@ -131,8 +131,16 @@ impl PluginPage {
         if let Some(Open::Plugin(id)) = &self.open {
             match self.store.read(cx).plugin(id).cloned() {
                 // The list came after the page was opened.
-                Some(plugin) if self.form.is_none() => self.form = self.make_form(&plugin, window, cx),
-                Some(_) => {}
+                Some(plugin) => match &self.form {
+                    Some(form) if !plugin.fields.is_empty() => {
+                        // Later: the form can be the one that changed the store.
+                        let form = form.clone();
+                        window.defer(cx, move |window, cx| {
+                            form.update(cx, |form, cx| form.follow(&plugin, window, cx));
+                        });
+                    }
+                    _ => self.form = self.make_form(&plugin, window, cx),
+                },
                 // Removed, or the agent is another one now.
                 None => {
                     self.open = None;
