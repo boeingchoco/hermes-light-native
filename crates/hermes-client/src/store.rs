@@ -237,15 +237,19 @@ mod dpapi {
 /// Remote connections saved by "Hermes" and "Hermes Light" (Electron), the preferred one first.
 /// Only reads. `appdata` is `%APPDATA%`.
 pub fn importable(appdata: &Path) -> Vec<Connection> {
+    import_from(&hermes_roots(appdata), appdata)
+}
+
+fn import_from(roots: &[PathBuf], appdata: &Path) -> Vec<Connection> {
     let users: Vec<PathBuf> = ["HermesLight", "Hermes Light", "Hermes"].iter().map(|name| appdata.join(name)).collect();
     let keys: Vec<Vec<u8>> = users.iter().filter_map(|dir| safe_storage_key(dir)).collect();
     let open = |envelope: &Value| open_envelope(envelope, &keys);
 
-    if let Some(root) = hermes_root(appdata)
-        && let Some(list) = read_json(&root.join("gateway-connections.json"))
-    {
-        let tokens = read_json(&root.join("gateway-connection-tokens.json")).unwrap_or_default();
-        return import_list(&list, &tokens, &open);
+    for root in roots {
+        if let Some(list) = read_json(&root.join("gateway-connections.json")) {
+            let tokens = read_json(&root.join("gateway-connection-tokens.json")).unwrap_or_default();
+            return import_list(&list, &tokens, &open);
+        }
     }
     for dir in &users {
         // Here a login is an envelope around JSON, by address.
@@ -353,28 +357,45 @@ fn safe_storage_key(user_data: &Path) -> Option<Vec<u8>> {
     unprotect(wrapped.strip_prefix(b"DPAPI")?)
 }
 
-/// The data folder of a Hermes installation, where newer Electron versions keep the shared list.
-fn hermes_root(appdata: &Path) -> Option<PathBuf> {
+/// Where the data folder of a Hermes installation can be. Newer Electron versions keep the shared list in it.
+fn hermes_roots(appdata: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
     #[cfg(windows)]
     {
+        let variable = |name: &str| std::env::var(name).ok();
+        // Explorer hands a variable that was set after the logon only to programs it starts later.
         let registry = || windows_registry::CURRENT_USER.open("Environment").ok()?.get_string("HERMES_HOME").ok();
-        let home = std::env::var("HERMES_HOME").ok().or_else(registry).filter(|home| !home.trim().is_empty());
-        if let Some(home) = home {
+        let home = variable("HERMES_HOME").or_else(|| Some(expand(&registry()?, variable)));
+        if let Some(home) = home.filter(|home| !home.trim().is_empty()) {
             let home = PathBuf::from(home);
             let profiles = home.parent().filter(|parent| parent.ends_with("profiles")).and_then(Path::parent);
-            return Some(profiles.map(Path::to_path_buf).unwrap_or(home));
+            return vec![profiles.map(Path::to_path_buf).unwrap_or(home)];
         }
-        let local = std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("hermes"));
-        if let Some(local) = local.filter(|local| local.is_dir()) {
-            return Some(local);
-        }
-        if let Some(old) = std::env::var_os("USERPROFILE").map(|user| PathBuf::from(user).join(".hermes"))
-            && old.is_dir()
-        {
-            return Some(old);
+        roots.extend(std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("hermes")));
+        roots.extend(std::env::var_os("USERPROFILE").map(|user| PathBuf::from(user).join(".hermes")));
+    }
+    roots.extend(appdata.parent().map(|data| data.join("Local").join("hermes")));
+    roots
+}
+
+/// Fills in the `%NAME%` parts of a registry text. Names that `get` does not know stay as they are.
+#[cfg(any(windows, test))]
+fn expand(text: &str, get: impl Fn(&str) -> Option<String>) -> String {
+    let (mut done, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once('%') {
+        done += before;
+        match after.split_once('%').and_then(|(name, after)| Some((get(name)?, after))) {
+            Some((value, after)) => {
+                done += &value;
+                rest = after;
+            }
+            None => {
+                done.push('%');
+                rest = after;
+            }
         }
     }
-    Some(appdata.parent()?.join("Local").join("hermes"))
+    done + rest
 }
 
 #[cfg(test)]
@@ -573,6 +594,29 @@ mod tests {
         for sample in sample["electron"]["samples"].as_array().unwrap() {
             let envelope = json!({"encoding":"safeStorage","value":sample["b64"]});
             assert_eq!(open_envelope(&envelope, std::slice::from_ref(&key)).as_deref(), sample["plain"].as_str());
+        }
+    }
+
+    #[test]
+    fn an_empty_hermes_folder_does_not_end_the_search() {
+        let folder = Folder::new();
+        let list = json!({"connections":[{"id":"a","kind":"remote","url":"https://home.example"}]});
+        folder.write(".hermes/gateway-connections.json", &list);
+        fs::create_dir_all(folder.0.join("Local/hermes")).unwrap();
+        let roots = [folder.0.join("Local/hermes"), folder.0.join(".hermes")];
+        assert_eq!(import_from(&roots, &folder.0.join("Roaming"))[0].label, "home.example");
+    }
+
+    #[test]
+    fn registry_texts_are_filled_in() {
+        let get = |name: &str| (name == "USERPROFILE").then(|| r"C:\Users\me".to_owned());
+        for (text, expected) in [
+            (r"%USERPROFILE%\.hermes", r"C:\Users\me\.hermes"),
+            (r"D:\hermes", r"D:\hermes"),
+            (r"%NOPE%\x\%USERPROFILE%", r"%NOPE%\x\C:\Users\me"),
+            ("100% of %USERPROFILE%", r"100% of C:\Users\me"),
+        ] {
+            assert_eq!(expand(text, get), expected);
         }
     }
 
