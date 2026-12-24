@@ -4,7 +4,7 @@
 //! be closed at any time.
 
 mod catalogue;
-mod desktop;
+pub(crate) mod desktop;
 mod fields;
 mod install;
 mod page;

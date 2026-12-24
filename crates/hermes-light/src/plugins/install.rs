@@ -275,7 +275,7 @@ impl Review {
         let mut brings =
             section(t("plug.does"), tk).child(line(IconName::Server, tk.text_soft, t("plug.runs_there").into()));
         if seen.desktop_half {
-            brings = brings.child(line(IconName::AppWindow, tk.text_soft, t("plug.desktop_not_shown").into()));
+            brings = brings.child(line(IconName::AppWindow, tk.text_soft, t("plug.desktop_available").into()));
         }
         if let Some(entry) = &self.entry {
             brings = brings.children(facts(entry).into_iter().map(|text| line(IconName::Wrench, tk.text_soft, text)));

@@ -1,3 +1,4 @@
+import {controls} from './controls'
 import {bridge} from './bridge'
 import {inspect} from "./inspect"
 import {browser,resolveStyle,nextTimer} from './compat'
@@ -40,16 +41,28 @@ const container=node('root',{})
 const root=renderer.createContainer(container,1,null,false,null,'',fail,noop,fail,noop)
 function mount(el){renderer.updateContainerSync(el,root,null,null);renderer.flushSyncWork();renderer.flushPassiveEffects();if(error)throw Error(error)}
 const handles=new Map()
-function tree(n,d=0){
+function tree(n,d=0,form=null,select=null){
  if(d>32||handles.size>=2048)throw Error('tree budget')
  handles.set(n.id,n)
  const p=n.props, out={id:n.id,tag:n.tag,children:[]}
- for(const k of ["defaults","keywords","path","area","name","order","checked","text",'value','className','placeholder','type','disabled','title','aria-label','aria-pressed','style','selected'])
+ for(const k of ["theme","defaults","keywords","path","area","name","order","checked","text",'value','className','placeholder','type','disabled','title','aria-label','aria-pressed','style','selected'])
   if(p[k]!=null)out[k]=p[k]
  out.style=resolveStyle(p)
- if(p.onClick)out.click=true
+ n.action=p.onClick
+ if(n.tag==='form') form=p.onSubmit
+ if(n.tag==='select') select=p
+ if(n.tag==='option'&&select) {
+   out.tag='button'
+   out.selected=select.value===p.value
+   n.action=()=>select.onChange?.({target:{value:p.value},currentTarget:{value:p.value}})
+ }
+ if(n.tag==='a'&&p.href&&!p.onClick) n.action=()=>api.os.openExternal(p.href)
+ if(n.tag==='button'&&form&&(!p.type||p.type==='submit')){
+   n.action=e=>{p.onClick?.(e);if(!e.defaultPrevented) form(e)}
+ }
+ if(n.action)out.click=true
  if(p.onChange)out.change=true
- for(const child of n.children)if(!child.hidden)out.children.push(tree(child,d+1))
+ for(const child of n.children)if(!child.hidden)out.children.push(tree(child,d+1,form,select))
  return out
 }
 const missingNames=new Set()
@@ -150,7 +163,8 @@ function paint() {
    if(c.enabled===false || (c.when&&!c.when())) continue
    const data=c.data??{},area=c.area
    let view=null,onClick=data.run??data.onSelect,selected=false
-   if(area==='routes'){
+   if(area==="themes"){items.push(h("surface",{key,area,theme:data}));continue}
+   if(area==="routes"){
      selected=route!==null && route===data.path
      onClick=()=>navigate(data.path)
    }else if(area==='panes'){
@@ -202,10 +216,10 @@ function step(event) {
  const n=handles.get(id)
  if(n && !n.props.disabled) {
    const target={value,checked:!!value}
-   const e={target,currentTarget:target,preventDefault:noop,stopPropagation:noop}
+   const e={target,currentTarget:target,preventDefault(){this.defaultPrevented=true},stopPropagation:noop}
    renderer.flushSyncFromReconciler(()=>{
-     if(kind==='click') api.click(()=>n.props.onClick?.(e))
-     if(kind==='activate') n.props.onClick?.(e)
+     if(kind==='click') api.click(()=>n.action?.(e))
+     if(kind==='activate') n.action?.(e)
      if(kind==='change') n.props.onChange?.(n.tag==='SearchField'?value:e)
    })
  }
@@ -227,7 +241,7 @@ function frame() {
  return JSON.stringify(result)
 }
 
-const pop=React.createContext(null)
+
 const iconCache=new Map()
 const icons=new Proxy({},{get:(_,name)=>{
  if(!iconCache.has(name)) iconCache.set(name,()=>h('icon',{title:name}))
@@ -243,7 +257,7 @@ function createBudgetedLoop(fn,{fps=10,idleWhen=no}={}){
  return {wake,dispose:()=>clearTimeout(token)}
 }
 const sdk={host,
- ROUTES_AREA:'routes',SIDEBAR_NAV_AREA:'sidebar.nav',PALETTE_AREA:'palette',KEYBINDS_AREA:'keybinds',PANES_AREA:'panes',
+ THEMES_AREA:"themes",ROUTES_AREA:'routes',SIDEBAR_NAV_AREA:'sidebar.nav',PALETTE_AREA:'palette',KEYBINDS_AREA:'keybinds',PANES_AREA:'panes',
  writeClipboardText:api.os.writeClipboard,openExternalLink:api.os.openExternal,
  atom,computed,useValue,useQuery,useMutation,useQueryClient,queryClient,icons,createBudgetedLoop,
  cn:(...a)=>a.filter(Boolean).join(' '),haptic:()=>missing('haptic'),Tip:p=>p.children,
@@ -251,12 +265,7 @@ const sdk={host,
  ListRow:p=>h('section',{},h('h2',{},p.title),h('p',{},p.description),p.action),
  ToggleRow:p=>h('section',{},h('switch',{selected:p.checked,onClick:()=>p.onChange(!p.checked)},p.label),h('p',{},p.description)),
  SegmentedControl:p=>h('row',{},p.options.map(o=>h('button',{key:o.id,selected:o.id===p.value,onClick:()=>p.onChange(o.id)},o.label))),
- Popover:p=>h(pop.Provider,{value:p},p.children),
- PopoverTrigger:p=>{const v=React.useContext(pop);return React.cloneElement(p.children,{onClick:()=>v.onOpenChange(!v.open)})},
- PopoverContent:p=>{
-   const v=React.useContext(pop)
-   return v.open?h('popover',{onClick:()=>v.onOpenChange(false)},p.children):null
- },
+ ...controls,
  randomUuid:()=> 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,k=>{
    const n=Math.floor(Math.random()*16)
    return (k==='x'?n:(n&3)|8).toString(16)

@@ -179,3 +179,49 @@ fn routing_keeps_handlers_and_closes_the_workspace() {
     let closed = e.step(r#"{"kind":"close","value":"panes"}"#).unwrap();
     assert!(closed.contains("Closed") && !closed.contains("Workspace content"));
 }
+
+#[test]
+fn theme_data_reaches_the_registry_and_is_removed() {
+    let e=Engine::new(r#"
+       import React from 'react'
+       import {THEMES_AREA} from '@hermes/plugin-sdk'
+       export default {id:'test',register(ctx){
+         const off=ctx.register({id:'ocean',area:THEMES_AREA,data:{name:'ocean',label:'Ocean',colors:{primary:'#008899'}}})
+         ctx.register({id:'remove',area:'statusBar.right',render:()=>React.createElement('button',{onClick:off},'Remove')})
+       }}
+    "#,r#"{"id":"test"}"#).unwrap();
+    let tree = Frame::parse(e.step("{}").unwrap().as_bytes()).unwrap().tree.unwrap();
+    assert_eq!(tree.children[0].props["theme"]["name"], "ocean");
+    let id = find(&tree, "button", "Remove").unwrap().id;
+    assert!(!e.step(&json!({"kind":"click","id":id}).to_string()).unwrap().contains("ocean"));
+}
+
+#[test]
+fn form_and_sdk_controls_dispatch_to_their_handlers() {
+    let engine = Engine::new(
+        r#"
+      import {Switch,Select,SelectItem} from '@hermes/plugin-sdk'
+      import React from 'react'
+      const h=React.createElement
+      export default {id:'test',register(ctx){
+        function View(){
+          const [enabled,set]=React.useState(false)
+          const [choice,select]=React.useState('first')
+          return h('form',{onSubmit:e=>{e.preventDefault();ctx.storage.set('choice',choice)}},
+            h(Switch,{checked:enabled,onCheckedChange:set},'Enabled'),
+            h(Select,{value:choice,onValueChange:select},h(SelectItem,{value:'second'},'Second')),
+            h('button',{type:'submit',disabled:!enabled},'Save'))
+        }
+        ctx.register({id:'form',area:'settings.plugins',render:View})
+      }}
+    "#,
+        r#"{"id":"test"}"#,
+    )
+    .unwrap();
+    let mut frame = Frame::parse(engine.step("{}").unwrap().as_bytes()).unwrap();
+    for (tag, label) in [("switch", "Enabled"), ("button", "Second"), ("button", "Save")] {
+        let id = find(frame.tree.as_ref().unwrap(), tag, label).unwrap().id;
+        frame = Frame::parse(engine.step(&json!({"kind":"click","id":id}).to_string()).unwrap().as_bytes()).unwrap();
+    }
+    assert_eq!(frame.storage.unwrap()["choice"], "second");
+}

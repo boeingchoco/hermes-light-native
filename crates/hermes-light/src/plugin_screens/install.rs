@@ -15,6 +15,23 @@ fn inspect(code: String) -> Option<Declaration> {
 }
 
 impl Screens {
+    pub(crate) fn lookup(&self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let client = self.server.read(cx).client.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let entry = client.find_plugin(&name).await;
+            let _ = this.update_in(cx, |s, w, cx| {
+                if let Ok(hermes_client::plugins::Lookup::Found(entry)) = entry
+                    && entry.name == name
+                {
+                    s.review(crate::plugins::desktop::pin(&entry), w, cx);
+                } else {
+                    w.push_notification(Notification::error(t("screen.download_failed")), cx);
+                }
+            });
+        })
+        .detach()
+    }
+
     /// Pin comes from the catalogue, never from the worker.
     pub fn review(&mut self, pin: Pin, window: &mut Window, cx: &mut Context<Self>) {
         let rt = Env::get(cx).rt.clone();

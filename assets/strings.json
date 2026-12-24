@@ -511,13 +511,9 @@
   "Desktop screen",
   "데스크톱 앱 화면"
  ],
- "plug.desktop_not_shown": [
-  "It also has a screen for the official desktop app, which this version does not show.",
-  "공식 데스크톱 앱용 화면도 있지만, 이 버전에서는 표시되지 않아요."
- ],
  "plug.desktop_only": [
-  "It is only a screen for the official desktop app, which this version does not show. There is nothing in it for the server.",
-  "공식 데스크톱 앱용 화면만 있는 플러그인이에요. 이 버전에서는 표시되지 않고, 서버에 설치할 내용도 없어요."
+  "This package has only a desktop screen. Choose Install screen on its catalogue page.",
+  "데스크톱 화면만 있는 패키지예요. 카탈로그에서 화면 설치를 선택하세요."
  ],
  "plug.all_categories": [
   "All categories",
@@ -2320,8 +2316,8 @@
   "데스크톱 플러그인 화면"
  ],
  "screen.scan": [
-  "Scan again",
-  "다시 찾기"
+  "Rescan screens",
+  "화면 다시 찾기"
  ],
  "screen.empty": [
   "No screens found on this computer.",
@@ -2446,5 +2442,9 @@
  "screen.open": [
   "Open in browser",
   "브라우저에서 열기"
+ ],
+ "plug.desktop_available": [
+  "This package has a screen you can install separately on this computer from the catalogue.",
+  "이 패키지의 화면은 카탈로그에서 이 컴퓨터에 따로 설치할 수 있어요."
  ]
 }

@@ -57,8 +57,10 @@ open `Chat`s, of which one is on the screen. A `Chat` owns its `Transcript`, its
 
 The page about plugins (`plugins/page.rs`) takes the place of the active chat while it is open. `plugins/store.rs` belongs to
 the `Workspace` and owns the lists and every running change, so an install goes on and is reported when the page or its
-dialog is closed. `plugins/desktop.rs` holds what the page says about plugins with a screen of their own; this app does not
-run those.
+dialog is closed. `plugins/desktop.rs` connects inventory rows and catalogue entries to the workspace's local screens.
+The catalogue download uses a separate HTTPS client without gateway headers or redirects. It reads a full commit
+from raw.githubusercontent.com. Acorn reads static declarations in a disposable worker. Dynamic defaults stay
+off. Installation publishes a directory with the reviewed file and its origin by one rename after confirmation.
 
 ### Themes
 
@@ -128,3 +130,13 @@ Discovery reads bytes without evaluating them. Before starting a worker the app 
 the digest. Switching profiles drops the workers. JSON storage is limited to 128 KiB per plugin, connection and
 profile under `plugin-data`. Plugin code cannot pick a filename. Settings and accessory views use the same React
 tree. Native fields belong to the window, keyed by worker and node.
+
+A child can request JSON below its own plugin path. The client builds the path from checked segments, supplies
+the profile, caps writes at 64 KiB and replies at 256 KiB, and sends once, even on 401. Only ping, gateway.ping
+and a narrowed model.options are available over RPC. The window sends selected event types without payloads.
+The parent checks a recent click on the matching pipe before clipboard writes and link prompts. The prompt
+shows the browser address. Notifications stay in the window. Worker generations fence asynchronous results.
+
+The window keeps routes separate from the active chat. Panes, workspaces and popovers share a closable sheet.
+Ctrl+Shift+J searches commands. Plugins may use Ctrl+Alt+letter outside composition. Theme contributions go
+through the same registry as other themes and are removed when a worker stops.

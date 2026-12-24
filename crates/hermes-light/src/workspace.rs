@@ -3,9 +3,9 @@
 use crate::actions::*;
 use crate::chat::{Chat, ChatEvent, Unsent};
 use crate::i18n::{t, ta, tab};
+use crate::plugin_screens::Screens;
 use crate::plugins::{PluginPage, PluginStore};
 use crate::prefs::{Env, Notify, Prefs};
-use crate::plugin_screens::Screens;
 use crate::server::Server;
 use crate::settings::{self, Settings};
 use crate::sidebar::{Sidebar, SidebarEvent, key_of, label_of, one_line};
@@ -470,9 +470,10 @@ impl Workspace {
     }
 
     fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.screens.update(cx, |s, _| s.back());
         let page = self.page.clone().unwrap_or_else(|| {
             let plugins = self.plugins.clone();
-            cx.new(|cx| PluginPage::new(plugins, window, cx))
+            cx.new(|cx| PluginPage::new(plugins, self.screens.clone(), window, cx))
         });
         page.update(cx, |page, cx| page.focus(window, cx));
         self.page = Some(page);
@@ -1001,7 +1002,8 @@ impl Render for Workspace {
                     return;
                 }
                 let composing = this.active.read(cx).composer.read(cx).input.read(cx).is_composing()
-                    || this.sidebar.read(cx).composing(cx);
+                    || this.sidebar.read(cx).composing(cx)
+                    || this.page.as_ref().is_some_and(|p| p.read(cx).composing(cx));
                 this.screens.update(cx, |s, cx| s.shortcut(e, composing, window, cx));
             }))
             .track_focus(&self.focus)
@@ -1038,7 +1040,8 @@ impl Render for Workspace {
                         d.child(
                             v_flex()
                                 .flex_none()
-                                .w(px(width)).bg(tk.sidebar)
+                                .w(px(width))
+                                .bg(tk.sidebar)
                                 .h_full()
                                 .children(self.screens.update(cx, |s, cx| s.nav(cx)))
                                 .child(div().min_h_0().flex_1().child(self.sidebar.clone())),
@@ -1054,11 +1057,12 @@ impl Render for Workspace {
                             .border_t_1()
                             .border_color(tk.line)
                             .bg(tk.chat)
-                            .child(
-                                self.screens
-                                    .update(cx, |s, cx| s.center(window, cx))
-                                    .unwrap_or_else(|| self.page.as_ref().map(|page|page.clone().into_any_element()).unwrap_or_else(||self.active.clone().into_any_element())),
-                            ),
+                            .child(self.screens.update(cx, |s, cx| s.center(window, cx)).unwrap_or_else(|| {
+                                self.page
+                                    .as_ref()
+                                    .map(|page| page.clone().into_any_element())
+                                    .unwrap_or_else(|| self.active.clone().into_any_element())
+                            })),
                     )
                     .children(self.screens.update(cx, |s, cx| s.side(window, cx))),
             )

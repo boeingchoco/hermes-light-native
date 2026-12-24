@@ -109,6 +109,7 @@ fn gateway(server: &Server) -> &'static str {
 impl Screens {
     pub(crate) fn new(server: Entity<Server>, profile: String, cx: &mut Context<Self>) -> Self {
         let subs = vec![
+            cx.on_release(|s, cx| s.clear_themes(cx)),
             cx.observe(&server, |this, server, cx| {
                 let next = gateway(server.read(cx));
                 if this.gateway != next {
@@ -146,7 +147,13 @@ impl Screens {
         self.profile = profile;
         self.reload(cx);
     }
-    fn reload(&mut self, cx: &mut Context<Self>) {
+    fn clear_themes(&self, cx: &mut App) {
+        for row in self.rows.iter().filter(|r| !r.duplicate) {
+            crate::theme::contribute(&row.item.name, vec![], cx)
+        }
+    }
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.clear_themes(cx);
         self.rows.clear();
         self.route = None;
         self.sheet = None;
@@ -164,6 +171,12 @@ impl Screens {
             let items = scan.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 let mut names = std::collections::HashSet::new();
+                let previous: Vec<_> = Env::get(cx).prefs.themes.contributed.keys().cloned().collect();
+                for name in previous {
+                    if !items.iter().any(|item| item.on && item.name == name) {
+                        crate::theme::contribute(&name, vec![], cx)
+                    }
+                }
                 for item in items {
                     let duplicate = !names.insert(item.name.clone());
                     let run = item.on && !duplicate;
@@ -219,6 +232,7 @@ impl Screens {
             }
             let _ = this.update(cx, |s, cx| {
                 s.rows[i].stop();
+                crate::theme::contribute(&s.rows[i].item.name, vec![], cx);
                 cx.notify()
             });
         }));
@@ -236,6 +250,17 @@ impl Screens {
         }
         if let Some(root) = frame.tree {
             row.fields.retain(|id, _| draw::contains(&root, *id));
+            let themes = root
+                .children
+                .iter()
+                .filter_map(|n| n.props.get("theme"))
+                .take(32)
+                .filter_map(|data| serde_json::from_value::<crate::theme::Theme>(data.clone()).ok())
+                .filter(|theme| {
+                    !theme.name.is_empty() && theme.name.len() <= 96 && theme.label.len() <= 128 && !theme.is_skin()
+                })
+                .collect();
+            crate::theme::contribute(&row.item.name, themes, cx);
             row.root = Some(Rc::new(root));
             self.update_selection(i);
             cx.notify();
@@ -249,6 +274,7 @@ impl Screens {
         let row = &mut self.rows[i];
         if !on {
             row.stop();
+            crate::theme::contribute(&row.item.name, vec![], cx);
             row.task = None;
         }
         if row.item.choose(on).is_err() {
@@ -306,7 +332,23 @@ impl Screens {
             },
         )
     }
-    fn card(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.rows.iter().any(|r| r.item.name == name && r.item.owned)
+    }
+    pub(crate) fn cards(&self, show: impl Fn(&str) -> bool, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut cards: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| show(&row.item.name))
+            .map(|(i, _)| self.card(i, cx).into_any_element())
+            .collect();
+        if self.failed {
+            cards.push(div().text_color(Tokens::get(cx).bad).child(t("screen.failed")).into_any_element())
+        }
+        cards
+    }
+    fn card(&self, i: usize, cx: &Context<Self>) -> Div {
         let tk = Tokens::get(cx);
         let row = &self.rows[i];
         let source = if row.item.owned { t("screen.local") } else { t("screen.desktop") };
@@ -352,6 +394,12 @@ impl Screens {
             card =
                 card.child(div().text_color(tk.text_soft2).text_xs().child(ta("screen.denied", row.missing.join(", "))))
         }
+        card
+    }
+    fn settings(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let row = &self.rows[i];
+        let mut card =
+            v_flex().gap_2().py_3().child(div().font_weight(FontWeight::SEMIBOLD).child(row.item.name.clone()));
         let pages: Vec<_> = row.surfaces().filter(|n| draw::prop(n, "area") == "settings.plugins").collect();
         let active = pages.iter().find(|n| Some(n.id) == row.page).or_else(|| pages.first());
         if let Some(active) = active {
@@ -377,19 +425,13 @@ impl Screens {
 
 impl Render for Screens {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tk = Tokens::get(cx);
-        v_flex()
-            .gap_2()
-            .text_size(rems(0.84))
-            .child(
-                h_flex().justify_between().text_color(tk.text_faint).child(t("screen.title")).child(
-                    quiet_button("scan-screens", cx)
-                        .label(t("screen.scan"))
-                        .on_click(cx.listener(|s, _, _, cx| s.reload(cx))),
-                ),
-            )
-            .when(self.failed, |d| d.child(div().text_color(tk.bad).child(t("screen.failed"))))
-            .when(self.rows.is_empty(), |d| d.child(div().text_color(tk.text_soft2).child(t("screen.empty"))))
-            .children((0..self.rows.len()).map(|i| self.card(i, window, cx)))
+        let pages: Vec<_> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.surfaces().any(|n| draw::prop(n, "area") == "settings.plugins"))
+            .map(|(i, _)| i)
+            .collect();
+        v_flex().gap_2().text_size(rems(0.84)).children(pages.into_iter().map(|i| self.settings(i, window, cx)))
     }
 }

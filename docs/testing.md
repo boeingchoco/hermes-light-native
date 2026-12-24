@@ -52,6 +52,11 @@ and `./rebuild.sh` in `crates/hermes-plugin-host/js`. Commit the sources, lock, 
 
 For an isolated window, point `HERMES_HOME` and `HERMES_LIGHT_DATA` at two new folders. Copy the unchanged examples
 in `crates/hermes-plugin-host/fixtures` into `$HERMES_HOME/desktop-plugins` as `hello-runtime/plugin.js` and
-`radio/plugin.js`. Sign in to the test gateway. Both entries start off in Settings. Enable Hello Runtime, switch
+`radio/plugin.js`. Sign in to the test gateway. Both entries start off in Plugins (Ctrl+Shift+P). Use Settings → Plugins for their pages. Enable Hello Runtime, switch
 its chip to the icon and restart. Enable Radio, open Chillsynth, pin Nightride and type `dark`. Expect Darksynth,
 an offline search hint and no sound. With the app closed, change a byte in the example. Check that it stays off.
+
+For navigation checks, put the Board fixture at `board/plugin.js`. Enable it in Plugins. Search for
+`cards` with Ctrl+Shift+J, open the result and try the pane and workspace. Ping should show Connected
+on a test gateway. Rejected call should show cli.exec in the view and the list of unavailable features.
+Choose Board Ocean in Settings. Turn off Board and check that its theme, sidebar entry and commands disappear.

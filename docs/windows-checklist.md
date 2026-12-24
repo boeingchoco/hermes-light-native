@@ -55,3 +55,8 @@ To go through by hand on a real PC before a release. CI covers installing, start
 - [ ] Run the Hello Runtime and Radio checks in [testing.md](testing.md). Neither starts a console or a second window.
 - [ ] End a test worker. The chat stays usable and the plugin stays stopped until Start again.
 - [ ] Close the app. Task Manager shows no plugin workers. The original desktop folder is untouched.
+- [ ] Open Plugins with Ctrl+Shift+P and commands with Ctrl+Shift+J. Toggle the theme with Ctrl+Shift+X.
+- [ ] With the Board fixture enabled, try Ctrl+Alt+D during Korean composition and again after committing the text.
+      Only the second press opens Details. Check that closing the sheet returns to the same chat.
+- [ ] Review a catalogue screen, then cancel. Check that no files appeared under desktop-plugins. Accept once,
+      restart and remove it. The gateway installation is unaffected.

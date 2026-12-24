@@ -259,14 +259,16 @@ impl Settings {
     }
 
     fn render_plugins(&self, cx: &mut Context<Self>) -> Div {
-        v_flex().child(row(
-            t("plug.title"),
-            framed_button("plugins", cx).label(t("plug.see_own")).on_click(|_, window, cx| {
-                window.close_all_dialogs(cx);
-                // Later: the page behind the dialog has the keys again by then, and with them the action.
-                window.defer(cx, |window, cx| window.dispatch_action(Box::new(OpenPlugins), cx));
-            }),
-        )).child(self.screens.clone())
+        v_flex()
+            .child(row(
+                t("plug.title"),
+                framed_button("plugins", cx).label(t("plug.see_own")).on_click(|_, window, cx| {
+                    window.close_all_dialogs(cx);
+                    // Later: the page behind the dialog has the keys again by then, and with them the action.
+                    window.defer(cx, |window, cx| window.dispatch_action(Box::new(OpenPlugins), cx));
+                }),
+            ))
+            .child(self.screens.clone())
     }
 
     fn render_machines(&self, tk: &Tokens, cx: &mut Context<Self>) -> Div {

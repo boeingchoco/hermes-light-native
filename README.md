@@ -55,7 +55,7 @@ It installs beside the official desktop app and shares nothing with it.
 
 ## Desktop plugin screens
 
-Settings lists local screens. The app reads `<HERMES_HOME>/desktop-plugins/<name>/plugin.js` from this computer.
+Plugins (Ctrl+Shift+P) lists local screens. Settings → Plugins shows their settings. The app reads `<HERMES_HOME>/desktop-plugins/<name>/plugin.js` from this computer.
 A screen found there starts off. Changed code needs your permission again. Run only plugins you trust.
 A separate process protects the window from a stuck plugin. It has no operating system sandbox.
 
@@ -66,7 +66,7 @@ There is no browser or audio player. In Radio you can search the presets and pin
 
 - Not code-signed, no automatic update, no support for PAC proxy scripts.
 - A theme sets colours only. Fonts that a theme would load from the web and the style sheet of a server skin are ignored.
-- Plugins run on the server. A screen that a plugin has for the official desktop app is not shown here.
+- Local plugin screens support a subset of the desktop SDK. Plugin commands open with Ctrl+Shift+J.
 - Notifications come from chats that were opened since the start. The list marks the others when they wait for an answer.
 - Built and tested on Linux and on Windows Server in CI. Input methods, notifications and mixed monitor scaling are
   checked by hand, see [the Windows checklist](docs/windows-checklist.md).

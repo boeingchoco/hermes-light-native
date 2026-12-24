@@ -258,7 +258,6 @@ pub fn preview(theme: Option<Theme>, cx: &mut App) {
 ///
 /// The one in use is also saved, so that the next start has its colours before the plugins are read. A source that is
 /// gone by then has to be called with an empty list.
-#[allow(dead_code, reason = "for plugins, which this app does not run yet")]
 pub fn contribute(source: &str, themes: Vec<Theme>, cx: &mut App) {
     change(cx, |state, saved| state.contribute(saved, source, themes));
 }

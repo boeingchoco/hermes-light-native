@@ -23,6 +23,7 @@ export default {
        button('Notify',()=>host.notify({message:'Test notification'})))
    }
    ctx.registerMany([
+    {id:"ocean",area:"themes",data:{name:"board-ocean",label:"Board Ocean",colors:{background:"#e7f6f5",foreground:"#183536",primary:"#0e7871"}}},
     {id:'board',area:ROUTES_AREA,data:{path:'/board',title:'Board'},render:Board},
     {id:'nav',area:SIDEBAR_NAV_AREA,data:{path:'/board',label:'My board'}},
     {id:'open',area:PALETTE_AREA,data:{label:'Show board',keywords:['cards'],run:open}},

@@ -257,7 +257,10 @@ impl Screens {
             .iter()
             .find(|n| n.id == open.node)
             .or_else(|| root.children.iter().filter_map(popover).find(|n| n.id == open.node))?;
-        let title = format!("{}  ·  {}", row.item.name, prop(n, "title"));
+        let title = match prop(n, "title") {
+            "" => row.item.name.to_string(),
+            name => format!("{}  ·  {}", row.item.name, name),
+        };
         let mut pane = pane.child(self.header(title, true, cx));
         if row.item.name == "radio" {
             pane = pane.child(div().text_color(tk.warn).child(t("screen.silent")))

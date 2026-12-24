@@ -11,8 +11,8 @@ What the program promises:
 - Only `http` and `https` links open, and only after a click. Remote pictures in answers are not loaded.
 - An approval names what it allows, and an answer reaches only the request it was given for.
 - A plugin is installed only by a click on a dialog that names its source and its rights, and only at the commit that was
-  read for that dialog. Its code runs on the server, never on the PC. Keys typed for it go to the server and are neither
-  kept nor logged here.
+  read for that dialog. The agent half runs on the server. Keys entered in the gateway setup form go to the server
+  and are neither kept nor logged here. An enabled desktop half runs on the PC. It can read the fields in its own views.
 
 Problems in the agent or the server belong to [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 
@@ -22,3 +22,7 @@ Enable only local plugins you trust. Each runs in a separate QuickJS process wit
 bounded pipes and no direct access from JavaScript to files, processes or the network. This is crash and
 hang isolation plus "no doors". It is not an operating system sandbox. An engine vulnerability could give
 a plugin the privileges of your account. The app never executes plugin code served by a gateway or web app.
+
+An enabled screen can use its own backend API on the connected profile, including writes. That backend can
+run powerful code. Do not put credentials in plugin storage. It is ordinary local JSON. Plugin responses are
+size limited and common secret fields are removed, but an arbitrary backend can return sensitive content.
