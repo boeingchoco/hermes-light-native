@@ -26,7 +26,7 @@ root=${HLN_TMP:-/tmp/hermes-light-test}/$name
 processes() {
   local pid
   for pid in $(pgrep -u "$(id -u)" . || true); do
-    if tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" | grep -qxF "HLN_ROOT=$root"; then echo "$pid"; fi
+    if grep -qxzF "HLN_ROOT=$root" "/proc/$pid/environ" 2>/dev/null; then echo "$pid"; fi
   done
 }
 

@@ -14,7 +14,7 @@ wait "$first"
 
 cd "$here/.."
 export HLN_LIVE=$root/live/info.json HLN_LIVE_GATED=$root/live-gated/info.json
-tests=(${CARGO:-cargo} test -p hermes-client --no-fail-fast)
+tests=("${CARGO:-cargo}" test -p hermes-client --no-fail-fast)
 failed=0
 "${tests[@]}" --test 'live_*' -- --skip token_connect_and_lists || failed=1
 # These two need the server for themselves: one expects its chat to be the newest, the other kills the gateway.
