@@ -992,7 +992,7 @@ impl Driver {
                 && session.sync.is_none()
                 && item["replay_epoch"] == session.cursor.epoch.as_str()
             {
-                session.cursor.seq = session.cursor.seq.max(seq - 1);
+                session.cursor.seq = session.cursor.seq.max(seq.saturating_sub(1));
             }
             self.event(item);
         }
@@ -1027,6 +1027,7 @@ impl Driver {
         waiting.into_iter().for_each(|command| self.command(command));
     }
 
+    /// The chat goes on as `tip`, and with it everything that waits for it.
     fn rename(&mut self, id: &str, tip: &str) {
         let Some(mut session) = self.sessions.remove(id) else {
             return;
@@ -1039,6 +1040,18 @@ impl Driver {
             sync.held.extend(other.held);
             sync.waiting.extend(other.waiting);
         }
+        for item in &mut sync.held {
+            let named = if item["method"].is_string() { &mut item["params"] } else { item };
+            named["session_id"] = tip.into();
+        }
+        sync.held.sort_by_key(|item| item["seq"].as_u64());
+        for command in &mut sync.waiting {
+            if let Command::Call { params, .. } = command {
+                params["session_id"] = tip.into();
+            }
+        }
+        let chats = self.shown.values_mut().chain(self.answers.values_mut().map(|(chat, _)| chat));
+        chats.filter(|chat| *chat == id).for_each(|chat| *chat = tip.to_owned());
         self.shared.forget(id);
         session.key.id = tip.to_owned();
         self.sessions.insert(tip.to_owned(), session);

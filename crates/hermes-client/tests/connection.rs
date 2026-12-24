@@ -18,6 +18,11 @@ fn open(client: &Client, id: &str) -> JoinHandle<Result<Opened>> {
     tokio::spawn(async move { client.open(&key).await })
 }
 
+fn say_yes(client: &Client, id: &'static str) -> JoinHandle<Result<()>> {
+    let client = client.clone();
+    tokio::spawn(async move { client.answer_server_request(id, json!({"value": "yes"})).await })
+}
+
 /// Lets the client notice what was done just now.
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -164,7 +169,67 @@ async fn a_log_that_started_over_needs_a_new_snapshot() {
     assert_eq!(done(opened).await.unwrap().last_seq, 2);
 }
 
+#[tokio::test]
+async fn events_of_a_log_that_ended_do_not_ask_for_ever() {
+    let mut gateway = Gateway::start().await;
+    let (_client, mut events, mut socket) = chat_open(&mut gateway).await;
+    // A gap, and then the server starts a new log.
+    socket.event(event("chat", 9)).await;
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, with(snapshot("chat", 2), "replay_epoch", json!("b"))).await;
+    assert_eq!(events.chat().await, "chat resync");
+    socket.silent().await;
+}
+
+#[tokio::test]
+async fn an_event_with_the_number_zero_is_no_accident() {
+    let mut gateway = Gateway::start().await;
+    let (_client, mut events, socket) = chat_open(&mut gateway).await;
+    drop(socket);
+    let mut socket = gateway.connected().await;
+    let resume = socket.request("session.resume").await;
+    socket.event(event("chat", 0)).await;
+    socket.event(event("chat", 6)).await;
+    socket.answer(&resume, snapshot("chat", 5)).await;
+    assert_eq!(events.chat().await, "chat 6");
+}
+
 // ---- a chat that goes on under a new id ----
+
+#[tokio::test]
+async fn what_waits_for_a_chat_follows_it_to_its_new_id() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events, mut socket) = chat_open(&mut gateway).await;
+    socket.ask("chat", "srq-1").await;
+    assert_eq!(events.chat().await, "chat ?srq-1");
+    let sent = say_yes(&client, "srq-1");
+    assert_eq!(socket.next().await["id"], "srq-1");
+    drop(socket);
+
+    let mut socket = gateway.connected().await;
+    let resume = socket.request("session.resume").await;
+    let tip = open(&client, "tip");
+    socket.request("session.resume").await;
+    let usage = {
+        let client = client.clone();
+        tokio::spawn(async move { client.call("session.usage", json!({"session_id": "chat"})).await })
+    };
+    socket.event(event("tip", 43)).await;
+    socket.event(event("chat", 42)).await;
+    socket.ask("chat", "srq-2").await;
+    settle().await;
+    socket.answer(&resume, snapshot("tip", 41)).await;
+
+    assert_eq!(done(tip).await.unwrap().key, key("tip"));
+    done(sent).await.unwrap();
+    assert_eq!(events.chat().await, "tip ?srq-2");
+    assert_eq!(events.chat().await, "tip 42");
+    assert_eq!(events.chat().await, "tip 43");
+    let call = socket.request("session.usage").await;
+    assert_eq!(call["params"]["session_id"], "tip");
+    socket.answer(&call, json!({})).await;
+    done(usage).await.unwrap();
+}
 
 #[tokio::test]
 async fn a_chat_that_was_closed_too_early_is_left_under_its_new_id() {
