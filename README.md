@@ -45,13 +45,14 @@ There is no automatic update. To update, run the new setup over the old one; set
 |---|---|
 | Program | `%LOCALAPPDATA%\Programs\HermesLightNative` |
 | Settings, saved connections, log | `%APPDATA%\HermesLightNative` (`HERMES_LIGHT_DATA` changes it) |
-| Secrets | encrypted with DPAPI for your Windows account |
+| Sign-in tokens and extra headers | encrypted with DPAPI for your Windows account |
 
 It installs beside the official desktop app and shares nothing with it.
 
 ## Known limits
 
 - Not code-signed, no automatic update, no support for PAC proxy scripts.
+- Notifications come from chats that were opened since the start. The list marks the others when they wait for an answer.
 - Built and tested on Linux and on Windows Server in CI. Input methods, notifications and mixed monitor scaling are
   checked by hand, see [the Windows checklist](docs/windows-checklist.md).
 

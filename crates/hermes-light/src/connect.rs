@@ -48,7 +48,7 @@ pub struct Connect {
     borrowed: bool,
     /// The server that got the headers and the certificate choice. They stay with it.
     bound: Option<String>,
-    /// Where the last step went, or tried to.
+    /// Where the last step went or tried to, or where headers were typed for.
     tried: Option<Endpoint>,
     advanced: bool,
     use_token: bool,
@@ -73,6 +73,11 @@ impl Connect {
         let token = field(t("connect.token_paste"), true);
         let headers =
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(2, 5).placeholder(t("connect.headers_help")));
+        let changed = cx.subscribe_in(&headers, window, |this, _, event, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.guard_headers(cx);
+            }
+        });
         let subscriptions = [&address, &label, &user, &password, &token]
             .into_iter()
             .map(|field| {
@@ -91,6 +96,7 @@ impl Connect {
                     _ => {}
                 })
             })
+            .chain([changed])
             .collect();
         let saved = store.list();
         let mut this = Self {
@@ -168,6 +174,21 @@ impl Connect {
             self.bound = None;
             self.insecure = false;
             self.headers.update(cx, |field, cx| field.set_value("", window, cx));
+        }
+        // Without the scheme it may be half of a private address, which goes on as `http`.
+        if self.address.read(cx).value().trim_start().starts_with("https://") {
+            self.guard_headers(cx);
+        }
+    }
+
+    /// Headers next to an `https` address are meant for it, also before the first try and next to a line with a mistake.
+    fn guard_headers(&mut self, cx: &App) {
+        if let Ok(address) = self.address(cx)
+            && address.base.starts_with("https://")
+        {
+            let text = self.headers.read(cx).value();
+            let headers = text.lines().filter_map(|line| read_headers(line).ok()).flatten().collect();
+            self.tried = Some(Endpoint { headers, ..address });
         }
     }
 

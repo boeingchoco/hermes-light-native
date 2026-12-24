@@ -78,6 +78,7 @@ impl Root {
                     workspace.update(cx, |workspace, cx| workspace.save_drafts(cx));
                 }
                 prefs::save_now(cx);
+                this.store.flush();
                 std::future::ready(())
             }),
             cx.on_system_wake({
@@ -108,6 +109,9 @@ impl Root {
 
     /// Words outlive the window in the settings. Files that are not sent do not, so the user decides.
     fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Nobody gets back to the files of a machine that was removed.
+        let machines = self.store.list();
+        self.unsent.retain(|id, _| machines.iter().any(|machine| machine.id == *id));
         let here = match &self.screen {
             Screen::Workspace(workspace) => workspace.read(cx).needs_window(cx),
             Screen::Connect(_) => false,
@@ -164,6 +168,8 @@ impl Root {
             };
             let connection = this.store.list().into_iter().find(|c| Some(&c.id) == target.as_ref());
             window.close_all_dialogs_now(cx);
+            // They lead to chats of the workspace that ends here.
+            gpui_kit::component::WindowExt::remove_notification::<Unsent>(window, cx);
             (this.screen, this._screen) = match connection {
                 Some(connection) if !again && has_sign_in(&connection) => {
                     if let Err(error) = this.store.set_last_used(&connection.id) {
@@ -238,9 +244,12 @@ fn main() {
         single::Claim::Shown => return,
         single::Claim::Stuck => fatal::quit(i18n::t("start.stuck")),
     };
-    // Read again: a copy that was about to end has saved its last drafts by now.
-    let prefs = prefs::load(&dir);
     log_file::start(&dir);
+    // Read again: a copy that was about to end has saved its last drafts by now.
+    let prefs = match prefs::take(&dir) {
+        Ok(prefs) => prefs,
+        Err(error) => fatal::quit(&tab("start.no_settings", error, dir.display())),
+    };
     let store = match Store::open(&dir) {
         Ok(store) => Arc::new(store),
         Err(error) => fatal::quit(&tab("start.no_store", error, dir.display())),
@@ -265,6 +274,7 @@ fn main() {
             #[cfg(windows)]
             let wanted = options.window_bounds.filter(|_| prefs.window.is_some());
             cx.set_global(Env { rt: handle, dir, prefs });
+            let at_the_end = store.clone();
             let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 #[cfg(windows)]
                 if let Some(wanted) = wanted {
@@ -278,11 +288,13 @@ fn main() {
                 }
             })
             .detach();
-            cx.on_window_closed(|cx, _| {
+            cx.on_window_closed(move |cx, _| {
                 if cx.windows().is_empty() {
+                    let store = at_the_end.clone();
                     // Later: the closed chats still hand over their drafts.
-                    cx.defer(|cx| {
+                    cx.defer(move |cx| {
                         prefs::save_now(cx);
+                        store.flush();
                         cx.quit();
                     });
                 }

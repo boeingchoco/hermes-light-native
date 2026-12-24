@@ -31,8 +31,10 @@ const HIT: f32 = 48.;
 
 pub enum SidebarEvent {
     Open(SessionSummary),
-    /// This chat was deleted, here or elsewhere.
+    /// The user deleted this chat here.
     Gone(SessionKey),
+    /// It was deleted elsewhere.
+    Lost(SessionKey),
     Archived(SessionKey),
     New,
     Profile(String),
@@ -63,6 +65,10 @@ pub struct Sidebar {
     /// Open chats that reported their state after the running request went out.
     newer: HashSet<SessionKey>,
     watch: ListWatch,
+    /// Chats that the user is deleting here.
+    deleting: HashSet<SessionKey>,
+    /// Deleted ones that came up meanwhile. They may be older parts of the same chats: the answer tells.
+    unclear: Vec<SessionKey>,
     pub active: Option<SessionKey>,
     folded: HashSet<&'static str>,
     search: Entity<InputState>,
@@ -122,6 +128,8 @@ impl Sidebar {
             activity: HashMap::new(),
             newer: HashSet::new(),
             watch: ListWatch::default(),
+            deleting: HashSet::new(),
+            unclear: Vec::new(),
             active: None,
             folded: HashSet::from(["messaging", "cron"]),
             search,
@@ -218,7 +226,14 @@ impl Sidebar {
         let change = self.watch.digest(payload);
         for key in change.deleted {
             self.remove(&key, cx);
-            cx.emit(SidebarEvent::Gone(key));
+            // The news can come before the answer to the user's own request.
+            if self.deleting.contains(&key) {
+                cx.emit(SidebarEvent::Gone(key));
+            } else if self.deleting.is_empty() {
+                cx.emit(SidebarEvent::Lost(key));
+            } else {
+                self.unclear.push(key);
+            }
         }
         if change.refresh_all || !change.changed.is_empty() {
             self.reload(false, Duration::from_millis(250), cx);
@@ -421,14 +436,26 @@ impl Sidebar {
             move |window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     let (client, key) = (this.client(cx), key_of(&row));
+                    this.deleting.insert(key.clone());
                     cx.spawn_in(window, async move |this, cx| {
                         let result = client.delete(&key).await;
-                        let _ = this.update_in(cx, |this, window, cx| match result {
-                            Ok(_) => {
-                                this.remove(&key, cx);
-                                cx.emit(SidebarEvent::Gone(key));
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.deleting.remove(&key);
+                            match result {
+                                Ok(gone) => {
+                                    this.unclear.retain(|key| !gone.contains(key));
+                                    for key in gone {
+                                        this.remove(&key, cx);
+                                        cx.emit(SidebarEvent::Gone(key));
+                                    }
+                                }
+                                Err(error) => toast(&error, t("error.title"), window, cx),
                             }
-                            Err(error) => toast(&error, t("error.title"), window, cx),
+                            if this.deleting.is_empty() {
+                                for key in std::mem::take(&mut this.unclear) {
+                                    cx.emit(SidebarEvent::Lost(key));
+                                }
+                            }
                         });
                     })
                     .detach();

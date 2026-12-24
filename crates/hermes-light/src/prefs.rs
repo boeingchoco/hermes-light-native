@@ -2,10 +2,11 @@
 
 use crate::{i18n::Language, outbox::Kept, theme::Appearance};
 use gpui_kit::{App, Global};
-use hermes_client::store::replace;
+use hermes_client::store::{patiently, replace};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -141,14 +142,40 @@ pub fn save_now(cx: &App) {
 /// `temp` is the extension of the file until it is complete.
 fn write(path: &Path, temp: &str, json: &[u8]) {
     let temp = path.with_extension(temp);
-    if let Err(error) = std::fs::write(&temp, json).and_then(|()| replace(&temp, path)) {
+    let written = std::fs::File::create(&temp).and_then(|mut file| {
+        file.write_all(json)?;
+        // A power cut must not leave the new name on an empty file.
+        file.sync_all()
+    });
+    if let Err(error) = written.and_then(|()| replace(&temp, path)) {
         log::warn!("cannot save the settings: {error}");
     }
 }
 
-/// Damaged or missing settings fall back to the defaults.
+/// Nothing when the file is damaged.
+fn read(dir: &Path) -> io::Result<Option<Prefs>> {
+    match patiently(|| std::fs::read(dir.join("settings.json"))) {
+        Ok(json) => Ok(serde_json::from_slice(&json).ok()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Some(Prefs::default())),
+        Err(error) => Err(error),
+    }
+}
+
+/// Settings that cannot be read fall back to the defaults.
 pub fn load(dir: &Path) -> Prefs {
-    std::fs::read(dir.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    read(dir).ok().flatten().unwrap_or_default()
+}
+
+/// The settings for the copy that will write them. Drafts and unsent messages are in the file, so a damaged one is kept
+/// aside, and one that another program holds is an error: the defaults would take its place.
+pub fn take(dir: &Path) -> io::Result<Prefs> {
+    if let Some(prefs) = read(dir)? {
+        return Ok(prefs);
+    }
+    log::warn!("the settings are damaged");
+    let path = dir.join("settings.json");
+    replace(&path, &path.with_extension("damaged"))?;
+    Ok(Prefs::default())
 }
 
 /// `%APPDATA%\HermesLightNative`, or `$HERMES_LIGHT_DATA` when set.
@@ -194,6 +221,30 @@ mod tests {
         assert_eq!(prefs.last_chat, entries(&["office"], "/default"));
         assert_eq!(prefs.drafts, entries(&["office"], "/default/new"));
         assert_eq!(prefs.unsent.keys().collect::<Vec<_>>(), ["office/default/new"]);
+    }
+
+    #[test]
+    fn damaged_settings_are_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("hln-prefs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let names = || std::fs::read_dir(&dir).unwrap().flatten().map(|file| file.file_name()).collect::<Vec<_>>();
+        let take = |dir: &Path| take(dir).unwrap();
+        assert_eq!(take(&dir).text_size, 100);
+        assert!(names().is_empty(), "missing settings are no damage");
+
+        let json = serde_json::to_vec(&Prefs { text_size: 125, ..Prefs::default() }).unwrap();
+        write(&dir.join("settings.json"), "tmp", &json);
+        assert_eq!((take(&dir).text_size, names().len()), (125, 1));
+
+        write(&dir.join("settings.json"), "tmp", &json[..json.len() / 2]);
+        assert_eq!((load(&dir).text_size, names()), (100, vec!["settings.json".into()]));
+        assert_eq!((take(&dir).text_size, names()), (100, vec!["settings.damaged".into()]));
+
+        // Something that is there but cannot be read.
+        std::fs::create_dir(dir.join("settings.json")).unwrap();
+        assert!(super::take(&dir).is_err(), "the defaults must not take its place");
+        assert!(dir.join("settings.json").is_dir());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

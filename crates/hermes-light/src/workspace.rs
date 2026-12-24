@@ -72,6 +72,15 @@ enum Kind {
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
+/// Later: this may be the click on one of them.
+fn drop_notes<const N: usize>(ids: [Option<String>; N], window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| {
+        for id in ids.into_iter().flatten() {
+            window.remove_notification1::<Unsent>(SharedString::from(id), cx);
+        }
+    });
+}
+
 impl Workspace {
     pub fn new(
         connection: Connection,
@@ -141,7 +150,68 @@ impl Workspace {
                 this.give_unsent(unsent, window, cx);
             }
         }
+        // Later: the first window takes notes only once it is complete.
+        cx.defer_in(window, Self::tell_unsent);
         this
+    }
+
+    /// Nobody would miss a message that is still unsent in a chat that is not on the screen.
+    fn tell_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.chats.iter().filter(|chat| **chat != self.active && chat.read(cx).has_unsent());
+        let (mut new, mut made) = (Vec::new(), crate::chat::with_unsent(&self.connection.id, cx));
+        for chat in hidden {
+            match &chat.read(cx).key {
+                Some(key) if made.contains(key) => {}
+                Some(key) => made.push(key.clone()),
+                None => new.push(chat.clone()),
+            }
+        }
+        made.retain(|key| self.active.read(cx).key.as_ref() != Some(key));
+        for key in made {
+            self.note(key.id.clone(), t("thread.unsent_elsewhere"), window, cx, move |this, window, cx| {
+                this.use_profile(key.profile.clone(), window, cx);
+                this.open(key.clone(), false, window, cx);
+            });
+        }
+        for chat in new {
+            self.note_new(&chat, t("thread.unsent_elsewhere"), window, cx);
+        }
+    }
+
+    /// Leads to a chat that is not on the server yet and in no list.
+    fn note_new(&self, chat: &Entity<Chat>, text: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, profile) = (chat.read(cx).request().to_owned(), chat.read(cx).profile.clone());
+        let chat = chat.downgrade();
+        self.note(id, text, window, cx, move |this, window, cx| {
+            this.use_profile(profile.clone(), window, cx);
+            let Some(chat) = chat.upgrade() else {
+                // It had to make room. The next empty chat has its words.
+                let chat = this.blank(&profile, window, cx);
+                return this.show(chat, window, cx);
+            };
+            match chat.read(cx).key.clone() {
+                // It was made in the meantime, and this view of it may be closed already.
+                Some(key) => this.open(key, false, window, cx),
+                None => this.show(chat, window, cx),
+            }
+        });
+    }
+
+    fn note(
+        &self,
+        id: String,
+        text: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let this = cx.entity().downgrade();
+        let note = Notification::warning(text);
+        let note = note.id1::<Unsent>(SharedString::from(id)).autohide(false);
+        let note = note.on_click(move |_, window, cx| {
+            let _ = this.update(cx, |this, cx| open(this, window, cx));
+        });
+        window.push_notification(note, cx);
     }
 
     pub fn take_unsent(&mut self, cx: &mut Context<Self>) -> Vec<Unsent> {
@@ -339,6 +409,8 @@ impl Workspace {
         chat.update(cx, |chat, cx| chat.set_visible(true, window, cx));
         self.forget_old(window, cx);
         let key = chat.read(cx).key.clone();
+        let request = chat.read(cx).request().to_owned();
+        drop_notes([Some(request), key.as_ref().map(|key| key.id.clone())], window, cx);
         // The next start could not tell that the chat is read-only.
         if !self.is_read_only(&chat, cx) {
             self.remember(key.clone(), cx);
@@ -377,6 +449,47 @@ impl Workspace {
         self.heard.remove(&chat.entity_id());
     }
 
+    /// The user did not ask for the end of this chat: what was written for it goes on in a new one.
+    fn move_words(&mut self, lost: &Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((words, unsent)) = lost.update(cx, |chat, cx| chat.take_words(window, cx)) else { return false };
+        let chat = self.blank(&unsent.profile, window, cx);
+        if !self.chats.contains(&chat) {
+            self.chats.insert(0, chat.clone());
+        }
+        chat.update(cx, |chat, cx| {
+            if !words.trim().is_empty() {
+                chat.composer.update(cx, |composer, cx| composer.restore(&words, Vec::new(), window, cx));
+            }
+            chat.give_unsent(unsent, window, cx);
+        });
+        if *lost == self.active {
+            self.show(chat, window, cx);
+            window.push_notification(Notification::warning(t("thread.moved")).autohide(false), cx);
+        } else {
+            self.note_new(&chat, t("thread.moved"), window, cx);
+        }
+        true
+    }
+
+    /// Closes a deleted chat, with all that was written for it.
+    fn forget(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat(key, cx) {
+            if chat == self.active {
+                self.new_chat(window, cx);
+            }
+            self.drop_chat(&chat, window, cx);
+        }
+        crate::chat::forget(&self.connection.id, key, cx);
+        drop_notes([Some(key.id.clone())], window, cx);
+    }
+
+    /// An empty chat, with what is still in its message box. A new one is in no list until it is shown.
+    fn blank(&mut self, profile: &str, window: &mut Window, cx: &mut Context<Self>) -> Entity<Chat> {
+        let blank = |chat: &&Entity<Chat>| chat.read(cx).profile == profile && chat.read(cx).is_blank();
+        let found = self.chats.iter().find(blank).cloned();
+        found.unwrap_or_else(|| self.make_chat(profile.to_owned(), None, false, window, cx))
+    }
+
     /// Chats of Telegram and similar apps and of scheduled runs.
     fn is_read_only(&self, chat: &Entity<Chat>, cx: &App) -> bool {
         let chat = chat.read(cx);
@@ -408,12 +521,11 @@ impl Workspace {
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let profile = self.sidebar.read(cx).profile.clone();
         let mine = |c: &&Entity<Chat>| c.read(cx).profile == profile;
-        let blank = self.chats.iter().filter(mine).find(|c| c.read(cx).is_blank());
         // A new chat that failed is in no list. This is the way back to it, but from there an empty one comes
         // next: with several of them there would never be one.
         let stranded = self.chats.iter().filter(mine).find(|c| c.read(cx).is_stranded());
-        let chat = stranded.filter(|_| !self.active.read(cx).is_stranded()).or(blank).cloned();
-        let chat = chat.unwrap_or_else(|| self.make_chat(profile, None, false, window, cx));
+        let chat = stranded.filter(|_| !self.active.read(cx).is_stranded()).cloned();
+        let chat = chat.unwrap_or_else(|| self.blank(&profile, window, cx));
         self.show(chat, window, cx);
     }
 
@@ -428,7 +540,7 @@ impl Workspace {
         let (unsent, typed) = goes.update(cx, |chat, cx| {
             let unsent = chat.take_unsent(cx);
             chat.release(window, cx);
-            (unsent, chat.composer.read(cx).text(cx))
+            (unsent, chat.words(cx))
         });
         stays.update(cx, |chat, cx| {
             if !typed.trim().is_empty() {
@@ -454,7 +566,9 @@ impl Workspace {
                     composer.update(cx, |composer, cx| composer.restore(draft, Vec::new(), window, cx));
                 }
                 if *chat == self.active {
-                    self.remember(Some(key.clone()), cx);
+                    if !self.is_read_only(chat, cx) {
+                        self.remember(Some(key.clone()), cx);
+                    }
                     self.sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(key.clone()), cx));
                 }
                 self.sidebar.update(cx, |sidebar, cx| sidebar.reload(true, Duration::from_millis(400), cx));
@@ -464,6 +578,12 @@ impl Workspace {
                 // The user may have gone to another chat while the server worked.
                 if *chat == self.active {
                     self.open(key.clone(), false, window, cx);
+                }
+            }
+            ChatEvent::Lost => {
+                let key = chat.read(cx).key.clone();
+                if let Some(key) = key.filter(|_| self.move_words(chat, window, cx)) {
+                    self.forget(&key, window, cx);
                 }
             }
             ChatEvent::New => self.new_chat(window, cx),
@@ -478,14 +598,13 @@ impl Workspace {
         match event {
             SidebarEvent::Open(row) => self.open(key_of(row), row.slice != Slice::Recent, window, cx),
             SidebarEvent::New => self.new_chat(window, cx),
-            SidebarEvent::Gone(key) => {
-                if let Some(chat) = self.chat(key, cx) {
-                    if chat == self.active {
-                        self.new_chat(window, cx);
-                    }
-                    self.drop_chat(&chat, window, cx);
+            SidebarEvent::Gone(key) => self.forget(key, window, cx),
+            SidebarEvent::Lost(key) => {
+                let moved = self.chat(key, cx).is_some_and(|chat| self.move_words(&chat, window, cx));
+                // Without a view the next start tells about them.
+                if moved || !crate::chat::with_unsent(&self.connection.id, cx).contains(key) {
+                    self.forget(key, window, cx);
                 }
-                crate::chat::forget(&self.connection.id, key, cx);
             }
             // Its unsent words stay until the chat has to make room, in case it comes back.
             SidebarEvent::Archived(key) => {

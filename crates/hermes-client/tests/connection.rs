@@ -627,6 +627,23 @@ async fn an_edit_is_repeated_while_the_gateway_is_away() {
 }
 
 #[tokio::test]
+async fn only_a_chat_that_is_gone_counts_as_deleted() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        _ if request.contains("/api/auth/") => (404, Value::Null),
+        _ if request.starts_with("DELETE ") && request.contains("/tip") => {
+            (200, json!({"deleted_ids": ["first", "tip"]}))
+        }
+        _ if request.starts_with("DELETE ") => (404, json!({"detail": "not_found"})),
+        _ => (200, json!({"exists": !request.contains("gone"), "runtime_revision": 1, "runtime_generation": 1})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    assert_eq!(client.delete(&key("tip")).await.unwrap(), [key("tip"), key("first")], "with its older parts");
+    assert_eq!(client.delete(&key("gone")).await.unwrap(), [key("gone")]);
+    assert_eq!(reason(client.delete(&key("cannot-load")).await), "not_found");
+}
+
+#[tokio::test]
 async fn a_message_is_repeated_while_the_gateway_restarts() {
     let mut gateway = Gateway::start().await;
     let (client, _events, mut socket) = chat_open(&mut gateway).await;
@@ -637,6 +654,23 @@ async fn a_message_is_repeated_while_the_gateway_restarts() {
     assert_eq!(first["params"], second["params"]);
     socket.answer(&second, json!({"admission_id": "a-1", "status": "queued"})).await;
     assert_eq!(done(sent).await.unwrap().admission_id, "a-1");
+}
+
+#[tokio::test]
+async fn a_change_of_a_waiting_message_is_repeated_after_a_reconnect() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events, mut socket) = chat_open(&mut gateway).await;
+    let sent = tokio::spawn(async move { client.replace_queued(&key("chat"), "a-1", "s-2", "better words").await });
+    let first = socket.request("prompt.replace_queued").await;
+    cut(socket, &mut events).await;
+
+    let mut socket = gateway.connected().await;
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, snapshot("chat", 5)).await;
+    let second = socket.request("prompt.replace_queued").await;
+    assert_eq!(first["params"], second["params"], "the server knows it by its submission id");
+    socket.answer(&second, json!({"admission_id": "a-2", "status": "queued"})).await;
+    assert_eq!(done(sent).await.unwrap().admission_id, "a-2");
 }
 
 #[tokio::test]

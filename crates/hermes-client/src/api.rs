@@ -440,7 +440,9 @@ impl Client {
         text: &str,
     ) -> Result<Receipt> {
         let params = json!({"admission_id": admission_id, "submission_id": submission_id, "text": text});
-        self.queue_call("prompt.replace_queued", key, params).await
+        // A second try with this submission id gets the same answer.
+        let params = with_session(with_profile(params, key), key);
+        Ok(to_receipt(&self.persistent("prompt.replace_queued", params, USUAL * 2).await?))
     }
 
     /// Hands a waiting prompt to the running turn.
@@ -588,9 +590,23 @@ impl Client {
         self.patch_row(key, json!({"unread": unread})).await
     }
 
-    /// Fails with `session_busy` while a turn runs.
-    pub async fn delete(&self, key: &SessionKey) -> Result<()> {
-        self.edit(key, Edit::Delete).await.map(drop)
+    /// Fails with `session_busy` while a turn runs. The answer names all that went: a chat that was compressed or
+    /// reset has an id for each of its parts.
+    pub async fn delete(&self, key: &SessionKey) -> Result<Vec<SessionKey>> {
+        let mut gone = vec![key.clone()];
+        match self.edit(key, Edit::Delete).await {
+            Ok(done) => {
+                let others = strings(&done["deleted_ids"]).into_iter().filter(|id| *id != key.id);
+                gone.extend(others.map(|id| SessionKey { profile: key.profile.clone(), id }));
+                Ok(gone)
+            }
+            // It may be gone already. The server says the same about a chat that it has but cannot load.
+            Err(error) if error.reason() == "not_found" => match self.fences(key).await {
+                Err(now) if now.reason() == "not_found" => Ok(gone),
+                _ => Err(error),
+            },
+            Err(error) => Err(error),
+        }
     }
 
     async fn patch_row(&self, key: &SessionKey, fields: Value) -> Result<()> {

@@ -36,6 +36,10 @@ Two reviews of the first build led to the changes below. "Before" means that bui
 ### Messages
 
 - Messages the server has not taken survive closing the window and a crash, and can be sent again without running twice.
+- After a start the window tells about unsent messages in chats that are not on the screen.
+- An edited message that does not get through is given back, also after closing the window. Before, the new words were
+  gone.
+- When a chat is deleted on another device, the text and files that were not sent yet move to a new chat.
 - Text sent while an answer runs is on the screen at once. If the reply of the server gets lost, the message says that it
   may have arrived.
 - The window asks before it closes when an unsent file would be lost.
@@ -52,8 +56,8 @@ Two reviews of the first build led to the changes below. "Before" means that bui
 - Korean input: a syllable that is still being composed no longer turns up in the next message or another field, and
   Shift+Enter and Ctrl+Enter keep it.
 - Escape in a menu closes the menu and does not stop the answer. Arrow keys work in menus.
-- A second notification of the same chat appears. Notifications have the app icon. Questions in chats of other apps
-  raise one too.
+- A second notification of the same chat appears. Notifications have the app icon. Questions in chats of other
+  apps raise one too while the chat is open here.
 - A picture that comes with its file is attached once. BMP, TIFF and SVG pictures from the clipboard become PNG.
 - When no window can be opened, the app says why and ends instead of staying in the background.
 - Settings and drafts are saved at log-off. A file that another program holds for a moment is written a little later.
@@ -64,5 +68,5 @@ Two reviews of the first build led to the changes below. "Before" means that bui
 ### Changed
 
 - The project moved from a branch of a Hermes Agent fork to a repository of its own.
-- Changing the language changes every text at once. Problems with a typed address are told in Korean too.
+- Changing the language takes effect at once. Problems with a typed address are told in Korean too.
 - Long tool output draws faster, and the log stays below 4 MB.

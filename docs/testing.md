@@ -20,7 +20,7 @@ no account and no key is needed, and `~/.hermes` is not touched.
 A single server for trying things by hand:
 
     export HERMES_AGENT=~/hermes-agent
-    tools/test-server/server.sh start play 18800 password manual   # prints address, user and password
+    tools/test-server/server.sh start play 18800 gated manual      # prints address, user and password
     tools/test-server/server.sh restart play                        # like a crash
     tools/test-server/server.sh stop play
 

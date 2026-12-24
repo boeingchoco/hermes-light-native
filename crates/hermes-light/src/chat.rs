@@ -3,7 +3,7 @@
 use crate::composer::{Command, Composer, ComposerEvent, LocalFile, Status};
 use crate::i18n::{Spoken, t, ta};
 use crate::model_menu::{ModelMenu, ModelMenuEvent, Pick};
-use crate::outbox::{Kept, Message, Mode, Outgoing, Refused, not_sent, refused};
+use crate::outbox::{self, Kept, Message, Mode, Outgoing, Refused, not_sent, refused};
 use crate::prefs::Env;
 use crate::prompts::PromptUi;
 use crate::rows::Group;
@@ -43,6 +43,8 @@ pub enum ChatEvent {
     Adopted { key: SessionKey, draft: Option<String> },
     /// Show this chat, for example a fresh branch.
     Open(SessionKey),
+    /// The server does not have this chat any more.
+    Lost,
     /// `/new`
     New,
     /// Title, model or usage changed: the header repaints.
@@ -105,6 +107,18 @@ pub fn left_behind(server: &str, cx: &App) -> Vec<Unsent> {
             let profile = creating.profile.clone();
             let outbox = kept.clone().outbox();
             Some(Unsent { key: None, profile, creating: Some(creating), files: Vec::new(), outbox })
+        })
+        .collect()
+}
+
+/// Chats on the server that hold messages which did not get there.
+pub fn with_unsent(server: &str, cx: &App) -> Vec<SessionKey> {
+    let of_server = format!("{server}/");
+    let unsent = Env::get(cx).prefs.unsent.iter().filter(|(_, kept)| kept.create.is_none());
+    unsent
+        .filter_map(|(slot, _)| {
+            let (profile, id) = slot.strip_prefix(&of_server)?.split_once('/')?;
+            Some(SessionKey { profile: profile.into(), id: id.into() })
         })
         .collect()
 }
@@ -284,6 +298,8 @@ pub struct Chat {
     picture_tick: u64,
     /// In the order they were sent.
     outbox: Vec<Outgoing>,
+    /// Words that are neither in the box nor in the outbox while the server works on them: a slash command, an edit.
+    held_words: Vec<String>,
     /// Ends when the message sent last has its answer. The next one waits for it.
     last_sent: Option<oneshot::Receiver<()>>,
     /// Where the settings keep the draft and the outbox of this chat.
@@ -368,6 +384,7 @@ impl Chat {
             pictures: HashMap::new(),
             picture_tick: 0,
             outbox,
+            held_words: Vec::new(),
             last_sent: None,
             kept_at,
             stopping: false,
@@ -494,10 +511,15 @@ impl Chat {
                     let changes = self.transcript.refresh(&opened.snapshot);
                     self.apply_changes(changes, cx);
                 }
-                if self.transcript.rows().is_empty() {
-                    self.phase = Phase::Failed(explain(opened.as_ref().err().unwrap_or(&error)));
-                } else {
+                let line = explain(opened.as_ref().err().unwrap_or(&error));
+                if !self.transcript.rows().is_empty() {
                     self.phase = Phase::Ready;
+                } else {
+                    self.phase = Phase::Failed(line);
+                    // The server also says so about a chat that it has but cannot open. That one can be read.
+                    if !error.is_transient() && opened.is_err_and(|error| error.reason() == "not_found") {
+                        cx.emit(ChatEvent::Lost);
+                    }
                 }
                 if error.is_transient() {
                     self.try_again_later(window, cx);
@@ -635,7 +657,27 @@ impl Chat {
 
     /// Closing this chat now would lose something that exists nowhere else.
     pub fn must_stay(&self, cx: &App) -> bool {
-        self.running() || self.rewinding > 0 || !self.outbox.is_empty() || self.composer.read(cx).has_files()
+        let words = !self.outbox.is_empty() || !self.held_words.is_empty();
+        self.running() || self.rewinding > 0 || words || self.composer.read(cx).has_files()
+    }
+
+    pub fn has_unsent(&self) -> bool {
+        !self.outbox.is_empty()
+    }
+
+    /// Hands over all that was written for this chat and is not on the server, for a new chat.
+    pub fn take_words(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Unsent)> {
+        let words = self.words(cx);
+        self.held_words.clear();
+        let files = self.composer.update(cx, |composer, cx| {
+            composer.set_text("", window, cx);
+            composer.take_files()
+        });
+        let outbox: Vec<_> = std::mem::take(&mut self.outbox).into_iter().map(Outgoing::moved).collect();
+        if words.trim().is_empty() && files.is_empty() && outbox.is_empty() {
+            return None;
+        }
+        Some((words, Unsent { key: None, profile: self.profile.clone(), creating: None, files, outbox }))
     }
 
     /// Closing the window now would lose files. Words are in the settings.
@@ -652,12 +694,8 @@ impl Chat {
             return None;
         }
         for outgoing in &mut outbox {
-            let corrects = outgoing.message.mode.corrects();
-            // It may have arrived.
-            outgoing.failed.get_or_insert_with(|| match corrects {
-                true => t("thread.maybe_sent").to_owned(),
-                false => not_sent(&Error::Offline),
-            });
+            // Its request goes on without this view.
+            outgoing.failed.get_or_insert_with(|| t("thread.maybe_sent").to_owned());
         }
         let creating = self.key.is_none().then(|| self.creating.clone());
         Some(Unsent { key: self.key.clone(), profile: self.profile.clone(), creating, files, outbox })
@@ -673,18 +711,12 @@ impl Chat {
             let draft = Env::get(cx).prefs.drafts.get(&self.kept_at).cloned().unwrap_or_default();
             self.composer.update(cx, |composer, cx| composer.set_text(&draft, window, cx));
         }
-        self.merge_outbox(unsent.outbox);
+        outbox::merge(&mut self.outbox, unsent.outbox);
         self.keep(cx);
         // An existing chat draws them after its load.
         if self.key.is_none() {
             self.redraw_unsent(cx);
         }
-    }
-
-    /// Those that are here already may lack their files.
-    fn merge_outbox(&mut self, more: Vec<Outgoing>) {
-        self.outbox.retain(|old| !more.iter().any(|new| new.message.id == old.message.id));
-        self.outbox.extend(more);
     }
 
     /// Names the request that makes this chat.
@@ -699,7 +731,7 @@ impl Chat {
         let draft = prefs.drafts.get(&there).cloned();
         let kept = prefs.unsent.get(&there).cloned().unwrap_or_default().outbox();
         let ours = std::mem::replace(&mut self.outbox, kept);
-        self.merge_outbox(ours);
+        outbox::merge(&mut self.outbox, ours);
         self.key = Some(key.clone());
         self.keep(cx);
         cx.emit(ChatEvent::Adopted { key, draft });
@@ -820,6 +852,9 @@ impl Chat {
                 "session.gone" => {
                     self.read_only = true;
                     window.push_notification(Notification::warning(t("fail.not_found")), cx);
+                    if payload["reason"] == "not_found" {
+                        cx.emit(ChatEvent::Lost);
+                    }
                 }
                 "session.updated" if payload["status"] == "confirmation_required" => {
                     self.confirm_from_event(payload, window, cx);
@@ -1265,9 +1300,28 @@ impl Chat {
         let (client, profile, id) = (self.client(cx), self.profile.clone(), submission.to_owned());
         cx.spawn_in(window, async move |this, cx| {
             let stored = message.stored.clone();
-            let typed = cx.background_spawn(async move { as_typed(&client, &profile, &stored).await }).await;
+            let typed = cx.background_spawn(async move {
+                let (mut files, mut lines, mut missing) = (Vec::new(), String::new(), Vec::new());
+                for chip in stored {
+                    match as_typed(&client, &profile, std::slice::from_ref(&chip)).await {
+                        Ok((file, line)) => {
+                            files.extend(file);
+                            lines.push_str(&line);
+                        }
+                        // A picture goes with the chat that had it. The words do not have to.
+                        Err(Error::Http { status: 404, .. }) => missing.push(chip.name),
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok((files, lines, missing))
+            });
+            let typed = typed.await;
             let _ = this.update_in(cx, |this, window, cx| match typed {
-                Ok((mut files, lines)) if this.failed(&id).is_some() => {
+                Ok((mut files, lines, missing)) if this.failed(&id).is_some() => {
+                    if !missing.is_empty() {
+                        let line = ta("thread.files_lost", missing.join(", "));
+                        window.push_notification(Notification::warning(line), cx);
+                    }
                     let changes = this.transcript.local_remove(&id);
                     this.apply_changes(changes, cx);
                     files.extend(local);
@@ -1428,7 +1482,8 @@ impl Chat {
         if let Some(making) = &self.making {
             return making.clone();
         }
-        if !std::mem::replace(&mut self.asked_to_create, true) {
+        let again = std::mem::replace(&mut self.asked_to_create, true);
+        if !again {
             (self.creating.model, self.creating.provider) = self.picks.model.shown.clone().unzip();
             self.creating.reasoning = self.picks.effort.shown.clone();
             self.creating.service_tier = self.picks.fast.map(tier);
@@ -1463,6 +1518,10 @@ impl Chat {
                 this.redraw_unsent(cx);
                 this.late_picks(&new, window, cx);
                 this.sync_composer(cx);
+                // An earlier try may have made the chat, and its first turn may be over already.
+                if again {
+                    this.load(window, cx);
+                }
             });
             Ok(opened.key)
         });
@@ -1562,42 +1621,58 @@ impl Chat {
     }
 
     fn run_slash(&mut self, command: String, depth: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.hold(&command, cx);
         let client = self.client(cx);
         let ensure = self.ensure_session(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = async { client.slash_exec(&ensure.await?, &command).await }.await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(SlashResult::Output(output)) => this.show_note(&output, cx),
-                Ok(SlashResult::Submit { text, display, notice, goal_resume }) => {
-                    if let Some(notice) = notice {
-                        window.push_notification(Notification::info(notice), cx);
-                    }
-                    let mode = if this.running() { Mode::Queue } else { Mode::Now };
-                    let mut outgoing = Outgoing::text(text, mode);
-                    outgoing.message.display = Some(display).filter(|display| !display.is_empty());
-                    outgoing.message.goal = goal_resume;
-                    this.send(outgoing, window, cx);
-                }
-                Ok(SlashResult::Prefill(text)) => {
-                    this.composer.update(cx, |c, cx| c.restore(&text, Vec::new(), window, cx));
-                }
-                Ok(SlashResult::Alias(target)) if depth < 3 => {
-                    if !this.slash(&target, window, cx) {
-                        this.run_slash(target, depth + 1, window, cx);
-                    }
-                }
-                Ok(SlashResult::Alias(_)) => {}
-                Err(error) => {
-                    this.composer.update(cx, |c, cx| c.restore(&command, Vec::new(), window, cx));
-                    if error.reason() == "unsupported_command" {
-                        window.push_notification(Notification::warning(t("slash.none")), cx);
-                    } else {
-                        toast(&error, t("error.title"), window, cx);
-                    }
-                }
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.let_go(&command);
+                this.on_slash(command, depth, result, window, cx);
+                this.keep(cx);
             });
         })
         .detach();
+    }
+
+    fn on_slash(
+        &mut self,
+        command: String,
+        depth: u8,
+        result: Result<SlashResult, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(SlashResult::Output(output)) => self.show_note(&output, cx),
+            Ok(SlashResult::Submit { text, display, notice, goal_resume }) => {
+                if let Some(notice) = notice {
+                    window.push_notification(Notification::info(notice), cx);
+                }
+                let mode = if self.running() { Mode::Queue } else { Mode::Now };
+                let mut outgoing = Outgoing::text(text, mode);
+                outgoing.message.display = Some(display).filter(|display| !display.is_empty());
+                outgoing.message.goal = goal_resume;
+                self.send(outgoing, window, cx);
+            }
+            Ok(SlashResult::Prefill(text)) => {
+                self.composer.update(cx, |c, cx| c.restore(&text, Vec::new(), window, cx));
+            }
+            Ok(SlashResult::Alias(target)) if depth < 3 => {
+                if !self.slash(&target, window, cx) {
+                    self.run_slash(target, depth + 1, window, cx);
+                }
+            }
+            Ok(SlashResult::Alias(_)) => {}
+            Err(error) => {
+                self.composer.update(cx, |c, cx| c.restore(&command, Vec::new(), window, cx));
+                if error.reason() == "unsupported_command" {
+                    window.push_notification(Notification::warning(t("slash.none")), cx);
+                } else {
+                    toast(&error, t("error.title"), window, cx);
+                }
+            }
+        }
     }
 
     fn show_note(&mut self, output: &str, cx: &mut Context<Self>) {
@@ -1617,16 +1692,24 @@ impl Chat {
     }
 
     /// Takes back everything from the user message `row` on. `known` are the user rows that were there
-    /// when the user decided it: the server refuses if it has a newer one.
+    /// when the user decided it: the server refuses if it has a newer one. `words` are what the user gets back or sends
+    /// afterwards. `then` is told whether the server took the messages back.
     fn rewind(
         &mut self,
         row: i64,
         known: HashSet<i64>,
+        words: String,
         window: &mut Window,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(key) = self.key.clone().filter(|_| self.rewinding == 0) else { return };
+        let Some(key) = self.key.clone().filter(|_| self.rewinding == 0) else { return then(self, false, window, cx) };
+        self.hold(&words, cx);
+        let then = move |this: &mut Self, done: bool, window: &mut Window, cx: &mut Context<Self>| {
+            this.let_go(&words);
+            then(this, done, window, cx);
+            this.keep(cx);
+        };
         self.read_id += 1;
         self.rewinding += 1;
         let (client, read_id) = (self.client(cx), self.read_id);
@@ -1634,6 +1717,7 @@ impl Chat {
             if let Err(error) = client.rewind(&key, row, &known).await {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.rewinding -= 1;
+                    then(this, false, window, cx);
                     toast(&error, t("error.title"), window, cx);
                     if error.reason() == "revision_conflict" {
                         this.load(window, cx);
@@ -1650,11 +1734,11 @@ impl Chat {
                         let changes = this.transcript.load(page.rows, &snapshot, &[]);
                         this.apply_changes(changes, cx);
                         this.redraw_unsent(cx);
-                        then(this, window, cx);
+                        then(this, true, window, cx);
                     }
                     // The rows are gone on the server, so what replaces them must go on in any case.
                     _ => {
-                        then(this, window, cx);
+                        then(this, true, window, cx);
                         this.load(window, cx);
                     }
                 }
@@ -1690,8 +1774,10 @@ impl Chat {
             let _ = this.update_in(cx, |this, window, cx| match typed {
                 Ok((files, lines)) => {
                     let text = lines + &user.text;
-                    this.rewind(row, known, window, cx, move |this, window, cx| {
-                        this.composer.update(cx, |c, cx| c.restore(&text, files, window, cx));
+                    this.rewind(row, known, text.clone(), window, cx, move |this, done, window, cx| {
+                        if done {
+                            this.composer.update(cx, |c, cx| c.restore(&text, files, window, cx));
+                        }
                     });
                 }
                 // Nothing is taken back yet.
@@ -1707,8 +1793,10 @@ impl Chat {
         }
         if let Some((row, UserRow { text, attachments: stored, .. })) = self.last_user() {
             let known = self.transcript.user_rows();
-            self.rewind(row, known, window, cx, move |this, window, cx| {
-                this.send_with(text, stored, window, cx);
+            self.rewind(row, known, text.clone(), window, cx, move |this, done, window, cx| {
+                if done {
+                    this.send_with(text, stored, window, cx);
+                }
             });
         } else {
             // The server did not store the failed turn, so there is nothing to take back.
@@ -1750,8 +1838,13 @@ impl Chat {
             move |text, window, cx| {
                 let (stored, known) = (user.attachments.clone(), known.clone());
                 let _ = this.update(cx, |this, cx| {
-                    this.rewind(row, known, window, cx, move |this, window, cx| {
-                        this.send_with(text, stored, window, cx);
+                    this.rewind(row, known, text.clone(), window, cx, move |this, done, window, cx| {
+                        if done {
+                            this.send_with(text, stored, window, cx);
+                        } else {
+                            // The old message stays as it was. The new words go to the message box.
+                            this.composer.update(cx, |c, cx| c.restore(&text, Vec::new(), window, cx));
+                        }
                     });
                 });
             },
@@ -2006,15 +2099,19 @@ impl Chat {
             let (key, admission) = (key.clone(), admission.clone());
             let _ = this.update(cx, |this, cx| {
                 let client = this.client(cx);
+                this.hold(&text, cx);
                 cx.spawn_in(window, async move |this, cx| {
                     let submission = uuid::Uuid::new_v4().to_string();
-                    if let Err(error) = client.replace_queued(&key, &admission, &submission, &text).await {
-                        let _ = this.update_in(cx, |this, window, cx| {
-                            // It started in the meantime. The new words are kept in the message box.
+                    let result = client.replace_queued(&key, &admission, &submission, &text).await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        this.let_go(&text);
+                        if let Err(error) = result {
+                            // It started in the meantime. The new words go to the message box.
                             this.composer.update(cx, |c, cx| c.restore(&text, Vec::new(), window, cx));
                             toast(&error, t("error.title"), window, cx);
-                        });
-                    }
+                        }
+                        this.keep(cx);
+                    });
                 })
                 .detach();
             });
@@ -2076,10 +2173,32 @@ impl Chat {
         slot(&self.server.read(cx).id, &self.profile, id)
     }
 
+    /// Keeps words that wait for the server where a restart finds them.
+    fn hold(&mut self, words: &str, cx: &mut Context<Self>) {
+        self.held_words.push(words.to_owned());
+        self.keep(cx);
+    }
+
+    /// They have another place now. Call [`Self::keep`] when they are there.
+    fn let_go(&mut self, words: &str) {
+        if let Some(ix) = self.held_words.iter().position(|held| held == words) {
+            self.held_words.remove(ix);
+        }
+    }
+
+    /// What is in the box, after the words that wait for the server.
+    pub fn words(&self, cx: &App) -> String {
+        let typed = self.composer.read(cx).text(cx);
+        self.held_words.iter().rev().fold(typed, |rest, words| match rest.is_empty() {
+            true => words.clone(),
+            false => format!("{words}\n{rest}"),
+        })
+    }
+
     /// Writes down what exists only here: the words in the box and the messages the server has not taken.
     pub fn keep(&mut self, cx: &mut App) {
         self.draft_task = None;
-        let text = Some(self.composer.read(cx).text(cx)).filter(|text| !text.trim().is_empty());
+        let text = Some(self.words(cx)).filter(|text| !text.trim().is_empty());
         let create = self.key.is_none().then_some(&self.creating);
         let kept = Some(Kept::new(create, &self.outbox)).filter(|kept| !kept.is_empty());
         let now = self.slot(cx);

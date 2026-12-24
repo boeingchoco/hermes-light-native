@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # A throwaway Hermes gateway with a mock model, for the live tests and for trying the window.
 #
-#   server.sh start NAME PORT [token|password|gated] [off|manual]     prints its info.json
+#   server.sh start NAME PORT [token|gated] [off|manual]              prints its info.json
 #   server.sh restart NAME                                           kills the gateway like a crash, then starts it again
 #   server.sh stop NAME
 #
 #   token      no login, a session token (the default)
-#   password   a login is offered on a loopback address
 #   gated      the login is enforced; access tokens live $TTL seconds (default 3600)
 #   off|manual whether tools need an approval
 #
@@ -94,9 +93,6 @@ onboarding: {run: false}
 Y
 case $auth in
   token) ;;
-  password) cat >>"$home/config.yaml" <<Y ;;
-dashboard: {basic_auth: {username: tester, password: test-pass-1234}, public_url: "http://127.0.0.1:$port"}
-Y
   # A public address that is not a loopback one is what makes the server enforce the login.
   gated) cat >>"$home/config.yaml" <<Y ;;
 dashboard: {basic_auth: {username: tester, password: test-pass-1234, secret: "0123456789abcdef0123456789abcdef", session_ttl_seconds: ${TTL:-3600}}, public_url: "https://hln.test:$((port + 3))/hermes"}

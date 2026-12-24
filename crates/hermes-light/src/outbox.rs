@@ -97,6 +97,16 @@ impl Outgoing {
         Self { message: Message { id, text, mode, ..Message::default() }, ..Self::default() }
     }
 
+    /// The same words and files for another chat, where the server has not seen them.
+    pub fn moved(self) -> Self {
+        let Message { text, display, stored, lost, .. } = self.message;
+        let id = uuid::Uuid::new_v4().to_string();
+        let message = Message { id, text, display, stored, lost, ..Message::default() };
+        let failed = self.failed.unwrap_or_else(|| t("thread.send_failed").into());
+        // The files go up again: the place of the first upload can depend on the folder of the old chat.
+        Self { message, files: self.files, failed: Some(failed), ..Self::default() }
+    }
+
     pub async fn upload(&self, client: &Client, key: &SessionKey) -> Result<Vec<Attachment>, Error> {
         let mut attachments = Vec::new();
         for chip in &self.message.stored {
@@ -169,6 +179,18 @@ impl Kept {
     }
 }
 
+/// Adds messages of another view of the same chat. The same one may be in both, here with its files and there only with
+/// their names.
+pub fn merge(outbox: &mut Vec<Outgoing>, more: Vec<Outgoing>) {
+    for new in more {
+        match outbox.iter_mut().find(|old| old.message.id == new.message.id) {
+            Some(old) if old.failed.is_none() || old.message.lost.len() < new.message.lost.len() => {}
+            Some(old) => *old = new,
+            None => outbox.push(new),
+        }
+    }
+}
+
 /// What became of words for the running turn when the server did not say yes.
 #[derive(Debug, PartialEq)]
 pub enum Refused {
@@ -205,6 +227,26 @@ mod tests {
     }
 
     #[test]
+    fn two_views_of_a_chat_keep_the_files() {
+        let mut whole = Outgoing::text("보고서야".into(), Mode::Now);
+        whole.files = vec![file("report.pdf")];
+        let copy = Kept::new(None, &[whole.clone()]).outbox();
+        let other = Outgoing::text("다음".into(), Mode::Queue);
+        let sending = |outbox: &[Outgoing]| outbox[0].failed.is_none();
+
+        let mut outbox = vec![whole.clone()];
+        merge(&mut outbox, [copy.clone(), vec![other]].concat());
+        assert_eq!((outbox.len(), outbox[0].files.len(), sending(&outbox)), (2, 1, true));
+        whole.failed = Some("not sent".into());
+        let mut outbox = vec![whole.clone()];
+        merge(&mut outbox, copy.clone());
+        assert_eq!(outbox[0].files.len(), 1, "a copy without the file does not replace it");
+        let mut outbox = copy;
+        merge(&mut outbox, vec![whole]);
+        assert_eq!((outbox.len(), outbox[0].files.len()), (1, 1));
+    }
+
+    #[test]
     fn unsent_messages_outlive_a_restart() {
         let mut goal = Outgoing::text("계속".into(), Mode::Interrupt);
         goal.message.interrupts = Some("a1".into());
@@ -219,6 +261,33 @@ mod tests {
         assert_eq!(outbox[0].message, goal.message);
         assert_eq!(outbox[1].message.text, "다음");
         assert!(outbox.iter().all(|message| message.failed.is_some()));
+    }
+
+    #[test]
+    fn a_message_moves_to_another_chat_with_its_files() {
+        let mut message = Outgoing::text("[IMPORTANT] …".into(), Mode::Interrupt);
+        message.message.display = Some("/skill x".into());
+        message.message.interrupts = Some("a1".into());
+        message.message.goal = Some(json!({"id": 1}));
+        let chip = AttachmentChip { name: "report.pdf".into(), image: false, reference: "/up/report.pdf".into() };
+        message.message.stored = vec![chip.clone()];
+        message.message.lost = vec!["big.zip".into()];
+        message.files = vec![file("local.txt")];
+        let done = Attachment {
+            name: "local.txt".into(),
+            mime: "text/plain".into(),
+            image: false,
+            reference: "@file:attachments/local.txt".into(),
+        };
+        message.uploaded.lock().unwrap().insert(0, done);
+
+        let moved = message.clone().moved();
+        assert_ne!(moved.message.id, message.message.id, "the old name belongs to the old chat");
+        assert_eq!((moved.message.shown(), moved.message.mode), ("/skill x", Mode::Now));
+        assert_eq!((moved.message.stored, moved.message.lost), (vec![chip], vec!["big.zip".to_owned()]));
+        assert_eq!((moved.message.interrupts, moved.message.goal), (None, None));
+        assert_eq!((moved.files.len(), moved.failed.is_some()), (1, true));
+        assert!(moved.uploaded.lock().unwrap().is_empty(), "the new chat may have another folder");
     }
 
     #[test]
