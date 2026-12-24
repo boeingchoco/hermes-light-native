@@ -171,6 +171,7 @@ impl Sidebar {
         self.recents.clear();
         self.messaging.clear();
         self.cron.clear();
+        self.has_more = false;
         self.loaded = false;
         self.limit = PAGE;
         self.reload(true, Duration::ZERO, cx);
@@ -331,28 +332,7 @@ impl Sidebar {
                 lines.extend(hits.iter().map(|hit| Line::Hit(Box::new(hit.clone()))));
             }
         } else {
-            let all = self.recents.iter().chain(&self.messaging).chain(&self.cron);
-            let mut pinned: Vec<_> = all.filter(|r| r.pinned).collect();
-            pinned.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
-            let rest = |rows: &[SessionSummary]| rows.iter().filter(|r| !r.pinned).cloned().collect::<Vec<_>>();
-            let sections = [
-                ("pinned", t("list.pinned"), pinned.into_iter().cloned().collect()),
-                ("recent", t("list.recent"), rest(&self.recents)),
-                ("messaging", t("list.messaging"), rest(&self.messaging)),
-                ("cron", t("list.cron"), rest(&self.cron)),
-            ];
-            for (id, label, rows) in sections {
-                if rows.is_empty() {
-                    continue;
-                }
-                lines.push(Line::Heading { id, label, count: rows.len() });
-                if !self.folded.contains(id) {
-                    lines.extend(rows.into_iter().map(|row| Line::Chat(Box::new(row))));
-                    if id == "recent" && self.has_more {
-                        lines.push(Line::More);
-                    }
-                }
-            }
+            lines = sections(&self.recents, &self.messaging, &self.cron, self.has_more, &self.folded);
             if lines.is_empty() {
                 let text = match (self.loaded, self.failed) {
                     (true, _) => t("list.empty"),
@@ -770,6 +750,38 @@ impl Render for Sidebar {
     }
 }
 
+/// The lines without a search.
+fn sections(
+    recents: &[SessionSummary],
+    messaging: &[SessionSummary],
+    cron: &[SessionSummary],
+    has_more: bool,
+    folded: &HashSet<&'static str>,
+) -> Vec<Line> {
+    let mut pinned: Vec<_> = recents.iter().chain(messaging).chain(cron).filter(|r| r.pinned).cloned().collect();
+    pinned.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+    let rest = |rows: &[SessionSummary]| rows.iter().filter(|r| !r.pinned).cloned().collect::<Vec<_>>();
+    let sections = [
+        ("pinned", t("list.pinned"), pinned, false),
+        // The loaded part can consist of pinned chats only. The button for the next part must be there all the same.
+        ("recent", t("list.recent"), rest(recents), has_more),
+        ("messaging", t("list.messaging"), rest(messaging), false),
+        ("cron", t("list.cron"), rest(cron), false),
+    ];
+    let mut lines = Vec::new();
+    for (id, label, rows, more) in sections {
+        if rows.is_empty() && !more {
+            continue;
+        }
+        lines.push(Line::Heading { id, label, count: rows.len() });
+        if !folded.contains(id) {
+            lines.extend(rows.into_iter().map(|row| Line::Chat(Box::new(row))));
+            lines.extend(more.then_some(Line::More));
+        }
+    }
+    lines
+}
+
 /// Whether the next answer must hold the lists, also when they did not change on the server.
 struct Whole(bool);
 
@@ -827,6 +839,26 @@ fn profile_label(profile: &hermes_client::api::Profile) -> String {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn older_chats_stay_in_reach_behind_pinned_ones() {
+        let row = |id: &str, pinned| SessionSummary { id: id.into(), pinned, ..Default::default() };
+        let shape = |recents: &[SessionSummary], has_more, folded: &[&'static str]| -> String {
+            let lines = sections(recents, &[], &[], has_more, &folded.iter().copied().collect());
+            let letter = |line: &Line| match line {
+                Line::Heading { id, .. } => id.chars().next().unwrap(),
+                Line::Chat(_) => '.',
+                Line::More => '+',
+                Line::Hit(_) | Line::Note(_) => '?',
+            };
+            lines.iter().map(letter).collect()
+        };
+        assert_eq!(shape(&[row("a", true), row("b", true)], true, &[]), "p..r+");
+        assert_eq!(shape(&[row("a", true), row("b", false)], true, &[]), "p.r.+");
+        assert_eq!(shape(&[row("a", true)], false, &[]), "p.");
+        assert_eq!(shape(&[row("b", false)], true, &["recent"]), "r");
+        assert_eq!(shape(&[], false, &[]), "");
+    }
 
     #[test]
     fn a_lost_answer_is_asked_for_again() {
