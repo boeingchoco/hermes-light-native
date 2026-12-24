@@ -450,7 +450,8 @@ impl Chat {
         let shown = self.output(id, tool);
         let cut =
             shown.len() < output_of(tool).len() || (tool.truncated_row.is_some() && !self.full_rows.contains(&id));
-        let widest = shown.lines().enumerate().max_by_key(|(_, line)| columns(line));
+        let widths = shown.lines().map(width).enumerate();
+        let (widest, room) = widths.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or_default();
         let lines = uniform_list(
             ("output", id.0),
             shown.lines().count(),
@@ -464,6 +465,7 @@ impl Chat {
                     .map(|line| {
                         let color = if is_diff { diff_color(line, &tk) } else { None };
                         div()
+                            .min_w(rems(0.7 * room))
                             .whitespace_nowrap()
                             .when_some(color, |d, color| d.text_color(color))
                             .child(line.to_owned())
@@ -491,7 +493,7 @@ impl Chat {
                                 .max_h(rems(21.))
                                 .with_sizing_behavior(ListSizingBehavior::Infer)
                                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                                .with_width_from_item(widest.map(|(ix, _)| ix)),
+                                .with_width_from_item(Some(widest)),
                         )
                     }),
             )
@@ -699,9 +701,15 @@ fn diff_color(line: &str, tk: &Tokens) -> Option<Hsla> {
     }
 }
 
-/// Width of a line in the fixed-width font. Korean and similar characters take two places.
-fn columns(line: &str) -> usize {
-    line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
+/// Room for a line in the fixed-width font, as a multiple of the text size. The list scrolls sideways as far as its
+/// widest line, so it must not be too little. Korean and similar characters come from another, wider font.
+fn width(line: &str) -> f32 {
+    let of = |c| match c {
+        '\t' => 4.8,
+        '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'.. => 1.,
+        _ => 0.6,
+    };
+    line.chars().map(of).sum()
 }
 
 /// At most `max` bytes, cut at a line end when one is near.
@@ -762,10 +770,11 @@ mod tests {
     use std::prelude::v1::test;
 
     #[test]
-    fn korean_lines_are_wider_than_they_count() {
-        let widest = |text: &'static str| text.lines().max_by_key(|line| columns(line)).unwrap();
-        assert_eq!(widest("abcdefg\n가나다라마\nabc"), "가나다라마");
-        assert_eq!(widest("abcdefghijk\n가나다라마\nabc"), "abcdefghijk");
+    fn every_line_has_room() {
+        assert!(width(&"가".repeat(5)) > width(&"a".repeat(8)));
+        assert!(width(&"가".repeat(5)) < width(&"a".repeat(9)));
+        assert_eq!(width(&"─".repeat(80)), width(&"a".repeat(80)), "a line of a table is not wider than its text");
+        assert!(width("\tx") > width("       x"));
     }
 
     #[test]
