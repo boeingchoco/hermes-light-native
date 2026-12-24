@@ -19,7 +19,7 @@ pub(super) fn content(value: &Value, chips: &mut Vec<AttachmentChip>) -> String 
     lines.join("\n")
 }
 
-const QUOTES: [char; 3] = ['`', '"', '\''];
+pub(super) const QUOTES: [char; 3] = ['`', '"', '\''];
 
 /// Splits `"a name"rest`. The server and other clients put quotes around a path with spaces or brackets.
 fn unquote(value: &str) -> Option<(&str, &str)> {
@@ -43,23 +43,24 @@ fn file_path(value: &str) -> Option<&str> {
     whole.then_some(path)
 }
 
+/// The last part of a path, as the user knows it.
+pub(super) fn file_name(path: &str) -> &str {
+    let mut name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    // The server puts `dashboard_<date>_<time>_<id>_` before the name at each upload.
+    while let Some(rest) = name.strip_prefix("dashboard_") {
+        match rest.splitn(4, '_').nth(3) {
+            Some(rest) if !rest.is_empty() => name = rest,
+            _ => break,
+        }
+    }
+    name
+}
+
 fn chip(chips: &mut Vec<AttachmentChip>, path: &str, reference: &str, image: bool) {
     if path.is_empty() || chips.iter().any(|c| c.reference == reference) {
         return;
     }
-    let name = if path.starts_with("data:") {
-        "image"
-    } else {
-        let mut name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-        // The server puts `dashboard_<date>_<time>_<id>_` before the name at each upload.
-        while let Some(rest) = name.strip_prefix("dashboard_") {
-            match rest.splitn(4, '_').nth(3) {
-                Some(rest) if !rest.is_empty() => name = rest,
-                _ => break,
-            }
-        }
-        name
-    };
+    let name = if path.starts_with("data:") { "image" } else { file_name(path) };
     chips.push(AttachmentChip { name: name.into(), reference: reference.into(), image });
 }
 

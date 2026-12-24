@@ -1,4 +1,5 @@
-use hermes_client::{model::*, transcript::Transcript};
+use hermes_client::model::*;
+use hermes_client::transcript::{Transcript, media, with_media};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -1271,4 +1272,48 @@ fn a_message_is_delivered_or_can_be_taken_back() {
     let changes = s.transcript.local_remove("b");
     s.check(&changes);
     assert_eq!(s.rows.len(), 1);
+}
+
+/// The window draws an answer from its markdown and whether it still grows.
+#[test]
+fn an_answer_with_files_looks_the_same_live_and_loaded() {
+    let answer = "앞 글\nMEDIA:/tmp/그림 1.png\n뒤 글\n\n- MEDIA:`/tmp/표 (최종).xlsx`\n\n```\nMEDIA:/tmp/a.png\n```\n끝 MEDIA:/tmp/b.pdf";
+    let drawn = |s: &Shadow| -> Vec<String> {
+        let rows = s.rows.iter().filter_map(|row| match &row.kind {
+            RowKind::Text { markdown, streaming } => Some(with_media(markdown, *streaming).into_owned()),
+            _ => None,
+        });
+        rows.collect()
+    };
+    let mut live = Shadow::default();
+    live.apply(&e("message.start", json!({})));
+    let mut offset = 0;
+    let mut asked = HashSet::new();
+    for c in answer.chars() {
+        live.apply(&e("message.delta", json!({"segment": 0, "offset": offset, "text": c})));
+        offset += c.len_utf16();
+        asked.extend(addresses(&drawn(&live)[0]));
+    }
+    live.apply(&e("message.complete", json!({"outcome": "completed", "text": answer})));
+    assert_eq!(live.texts(), [answer], "the copy button takes the words of the agent");
+
+    let mut loaded = Shadow::default();
+    loaded.load(
+        vec![
+            json!({"id": 1, "role": "user", "content": "?"}),
+            json!({"id": 2, "role": "assistant", "content": answer}),
+        ],
+        &Value::Null,
+        &[],
+    );
+    assert_eq!(drawn(&live), drawn(&loaded));
+    let files = addresses(&drawn(&loaded)[0]);
+    assert_eq!(files, ["/tmp/그림 1.png", "/tmp/표 (최종).xlsx", "/tmp/b.pdf"]);
+    // The last line had no end before the answer had one.
+    assert_eq!(asked, HashSet::from([files[0].clone(), files[1].clone()]), "half a path was asked for");
+}
+
+fn addresses(markdown: &str) -> Vec<String> {
+    let links = markdown.split("![](").skip(1).map(|link| link.split(')').next().unwrap());
+    links.map(|address| media(address).unwrap().0.reference).collect()
 }
