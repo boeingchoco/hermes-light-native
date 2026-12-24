@@ -169,6 +169,22 @@ fn hand_over(to: mpsc::Sender<Frame>) -> impl FnMut(Frame) -> bool {
     move |frame| to.blocking_send(frame).is_ok()
 }
 
+/// The themes that a plugin brings. They are kept with the settings, so none of their texts may be long.
+fn themes(root: &Node) -> Vec<crate::theme::Theme> {
+    let all = root.children.iter().filter_map(|n| n.props.get("theme")).take(32);
+    let all = all.filter_map(|data| serde_json::from_value::<crate::theme::Theme>(data.clone()).ok());
+    let fits = |theme: &crate::theme::Theme| {
+        !theme.name.is_empty() && theme.name.len() <= 96 && theme.label.len() <= 128 && !theme.is_skin()
+    };
+    let mut all: Vec<_> = all.filter(fits).collect();
+    for theme in &mut all {
+        if let Some((end, _)) = theme.description.char_indices().nth(200) {
+            theme.description = theme.description[..end].to_owned();
+        }
+    }
+    all
+}
+
 impl Screens {
     pub(crate) fn new(server: Entity<Server>, profile: String, cx: &mut Context<Self>) -> Self {
         let subs = vec![
@@ -364,17 +380,7 @@ impl Screens {
             media::trim(&mut root, &mut 200);
             let alive = row.kept.take(&root, &mut frame);
             row.pictures.trim(&alive, cx);
-            let themes = root
-                .children
-                .iter()
-                .filter_map(|n| n.props.get("theme"))
-                .take(32)
-                .filter_map(|data| serde_json::from_value::<crate::theme::Theme>(data.clone()).ok())
-                .filter(|theme| {
-                    !theme.name.is_empty() && theme.name.len() <= 96 && theme.label.len() <= 128 && !theme.is_skin()
-                })
-                .collect();
-            crate::theme::contribute(&row.item.name, themes, cx);
+            crate::theme::contribute(&row.item.name, themes(&root), cx);
             row.root = Some(Rc::new(root));
             cx.notify();
         }
@@ -567,6 +573,20 @@ mod tests {
 
     fn frame(value: serde_json::Value) -> Frame {
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_theme_of_a_plugin_has_short_texts() {
+        let own: Vec<Value> = serde_json::from_str(include_str!("../../../../assets/themes.json")).unwrap();
+        let theme = |name: &str, about: String| {
+            let theme = json!({"name": name, "label": name, "description": about, "colors": own[0]["colors"]});
+            json!({"id": 2, "tag": "surface", "area": "themes", "theme": theme})
+        };
+        let all =
+            json!([theme("a", "가".repeat(400_000)), theme("b", "short".into()), theme(&"c".repeat(97), "".into())]);
+        let root: Node = serde_json::from_value(json!({"id": 1, "tag": "root", "children": all})).unwrap();
+        let about: Vec<_> = themes(&root).into_iter().map(|theme| theme.description).collect();
+        assert_eq!(about, ["가".repeat(200), "short".into()]);
     }
 
     #[test]

@@ -3,6 +3,10 @@ use super::{draw::colours, *};
 use crate::theme;
 use serde_json::Value;
 
+/// How many themes a plugin hears of, and how long a name or a label may be, in bytes.
+const MOST: usize = 200;
+const LONG: usize = 200;
+
 /// The chat in front, as far as a plugin may know of it.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Front {
@@ -24,6 +28,14 @@ fn words() -> Value {
     })
 }
 
+/// The themes to choose from, by their names. Everything of the window goes into the start of every plugin, which has a
+/// limit, so nothing in here may grow with what other plugins bring. The field for the description stays, because
+/// scripts treat it as a text.
+fn listed(themes: &[theme::Theme]) -> Vec<Value> {
+    let known = themes.iter().filter(|theme| theme.name.len() <= LONG);
+    known.take(MOST).map(|theme| json!({"name": theme.name, "label": cut(&theme.label), "description": ""})).collect()
+}
+
 fn platform() -> &'static str {
     if cfg!(windows) { "win32" } else { "linux" }
 }
@@ -39,16 +51,11 @@ impl Screens {
             theme::Appearance::Light => "light",
             theme::Appearance::Dark => "dark",
         };
-        let themes: Vec<_> = theme::all(cx)
-            .iter()
-            .take(200)
-            .map(|theme| json!({"name": theme.name, "label": theme.label, "description": theme.description}))
-            .collect();
         json!({
             "width": f32::from(size.width).round(), "height": f32::from(size.height).round(),
             "scale": window.scale_factor(), "dark": tk.dark, "language": language(), "platform": platform(),
-            "words": words(), "colors": colours(&tk), "theme": current.name, "label": current.label, "mode": mode,
-            "themes": themes,
+            "words": words(), "colors": colours(&tk), "theme": current.name, "label": cut(&current.label), "mode": mode,
+            "themes": listed(&theme::all(cx)),
         })
     }
 
@@ -88,6 +95,11 @@ impl Screens {
     }
 }
 
+/// A text that is not longer than a name.
+fn cut(text: &str) -> &str {
+    &text[..text.floor_char_boundary(LONG)]
+}
+
 /// Tells a plugin what it has not heard yet, and whether it now knows everything. `told` starts with what it was launched
 /// with, so a change that came while its process was still starting is told with the first frame after it. A change that
 /// `offer` does not take stays news.
@@ -120,6 +132,26 @@ mod tests {
         assert_eq!(changes(&old, &old), None);
         assert_eq!(changes(&old, &json!({"a": 2, "b": [1, 2], "c": null, "d": 0.5})), Some(json!({"a": 2, "d": 0.5})));
         assert_eq!(changes(&Value::Null, &old), Some(old));
+    }
+
+    #[test]
+    fn other_plugins_cannot_keep_one_from_starting() {
+        let own: Vec<theme::Theme> = serde_json::from_str(include_str!("../../../../assets/themes.json")).unwrap();
+        let theme = |n: usize| {
+            let mut theme = own[0].clone();
+            // Six bytes of JSON for each of these.
+            let odd = "\u{1}".repeat(LONG);
+            (theme.name, theme.label) = (format!("{n:04}{}", &odd[4..]), odd.repeat(9));
+            theme.description = "a".repeat(9000);
+            theme
+        };
+        let all: Vec<_> = (0..250).map(theme).collect();
+        let list = listed(&all);
+        assert_eq!(list.len(), MOST);
+        assert_eq!((list[7]["name"].as_str(), list[7]["description"].as_str()), (Some(all[7].name.as_str()), Some("")));
+        // With 128 KiB of stored values it stays below the limit of 1 MiB for one message.
+        assert!(json!(list).to_string().len() < 700 << 10);
+        assert_eq!((cut("가".repeat(100).as_str()).len(), cut("short")), (198, "short"));
     }
 
     #[test]
