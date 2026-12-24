@@ -260,6 +260,8 @@ pub struct Chat {
     pub key: Option<SessionKey>,
     pub profile: String,
     pub(crate) read_only: bool,
+    /// Belongs to a messaging app or a schedule, so it is never written to here.
+    foreign: bool,
     pub(crate) server: Entity<Server>,
     pub(crate) transcript: Transcript,
     pub(crate) composer: Entity<Composer>,
@@ -342,6 +344,7 @@ impl Chat {
             creating: NewSession::new(profile.clone()),
             profile,
             read_only,
+            foreign: read_only,
             server,
             transcript: Transcript::new(),
             composer,
@@ -516,16 +519,19 @@ impl Chat {
                 // The page is newer than the snapshot. Together with the log these events are not drawn a
                 // second time when their rows are stored already.
                 opened.replay.extend(held.iter().filter(|event| event["seq"].is_u64()).cloned());
+                // An earlier refusal is over.
+                self.read_only = self.foreign;
                 self.show(page.rows, opened, cx);
                 self.redraw_unsent(cx);
             }
             (Ok(page), Err(error)) => {
                 self.older = page.next;
                 // Chats of other apps can be read even when they cannot be opened for writing.
+                self.read_only |= !error.is_transient();
+                // Only a clear no is for good. After anything else another load may open it.
+                self.stale = !is_refusal(&error);
                 if error.is_transient() {
-                    self.stale = true;
-                } else {
-                    self.read_only = true;
+                    self.try_again_later(window, cx);
                 }
                 let changes = self.transcript.load(page.rows, &Value::Null, &[]);
                 self.phase = Phase::Ready;
@@ -654,7 +660,8 @@ impl Chat {
             let page = client.messages(&key, Some(&before)).await;
             let _ = this.update(cx, |this, cx| {
                 this.loading_older = false;
-                if this.load_id != load_id {
+                // Something was taken back since, or everything was read again.
+                if this.load_id != load_id || this.older.as_ref() != Some(&before) {
                     return;
                 }
                 match page {
@@ -2332,6 +2339,11 @@ fn draft_key(server: &str, profile: &str, key: Option<&SessionKey>) -> String {
     format!("{server}/{profile}/{}", key.map_or("new", |k| k.id.as_str()))
 }
 
+/// The server will not let this app write there, however often it asks.
+fn is_refusal(error: &Error) -> bool {
+    matches!(error.reason(), "session_read_only" | "not_found" | "permission_denied" | "profile_mismatch")
+}
+
 fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
@@ -2444,5 +2456,15 @@ mod tests {
         choice.settle();
         assert!(choice.refuse(third));
         assert_eq!(choice.shown, None);
+    }
+
+    #[test]
+    fn only_a_clear_no_closes_a_chat_for_writing() {
+        let rpc =
+            |reason: &str| Error::Rpc { code: 4000, reason: reason.into(), message: String::new(), data: Value::Null };
+        assert!(is_refusal(&rpc("session_read_only")) && is_refusal(&rpc("not_found")));
+        for error in [Error::Cancelled, Error::Protocol(String::new()), Error::Timeout, rpc("internal_error")] {
+            assert!(!is_refusal(&error), "{error:?}");
+        }
     }
 }
