@@ -1,6 +1,8 @@
 //! Pure transcript reducer. Use one instance per session.
 mod history;
 mod live;
+mod markdown;
+mod math;
 mod state;
 mod steer;
 mod stored;
@@ -11,6 +13,7 @@ use crate::model::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+pub use math::{formula, with_math};
 pub use steer::Mark;
 
 fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
