@@ -662,6 +662,23 @@ fn a_repeated_final_answer_is_one_row() {
 }
 
 #[test]
+fn several_picks_of_one_question_are_all_shown() {
+    let responses = json!([
+        {"question": "테마는?", "status": "answered", "user_response": ["밝게", "시스템"]},
+        {"question": "언어는?", "status": "answered", "user_response": "Rust"},
+        {"question": "더 있어?", "status": "skipped", "user_response": null},
+    ]);
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    let result = json!({"responses": responses, "outcome": "submitted"}).to_string();
+    s.apply(&e("tool.complete", json!({"tool_id": "c", "name": "clarify", "result": result})));
+    assert_eq!(
+        s.tools()[0].detail,
+        ToolDetail::Text("테마는?\n밝게, 시스템\n\n언어는?\nRust\n\n더 있어?\nskipped".into())
+    );
+}
+
+#[test]
 fn an_approval_without_a_command_shows_its_description() {
     let mut s = Shadow::default();
     s.apply(&e(
