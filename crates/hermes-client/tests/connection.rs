@@ -1,10 +1,10 @@
 //! Races between the live socket, the event log and the UI, against a scripted gateway.
 mod gateway;
 
-use gateway::{Events, Gateway, Socket, cancel, cut_log, done, event, log, question, snapshot};
+use gateway::{Events, Gateway, Socket, cancel, cut_log, done, event, log, question, reason, snapshot};
 use hermes_client::api::Opened;
 use hermes_client::model::SessionKey;
-use hermes_client::{Client, Result};
+use hermes_client::{Client, ConnState, Result};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -26,6 +26,12 @@ fn say_yes(client: &Client, id: &'static str) -> JoinHandle<Result<()>> {
 /// Lets the client notice what was done just now.
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(50)).await;
+}
+
+/// Cuts the connection and waits until the client knows it.
+async fn cut(socket: Socket, events: &mut Events) {
+    drop(socket);
+    events.until(|state| matches!(state, ConnState::Offline { .. })).await;
 }
 
 /// A client with the chat `chat` open after its event 5.
@@ -109,6 +115,47 @@ async fn opening_a_chat_gives_the_newest_questions() {
     let opened = done(opened).await.unwrap();
     assert_eq!(opened.snapshot["open_requests"], json!([question("chat", "srq-2")]));
     assert_eq!(opened.last_seq, 6);
+}
+
+#[tokio::test]
+async fn an_answer_waits_until_its_chat_is_subscribed_again() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events, mut socket) = chat_open(&mut gateway).await;
+    socket.ask("chat", "srq-1").await;
+    assert_eq!(events.chat().await, "chat ?srq-1");
+    let lost = say_yes(&client, "srq-1");
+    assert_eq!(socket.next().await["id"], "srq-1");
+    cut(socket, &mut events).await;
+    let again = say_yes(&client, "srq-1");
+
+    // The server drops an answer from a socket that is not subscribed, and says nothing.
+    let mut socket = gateway.connected().await;
+    let resume = socket.request("session.resume").await;
+    socket.silent().await;
+    socket.answer(&resume, with(snapshot("chat", 5), "open_requests", json!([question("chat", "srq-1")]))).await;
+    assert_eq!(reason(done(lost).await), "connection_lost");
+    assert_eq!(events.chat().await, "chat ?srq-1");
+    assert_eq!(socket.next().await["result"]["value"], "yes");
+    socket.event(cancel("chat", 6, "srq-1")).await;
+    done(again).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_answer_that_comes_too_late_is_done() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events, mut socket) = chat_open(&mut gateway).await;
+    socket.ask("chat", "srq-1").await;
+    assert_eq!(events.chat().await, "chat ?srq-1");
+    cut(socket, &mut events).await;
+    let late = say_yes(&client, "srq-1");
+
+    let mut socket = gateway.connected().await;
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, snapshot("chat", 6)).await;
+    let since = socket.request("session.events.since").await;
+    socket.answer(&since, log(vec![cancel("chat", 6, "srq-1")], 6)).await;
+    done(late).await.unwrap();
+    socket.silent().await;
 }
 
 // ---- the event log ----

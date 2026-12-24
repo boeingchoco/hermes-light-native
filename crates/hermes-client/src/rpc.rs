@@ -265,7 +265,7 @@ pub(crate) struct Driver {
     /// Commands that wait for the socket.
     queue: Vec<Command>,
     sessions: HashMap<String, Session>,
-    /// Server requests the UI knows about, with the chat they belong to.
+    /// Open server requests the UI knows about, with the chat they belong to.
     shown: HashMap<String, String>,
     /// Answers to server requests that the server has not confirmed yet, with their chats.
     answers: HashMap<String, (String, Reply<()>)>,
@@ -376,8 +376,6 @@ impl Driver {
             sync.held.clear();
             sync.round = 0;
         }
-        // Nobody knows whether they arrived. If not, the server asks again after the reconnect.
-        self.shown.retain(|request, _| !self.answers.contains_key(request));
         log::info!("disconnected: {}", error.reason());
         self.shared.set_error(error.clone());
         if error.is_final() {
@@ -559,8 +557,12 @@ impl Driver {
                 self.request("session.create", params, Waiter::Create { profile, reply }, None);
             }
             Command::Answer { id, result, reply } => {
+                let Some(chat) = self.shown.get(&id).cloned() else {
+                    // Settled while the answer waited. The server would say nothing to it.
+                    return drop(reply.send(Ok(())));
+                };
                 self.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
-                let chat = self.shown.get(&id).cloned().unwrap_or_default();
+                self.answers.retain(|_, (_, reply)| !reply.is_closed());
                 self.answers.insert(id, (chat, reply));
             }
             _ => {}
@@ -730,11 +732,14 @@ impl Driver {
         };
         let (id, method) = (id.to_owned(), method.to_owned());
         let session = request["params"]["session_id"].as_str().unwrap_or_default().to_owned();
-        if self.shown.insert(id.clone(), session).is_none() {
-            if let Some((_, reply)) = self.answers.remove(&id) {
-                let _ = reply.send(Err(Error::ConnectionLost));
-            }
+        let is_new = self.shown.insert(id.clone(), session).is_none();
+        // It is still open, so the answer that was given never arrived.
+        let lost = self.answers.remove(&id);
+        if is_new || lost.is_some() {
             self.shared.emit(ClientEvent::ServerRequest { id, method, params: request["params"].take() });
+        }
+        if let Some((_, reply)) = lost {
+            let _ = reply.send(Err(Error::ConnectionLost));
         }
     }
 
@@ -747,6 +752,7 @@ impl Driver {
         let opened = Opened { key: key.clone(), replay: Vec::new(), last_seq: cursor.seq, snapshot };
         let subscription = subscription(&opened.snapshot);
         self.shared.raise_generation(&id, opened.snapshot["execution_generation"].as_i64());
+        self.shown.extend(request_ids(&opened.snapshot["open_requests"]).map(|request| (request, id.clone())));
         self.sessions.insert(id, Session { key, subscription, cursor, sync: None });
         opened
     }
@@ -964,9 +970,9 @@ impl Driver {
                 let _ = reply.send(if is_open(&request) { Err(Error::ConnectionLost) } else { Ok(()) });
             }
             self.shown.retain(|_, chat| chat != id);
-            let ids = requests.iter().filter_map(|request| request["id"].as_str());
-            self.shown.extend(ids.map(|request| (request.to_owned(), id.to_owned())));
             sync.snapshot["open_requests"] = requests.into();
+            let ids = request_ids(&sync.snapshot["open_requests"]);
+            self.shown.extend(ids.map(|request| (request, id.to_owned())));
             let (key, last_seq) = (session.key.clone(), session.cursor.seq);
             let opened = Opened { key, snapshot: sync.snapshot, replay, last_seq };
             sync.openers.retain(|opener| !opener.is_closed());
@@ -1023,8 +1029,14 @@ impl Driver {
             let event = json!({"type": "session.gone", "session_id": id, "payload": {"reason": error.reason()}});
             self.shared.emit(ClientEvent::Session { key, event });
         }
-        // The server gives each of them the reason.
-        waiting.into_iter().for_each(|command| self.command(command));
+        self.shown.retain(|_, chat| chat != id);
+        for command in waiting {
+            match command {
+                Command::Answer { .. } => refuse(command, &error),
+                // The server gives each of them the reason.
+                _ => self.command(command),
+            }
+        }
     }
 
     /// The chat goes on as `tip`, and with it everything that waits for it.
@@ -1099,6 +1111,10 @@ fn position(snapshot: &Value) -> Cursor {
 
 fn subscription(snapshot: &Value) -> String {
     snapshot["subscription_id"].as_str().unwrap_or_default().to_owned()
+}
+
+fn request_ids(open: &Value) -> impl Iterator<Item = String> {
+    open.as_array().into_iter().flatten().filter_map(|request| request["id"].as_str().map(str::to_owned))
 }
 
 fn events(log: &mut Value) -> Vec<Value> {
