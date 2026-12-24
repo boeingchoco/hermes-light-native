@@ -319,6 +319,14 @@
   "{A} could not be switched",
   "{A} 플러그인을 켜거나 끄지 못했어요"
  ],
+ "plug.fail_save": [
+  "The settings of {A} were not all saved",
+  "{A} 설정을 모두 저장하지는 못했어요"
+ ],
+ "plug.save_failed": [
+  "A part of them may be saved already. Open the plugin and look at its settings.",
+  "일부는 이미 저장됐을 수 있어요. 플러그인을 열어서 설정을 확인해 주세요."
+ ],
  "plug.fail_update": [
   "{A} could not be updated",
   "{A} 플러그인을 업데이트하지 못했어요"
@@ -454,6 +462,10 @@
  "plug.secret_place": [
   "It is kept on the server, in the agent's .env as {A}.",
   "서버에 있는 에이전트의 .env에 {A} 이름으로 저장돼요."
+ ],
+ "plug.secret_dropped": [
+  "The plugin keeps this key in another place now, so what you typed was not taken over. Enter it again if it belongs here.",
+  "플러그인이 이 키를 저장하는 곳이 바뀌어서 입력하던 내용을 비웠어요. 여기에 맞는 키인지 확인하고 다시 입력해 주세요."
  ],
  "plug.field_wrong": [
   "{A}: {B}",

@@ -578,7 +578,7 @@ impl Values {
         let this = cx.weak_entity();
         self.store.update(cx, |store, cx| {
             store.save(&self.profile, &self.plugin, typed, Map::new(), window, cx, move |failure, window, cx| {
-                let _ = this.update(cx, |this, cx| {
+                let told = this.update(cx, |this, cx| {
                     this.saving = false;
                     this.error = failure;
                     if let (None, Some(id)) = (&this.error, this.dialog.get()) {
@@ -586,6 +586,7 @@ impl Values {
                     }
                     cx.notify();
                 });
+                told.is_ok()
             });
         });
         cx.notify();

@@ -177,6 +177,11 @@ trait Answer {
     fn remark(&self) -> Option<String> {
         None
     }
+
+    /// What to tell of a failure away from where the user made the change.
+    fn blame(error: &Error) -> String {
+        brief(&said(error))
+    }
 }
 
 impl Answer for () {}
@@ -189,7 +194,12 @@ impl Answer for Landed {
         }
     }
 }
-impl Answer for Option<Plugin> {}
+/// The answer to new settings. The gateway can quote a value that it refuses, which is not for a note.
+impl Answer for Option<Plugin> {
+    fn blame(error: &Error) -> String {
+        if is_uncertain(error) { said(error) } else { t("plug.save_failed").into() }
+    }
+}
 impl Answer for Updated {
     fn is_final(&self) -> bool {
         matches!(self, Updated::Done { .. })
@@ -211,7 +221,7 @@ fn left_behind<T: Answer>(server: &str, result: &Result<T, Error>) -> Told {
             None => Told::Fine(ta("plug.left_done", server)),
         },
         Ok(_) => Told::Trouble(ta("plug.left_waits", server)),
-        Err(error) => Told::Trouble(tab("plug.on_server", server, brief(&said(error)))),
+        Err(error) => Told::Trouble(tab("plug.on_server", server, T::blame(error))),
     }
 }
 
@@ -444,9 +454,9 @@ impl PluginStore {
         own.map(|(_, due)| due.name.as_str()).collect()
     }
 
-    /// The title of a note. The page may show another agent by now.
+    /// The title of a note. It can stay while the user goes on to another agent.
     fn titled(&self, profile: &str, name: &str, cx: &App) -> String {
-        match self.agent(profile, cx).filter(|_| self.profile != profile) {
+        match self.agent(profile, cx) {
             Some(agent) => format!("{name} · {agent}"),
             None => name.to_owned(),
         }
@@ -469,10 +479,10 @@ impl PluginStore {
             return cx.defer_in(window, move |this, window, cx| done(this, slot.0, Err(refused), window, cx));
         }
         let call = call(self.client(cx), slot.0.clone());
-        let (server, id) = (self.server.read(cx).label.clone(), slot.1.clone());
+        let (server, title) = (self.server.read(cx).label.clone(), self.titled(&slot.0, &slot.1, cx));
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
-            let gone = |result| left_behind(&server, &result).into_notification(id);
+            let gone = |result| left_behind(&server, &result).into_notification(title);
             land(&this, cx, result, gone, |this, result, window, cx| {
                 this.running.0.remove(&slot);
                 if result.as_ref().is_err_and(is_uncertain) && this.profile == slot.0 {
@@ -549,7 +559,8 @@ impl PluginStore {
         window.push_notification(note, cx);
     }
 
-    /// Puts the secrets into the `.env` of the agent, then the values. `told` gets a text when it failed.
+    /// Puts the secrets into the `.env` of the agent, then the values. `told` gets a text when it failed, and says
+    /// whether the user sees it there. If not, a note tells.
     #[allow(clippy::too_many_arguments)]
     pub fn save(
         &mut self,
@@ -559,15 +570,15 @@ impl PluginStore {
         values: Map<String, Value>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        told: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
+        told: impl FnOnce(Option<String>, &mut Window, &mut App) -> bool + 'static,
     ) {
-        let key = id.to_owned();
+        let (key, target) = (id.to_owned(), id.to_owned());
         let call = |client: Client, profile: String| async move {
             for (name, value) in &secrets {
                 client.set_env(&profile, name, value).await?;
             }
             // Also without a value: the gateway tells the plugin, whose servers may need the secret.
-            client.set_plugin_fields(&profile, &key, values).await
+            client.set_plugin_fields(&profile, &target, values).await
         };
         self.run(
             (profile.to_owned(), id.to_owned()),
@@ -577,9 +588,16 @@ impl PluginStore {
             call,
             move |this, profile, result, window, cx| {
                 let failure = result.as_ref().err().map(said);
+                let blame = result.as_ref().err().map(<Option<Plugin>>::blame);
+                let name = this.plugin(&key).filter(|_| this.profile == profile).map_or(&key, |plugin| &plugin.name);
+                let title = ta("plug.fail_save", this.titled(&profile, name, cx));
                 // A secret can be saved although the values were refused.
                 this.put(&profile, result.unwrap_or_default(), cx);
-                told(failure, window, cx);
+                if !told(failure, window, cx)
+                    && let Some(text) = blame
+                {
+                    window.push_notification(Notification::error(text).title(title).autohide(false), cx);
+                }
             },
         );
     }
@@ -1175,6 +1193,15 @@ mod tests {
         assert!(other.additions && !other.findings && other.sha.as_deref() == Some("2222222222222222"));
         // Without a commit there is nothing to agree to.
         assert_eq!(question("", &plugin, &Accepted::default(), &blocked(None)).unwrap().accepted, None);
+    }
+
+    #[test]
+    fn a_note_about_settings_holds_no_value() {
+        crate::i18n::set_language(crate::i18n::Language::English);
+        let refused = Error::Invalid("days: 'my value' is no number".into());
+        assert!(!<Option<Plugin>>::blame(&refused).contains("my value"));
+        let gone = left_behind("Home", &Err::<Option<Plugin>, _>(refused));
+        assert!(matches!(gone, Told::Trouble(text) if text.contains("Home") && !text.contains("my value")));
     }
 
     #[test]
