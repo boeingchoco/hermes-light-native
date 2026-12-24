@@ -21,6 +21,9 @@ pub struct Theme {
     /// The theme this is a copy of, with another accent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent_of: Option<String>,
+    /// The file on this computer it was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -164,7 +167,7 @@ impl Theme {
 
     /// A theme with one look for both modes.
     pub fn single(name: String, label: String, description: String, colors: Colors) -> Self {
-        Theme { name, label, description, light: colors, dark: Some(colors), accent_of: None }
+        Theme { name, label, description, light: colors, dark: Some(colors), accent_of: None, file: None }
     }
 
     /// The colours for a mode. A theme that is dark only gets a light palette made of its accent.

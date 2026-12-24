@@ -1,7 +1,7 @@
 //! `tests/fixtures/themes.json` holds what the functions of the desktop app v1.1.0 return for the same input. Both apps
 //! have to make the same colours: a theme can be saved by one and compared with the other on the same screen.
 
-use super::color::{BLACK, Rgb};
+use super::color::{BLACK, Rgb, hex};
 use super::model::{Colors, Theme};
 use super::registry::{Themes, built_in};
 use super::saved::Saved;
@@ -72,7 +72,9 @@ fn an_extension_becomes_one_theme() {
     let texts: Vec<String> = all("files").iter().rev().map(|case| case["text"].as_str().unwrap().into()).collect();
     let package = |themes| Package { id: "someone.paper-ink".into(), name: "Paper & Ink 2.0".into(), themes };
     let theme = from_package(&package(texts.clone())).unwrap();
-    same(&theme, &EXPECTED["extension"]);
+    // The desktop app knows it by its display name, which others can have too.
+    same(&Theme { name: "vsc-paper-ink-2-0".into(), ..theme.clone() }, &EXPECTED["extension"]);
+    assert_eq!(theme.name, "vsc-someone.paper-ink");
     assert_eq!(theme.extension(), Some("someone.paper-ink"));
     let only_dark = from_package(&package(vec!["damaged".into(), texts[0].clone()])).unwrap();
     assert_eq!(only_dark.palette(false), only_dark.palette(true));
@@ -173,4 +175,28 @@ fn a_plugin_replaces_its_themes_and_can_take_them_back() {
     assert!(state.contribute(&mut saved, "a", Vec::new()));
     assert_eq!((look(&state, &saved).as_str(), state.contributed.len()), ("portal", 1));
     assert!(!state.contribute(&mut saved, "a", Vec::new()));
+}
+
+#[test]
+fn two_skins_of_one_name_keep_their_own_colours_with_an_accent() {
+    let (mut state, mut saved) = (State::default(), Saved::default());
+    let look = |state: &State, saved: &Saved| {
+        let theme = Themes::new(saved, &state.contributed, state.place.as_ref()).chosen().clone();
+        (theme.light.background, theme.picked_accent())
+    };
+    let grounds = [("work", "#101020"), ("play", "#300000")];
+    for (profile, background) in grounds {
+        let mut skin = skin_of("neon");
+        skin["colors"]["background"] = json!(background);
+        state.place = Some(at(profile));
+        state.on_ready(&mut saved, "home", &json!({"skin": skin, "skin_profile": profile}));
+        state.pick(&mut saved, Some(&at(profile)), "neon");
+        state.set_accent(&mut saved, Some(hex(0x2ea043)));
+    }
+    for (profile, background) in grounds {
+        state.place = Some(at(profile));
+        assert_eq!(look(&state, &saved), (Rgb::parse(background, BLACK).unwrap(), Some(hex(0x2ea043))), "{profile}");
+    }
+    state.set_accent(&mut saved, None);
+    assert_eq!(look(&state, &saved), (hex(0x300000), None));
 }

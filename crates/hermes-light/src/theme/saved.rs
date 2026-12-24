@@ -1,6 +1,7 @@
 //! What the settings keep of the look.
 
 use super::model::Theme;
+use super::registry::BUILT_IN;
 use super::sync::Skins;
 use super::{Appearance, Place};
 use crate::prefs::Prefs;
@@ -91,6 +92,25 @@ impl Saved {
         self.picks.extend(slots(place).into_iter().map(|slot| (slot, name.to_owned())));
     }
 
+    /// Saves a theme that the user brought, and tells the name it has here. What comes again from the same extension or
+    /// file takes the place of what came before. Another theme that is called the same gets a number.
+    pub fn import(&mut self, mut theme: Theme) -> String {
+        let known = self.installed.iter().find(|known| known.accent_of.is_none() && comes_again(known, &theme));
+        // The picks know it by its name.
+        let own = known.map(|known| known.name.clone());
+        theme.file = theme.file.or_else(|| known?.file.clone());
+        let others = || BUILT_IN.iter().chain(&self.installed).filter(|other| Some(&other.name) != own.as_ref());
+        if theme.extension().is_none() {
+            let taken = |label: &str| others().any(|other| other.label.to_lowercase() == label.to_lowercase());
+            theme.label = free(&theme.label, " ", taken);
+        }
+        theme.name =
+            own.clone().unwrap_or_else(|| free(&theme.name, "-", |name| others().any(|other| other.name == name)));
+        let name = theme.name.clone();
+        self.install(theme);
+        name
+    }
+
     /// Takes the place of an installed theme with the same name.
     pub fn install(&mut self, theme: Theme) {
         match self.installed.iter_mut().find(|known| known.name == theme.name) {
@@ -135,6 +155,27 @@ impl Saved {
         self.modes.retain(|key, _| keep(key));
         self.skins.retain(|key, _| keep(key));
         self.fonts.retain(|key, _| keep(key));
+    }
+}
+
+/// `text`, or the first of `text 2`, `text 3` … that is not taken.
+fn free(text: &str, gap: &str, taken: impl Fn(&str) -> bool) -> String {
+    let numbered = (2..).map(|n| format!("{text}{gap}{n}"));
+    std::iter::once(text.to_owned()).chain(numbered).find(|text| !taken(text)).expect("the numbers do not end")
+}
+
+/// Whether `theme` is `known` again: from the same extension or file, or the same in every colour.
+fn comes_again(known: &Theme, theme: &Theme) -> bool {
+    match (known.extension(), theme.extension()) {
+        (Some(known), Some(id)) => known.eq_ignore_ascii_case(id),
+        (None, None) => {
+            let number = known.label.strip_prefix(&theme.label);
+            let same_label =
+                number.is_some_and(|number| number.is_empty() || number.trim_start().parse::<u32>().is_ok());
+            known.file.is_some() && known.file == theme.file
+                || same_label && (known.light, known.dark) == (theme.light, theme.dark)
+        }
+        _ => false,
     }
 }
 
@@ -217,6 +258,53 @@ mod tests {
         prefs.set_mode(Some(&home), Appearance::System);
         assert_eq!((prefs.mode(Some(&work)), prefs.mode(Some(&home))), (Appearance::Dark, Appearance::System));
         assert_eq!((prefs.mode(None), prefs.mode(Some(&at("away", "x")))), (Appearance::System, Appearance::System));
+    }
+
+    #[test]
+    fn a_theme_only_takes_the_place_of_itself() {
+        let text = |name: &str, ground: &str| {
+            let text = format!(r##"{{"name": "{name}", "colors": {{"editor.background": "{ground}"}}}}"##);
+            crate::theme::from_text(&text).unwrap()
+        };
+        let mut saved = Saved::default();
+        let spring = saved.import(text("봄", "#fff0f5"));
+        assert_ne!(spring, saved.import(text("밤", "#101020")));
+        assert_eq!(saved.import(text("봄", "#fff0f5")), spring, "the same again");
+        assert_eq!(saved.installed.len(), 2);
+
+        // Another theme of the same name, and that one once more.
+        let other = saved.import(text("봄", "#ffffff"));
+        assert_ne!(other, spring);
+        assert_eq!(saved.installed.last().unwrap().label, "봄 2");
+        assert_eq!((saved.import(text("봄", "#ffffff")), saved.installed.len()), (other, 3));
+        saved.import(text("Nous", "#ffffff"));
+        assert_eq!(saved.installed.last().unwrap().label, "Nous 2", "there is a built-in one");
+
+        // A file that was changed.
+        let file = |ground: &str| Theme { file: Some("C:/a.json".into()), ..text("Mine", ground) };
+        let mine = saved.import(file("#fafafa"));
+        let count = saved.installed.len();
+        assert_eq!((saved.import(file("#f0f0f0")), saved.installed.len()), (mine, count));
+        assert_eq!(saved.installed.last().unwrap().light.background, hex(0xf0f0f0));
+        assert_eq!(saved.installed.last().unwrap().label, "Mine");
+    }
+
+    #[test]
+    fn an_extension_is_known_by_its_id() {
+        let package = |id: &str, ground: &str| {
+            let themes = vec![format!(r##"{{"colors": {{"editor.background": "{ground}"}}}}"##)];
+            let package = hermes_client::marketplace::Package { id: id.into(), name: "Night".into(), themes };
+            crate::theme::from_package(&package).unwrap()
+        };
+        let mut saved = Saved::default();
+        // From a build that knew it by its display name.
+        saved.install(Theme { name: "vsc-night".into(), ..package("One.night", "#101010") });
+        assert_eq!(saved.import(package("one.night", "#202020")), "vsc-night");
+        assert_eq!((saved.installed.len(), saved.installed[0].light.background), (1, hex(0x202020)));
+        let two = saved.import(package("Two.night", "#303030"));
+        assert_eq!((two.as_str(), saved.installed.len()), ("vsc-two.night", 2));
+        assert_eq!(saved.import(package("Two.night", "#404040")), two);
+        assert_eq!(saved.installed.len(), 2);
     }
 
     #[test]

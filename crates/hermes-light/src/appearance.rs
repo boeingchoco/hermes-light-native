@@ -4,7 +4,7 @@ use crate::i18n::{self, Language, t, ta, tab};
 use crate::prefs::Env;
 use crate::server::{Server, explain};
 use crate::settings::{SIZES, choices, row, set_text_size, toggle};
-use crate::theme::{self, Appearance, Place, Rgb, SWATCHES, Theme, Tokens};
+use crate::theme::{self, Appearance, Rgb, SWATCHES, Theme, Tokens};
 use crate::ui::{Spinner, dot, follow_language, framed_button, icon, icon_button, visible_line};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -168,24 +168,27 @@ impl AppearancePage {
         self.preview = None;
         self.problem = match theme {
             None => Some(t("theme.unreadable").into()),
-            Some(theme) => keep(theme, theme::place(cx), cx),
+            Some(theme) => {
+                theme::install(theme, theme::place(cx).as_ref(), cx);
+                None
+            }
         };
         cx.notify();
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
-        self.read(|| text, window, cx);
+        self.read(move || theme::from_text(&text?), window, cx);
     }
 
     /// Reads a theme beside the window: it can be a large one, or no theme at all.
     fn read(
         &mut self,
-        text: impl FnOnce() -> Option<String> + Send + 'static,
+        theme: impl FnOnce() -> Option<Theme> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let theme = cx.background_spawn(async move { theme::from_text(&text()?) });
+        let theme = cx.background_spawn(async move { theme() });
         cx.spawn_in(window, async move |this, cx| {
             let theme = theme.await;
             let _ = this.update(cx, |this, cx| this.add(theme, cx));
@@ -203,7 +206,7 @@ impl AppearancePage {
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| this.read(|| read_text(path), window, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.read(|| read_file(path), window, cx));
         })
         .detach();
     }
@@ -246,7 +249,10 @@ impl AppearancePage {
             let package = marketplace::fetch(&rt, &id).await;
             let theme = cx.background_spawn(async move { package.map(|package| theme::from_package(&package)) }).await;
             let problem = match theme {
-                Ok(Some(theme)) => cx.update(|_, cx| keep(theme, place, cx)).ok().flatten(),
+                Ok(Some(theme)) => {
+                    let _ = cx.update(|_, cx| theme::install(theme, place.as_ref(), cx));
+                    None
+                }
                 Ok(None) => Some(ta("theme.no_colors", &id)),
                 Err(error) => Some(refused(&error)),
             };
@@ -619,12 +625,6 @@ fn picture(t: &Tokens) -> impl IntoElement + use<> {
 }
 
 /// Built-in themes are described in the language of the app.
-/// Saves a theme and changes to it, or says why not.
-fn keep(theme: Theme, place: Option<Place>, cx: &mut App) -> Option<String> {
-    let label = visible_line(&theme.label);
-    (!theme::install(theme, place.as_ref(), cx)).then(|| ta("theme.taken", label))
-}
-
 /// For what went wrong after the settings were closed.
 fn warn(title: &'static str, text: String, cx: &mut AsyncWindowContext) {
     let _ = cx.update(|window, cx| window.push_notification(Notification::warning(text).title(title), cx));
@@ -662,12 +662,12 @@ fn refused(error: &Error) -> String {
     }
 }
 
-fn read_text(path: PathBuf) -> Option<String> {
+fn read_file(path: PathBuf) -> Option<Theme> {
     let mut text = String::new();
-    let file = std::fs::File::open(path).ok()?;
+    let file = std::fs::File::open(&path).ok()?;
     // One byte more than a theme may have tells that it is too long.
     file.take(marketplace::MAX_FILE as u64 + 1).read_to_string(&mut text).ok()?;
-    Some(text)
+    Some(Theme { file: Some(path.to_string_lossy().into_owned()), ..theme::from_text(&text)? })
 }
 
 /// 1,234,567

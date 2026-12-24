@@ -77,6 +77,12 @@ impl<'a> Themes<'a> {
         all.into_iter().flat_map(|(_, skins)| &skins.themes)
     }
 
+    /// Connection and profile of a skin of a server.
+    pub fn owner(&self, theme: &Theme) -> Option<&'a str> {
+        let has = |skins: &Skins| skins.themes.iter().any(|skin| std::ptr::eq(skin, theme));
+        self.saved.skins.iter().find(|(_, skins)| has(skins)).map(|(owner, _)| owner.as_str())
+    }
+
     /// A pick of the user, or else the skin the server has for the profile, or else the default. A pick that cannot be
     /// found stays saved: its plugin or its server may come back.
     pub fn chosen(&self) -> &'a Theme {
