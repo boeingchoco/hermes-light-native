@@ -1066,6 +1066,8 @@ impl Driver {
         let Some(Session { key, known, sync: Some(sync), .. }) = self.sessions.get_mut(id) else {
             return;
         };
+        // A view that asked to load again gave up its place for that. The next try has to give it a snapshot.
+        sync.rebuild |= sync.openers.iter().any(|opener| !opener.is_closed());
         sync.openers.drain(..).for_each(|opener| drop(opener.send(Err(error.clone()))));
         let was_known = *known;
         if was_known && !matches!(error.reason(), "not_found" | "profile_mismatch" | "permission_denied") {
