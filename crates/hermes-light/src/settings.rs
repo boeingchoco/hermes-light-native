@@ -3,6 +3,7 @@
 use crate::{
     dialogs,
     i18n::{self, Language, t, ta},
+    log_file,
     prefs::Env,
     server::Server,
     theme::{self, Appearance, Tokens},
@@ -284,7 +285,8 @@ impl Render for Settings {
             .children(version.map(|v| div().text_size(rems(0.78)).text_color(tk.text_soft2).child(v)))
             .child(div().py_1().text_size(rems(0.72)).text_color(tk.text_faint).child(t("set.licences")))
             .child(h_flex().child(quiet_button("logs", cx).outline().label(t("set.log")).on_click(|_, _, cx| {
-                cx.reveal_path(&Env::get(cx).dir.join("logs").join("app.log"));
+                // Not `reveal_path` for the file: Explorer opens nothing when it does not exist.
+                cx.open_with_system(&log_file::folder(&Env::get(cx).dir));
             })));
 
         v_flex()
