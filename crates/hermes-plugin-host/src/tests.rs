@@ -258,3 +258,19 @@ fn transcript_renderers_only_mount_on_request() {
     let hidden = tree(json!({"kind":"slot","value":null}));
     assert!(find(&hidden, "p", "Example").is_none());
 }
+
+#[test]
+fn shape_properties_survive_reconciliation() {
+    let engine = Engine::new(include_str!("../fixtures/chart.js"), r#"{"id":"chart"}"#).unwrap();
+    let root = Frame::parse(
+        engine
+            .step(r#"{"kind":"slot","value":{"area":"chat.empty","ticket":"a","props":{"sessionId":"new"}}}"#)
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap()
+    .tree
+    .unwrap();
+    assert_eq!(find(&root, "path", "M4 43").unwrap().props["strokeWidth"], 3);
+    assert!(find(&root, "svg", "0 0 160 56").is_some());
+}

@@ -151,3 +151,7 @@ Only finished assistant text can offer a directive. The original markdown stays 
 sends the chosen directive, its parsed attributes and this session ID to the first registered renderer.
 There is one open card per worker. A ticket binds its result to that source, session and row.
 Parsing skips fenced blocks and lines containing backticks, and caps bodies at 2048 bytes.
+
+The native renderer reconstructs SVG from basic geometry, numeric coordinates, bounded path data and flat
+paint values. Current colour follows the active theme. No plugin XML or external references reach the SVG
+loader. A frame may show at most twelve pictures.

@@ -8,6 +8,7 @@ mod transcript;
 pub(crate) use bridge::{Action, Kind};
 mod draw;
 mod install;
+mod media;
 mod source;
 
 use crate::{
@@ -253,7 +254,8 @@ impl Screens {
             row.missing = frame.missing;
             cx.notify()
         }
-        if let Some(root) = frame.tree {
+        if let Some(mut root) = frame.tree {
+            media::trim(&mut root, &mut 12);
             row.fields.retain(|id, _| draw::contains(&root, *id));
             let themes = root
                 .children

@@ -213,6 +213,11 @@ impl Screens {
         if tag == "popover" {
             return div().into_any_element();
         }
+        if tag == "svg"
+            && let Some(view) = media::element(n, tk.text.into())
+        {
+            return view;
+        }
         if tag == "unavailable" || matches!(tag, "audio" | "video" | "canvas" | "iframe" | "svg" | "img") {
             return div()
                 .text_color(tk.text_faint)
