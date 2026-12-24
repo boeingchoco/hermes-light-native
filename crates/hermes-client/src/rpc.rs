@@ -8,7 +8,7 @@
 use crate::api::Opened;
 use crate::auth::{Keeper, Task};
 use crate::client::{ClientEvent, ConnState, Shared};
-use crate::cursor::{Beat, Cursor, Heartbeat, STABLE, Verdict, retry_wait, running_turn};
+use crate::cursor::{Beat, Cursor, Heartbeat, LOG_REACH, STABLE, Verdict, retry_wait, running_turn, shorter_reach};
 use crate::error::{Error, Result};
 use crate::http::Socket;
 use crate::model::SessionKey;
@@ -26,8 +26,6 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 /// Server requests the UI can show. The agent waits for an answer, so all others are declined at once.
 const SHOWN: [&str; 3] = ["clarify", "sudo", "secret"];
-/// The server keeps 512 events per chat and refuses to answer when more were missed.
-const LOG_REACH: u64 = 500;
 const MAX_WATERMARKS: usize = 256;
 
 pub(crate) type Reply<T> = oneshot::Sender<Result<T>>;
@@ -895,8 +893,19 @@ impl Driver {
                 self.caught_up(id, &mut log);
                 Vec::new()
             }
-            // The server keeps less than asked for: take what there is.
-            Some(reach) if lost && reach > 30 => return self.read_log(id, round, Some(reach / 4)),
+            Some(reach) if lost => {
+                let Some(Session { cursor, .. }) = self.sessions.get(id) else {
+                    return;
+                };
+                if log["replay_epoch"] != cursor.epoch.as_str() {
+                    return self.sync(id, true);
+                }
+                if let Some(shorter) = shorter_reach(reach, cursor.seq, latest(&log)) {
+                    return self.read_log(id, round, Some(shorter));
+                }
+                // Too little is left. What came after the snapshot was held, so the cursor stays there.
+                Vec::new()
+            }
             Some(_) => {
                 let Some(Session { cursor, sync: Some(sync), .. }) = self.sessions.get_mut(id) else {
                     return;

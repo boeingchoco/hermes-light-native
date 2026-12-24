@@ -1,7 +1,7 @@
 //! Races between the live socket, the event log and the UI, against a scripted gateway.
 mod gateway;
 
-use gateway::{Events, Gateway, Socket, cancel, done, event, log, question, snapshot};
+use gateway::{Events, Gateway, Socket, cancel, cut_log, done, event, log, question, snapshot};
 use hermes_client::api::Opened;
 use hermes_client::model::SessionKey;
 use hermes_client::{Client, Result};
@@ -98,4 +98,62 @@ async fn opening_a_chat_gives_the_newest_questions() {
     let opened = done(opened).await.unwrap();
     assert_eq!(opened.snapshot["open_requests"], json!([question("chat", "srq-2")]));
     assert_eq!(opened.last_seq, 6);
+}
+
+// ---- the event log ----
+
+#[tokio::test]
+async fn live_events_survive_a_log_that_was_cut() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    let opened = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, with(snapshot("chat", 1000), "running", json!(true))).await;
+    socket.event(event("chat", 1001)).await;
+    socket.event(event("chat", 1002)).await;
+    for last_seen in [500, 875, 969, 993] {
+        let since = socket.request("session.events.since").await;
+        assert_eq!(since["params"]["last_seen"], last_seen);
+        socket.answer(&since, cut_log(1002)).await;
+    }
+    assert_eq!(done(opened).await.unwrap().last_seq, 1000);
+    assert_eq!(events.chat().await, "chat 1001");
+    assert_eq!(events.chat().await, "chat 1002");
+}
+
+#[tokio::test]
+async fn a_fast_answer_is_read_from_the_oldest_event_there_is() {
+    let mut gateway = Gateway::start().await;
+    let (client, _events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    let opened = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, with(snapshot("chat", 1000), "running", json!(true))).await;
+    let since = socket.request("session.events.since").await;
+    assert_eq!(since["params"]["last_seen"], 500);
+    // 30 events later the server has forgotten everything up to 518.
+    socket.answer(&since, cut_log(1030)).await;
+    let since = socket.request("session.events.since").await;
+    let last_seen = since["params"]["last_seen"].as_u64().unwrap();
+    assert!((519..600).contains(&last_seen), "{last_seen}");
+    let events = (last_seen + 1..=1040).map(|seq| event("chat", seq)).collect();
+    socket.answer(&since, log(events, 1040)).await;
+    let opened = done(opened).await.unwrap();
+    assert_eq!((opened.last_seq, opened.replay[0]["seq"].as_u64()), (1040, Some(last_seen + 1)));
+}
+
+#[tokio::test]
+async fn a_log_that_started_over_needs_a_new_snapshot() {
+    let mut gateway = Gateway::start().await;
+    let (client, _events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    let opened = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, with(snapshot("chat", 5), "running", json!(true))).await;
+    let since = socket.request("session.events.since").await;
+    socket.answer(&since, with(cut_log(2), "replay_epoch", json!("b"))).await;
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, with(snapshot("chat", 2), "replay_epoch", json!("b"))).await;
+    assert_eq!(done(opened).await.unwrap().last_seq, 2);
 }

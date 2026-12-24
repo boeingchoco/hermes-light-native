@@ -180,9 +180,10 @@ impl Socket {
     }
 }
 
-/// Event number `seq` of a chat, in the epoch `a`.
+/// Event number `seq` of a chat, in the epoch `a` and its first turn.
 pub fn event(chat: &str, seq: u64) -> Value {
-    json!({"type": "message.delta", "session_id": chat, "replay_epoch": "a", "seq": seq, "payload": {"text": "."}})
+    json!({"type": "message.delta", "session_id": chat, "replay_epoch": "a", "seq": seq, "execution_generation": 1,
+        "payload": {"text": "."}})
 }
 
 /// The end of a question of the agent.
@@ -200,7 +201,7 @@ pub fn question(chat: &str, id: &str) -> Value {
 /// The answer to `session.resume` and `session.create`: an idle chat after event `seq` in the epoch `a`.
 pub fn snapshot(chat: &str, seq: u64) -> Value {
     json!({"session_id": chat, "subscription_id": format!("sub-{chat}"), "replay_epoch": "a", "last_sequence": seq,
-        "running": false, "open_requests": []})
+        "execution_generation": 1, "running": false, "open_requests": []})
 }
 
 /// The answer to `session.events.since`.

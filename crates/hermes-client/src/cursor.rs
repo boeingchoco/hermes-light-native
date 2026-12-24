@@ -57,6 +57,25 @@ impl Cursor {
     }
 }
 
+/// The server keeps this many events of a chat, or fewer when they are large. When one of those asked for
+/// is gone, it answers with none.
+const LOG_SIZE: u64 = 512;
+/// How far before a snapshot the text of the running turn is looked for.
+pub(crate) const LOG_REACH: u64 = 500;
+
+/// The next `reach` after the server had less than that before `snapshot_seq`, if another try makes sense.
+/// `latest` is its newest event now.
+pub(crate) fn shorter_reach(reach: u64, snapshot_seq: u64, latest: u64) -> Option<u64> {
+    let since = latest.saturating_sub(snapshot_seq);
+    let shorter = if reach + since > LOG_SIZE {
+        // New events pushed the old ones out, and about as many will come until the next question arrives.
+        LOG_SIZE.saturating_sub(2 * since + 12).max(reach / 4)
+    } else {
+        reach / 4
+    };
+    (reach > 30).then_some(shorter)
+}
+
 /// The part of a log that belongs to the running turn; the log may hold earlier turns. Events after
 /// the snapshot are always kept, because nothing else tells about them.
 pub(crate) fn running_turn(mut log: Vec<Value>, generation: Option<i64>, snapshot_seq: u64) -> Vec<Value> {
@@ -224,6 +243,19 @@ mod tests {
         assert_eq!(numbers(&running_turn(log.clone(), None, 7)), [5, 6, 7]);
         assert!(running_turn(log.clone(), Some(3), 7).is_empty());
         assert_eq!(numbers(&running_turn(log, Some(3), 5)), [6, 7], "newer than the snapshot");
+    }
+
+    #[test]
+    fn a_log_is_read_as_far_back_as_it_goes() {
+        // Nothing new came, so large events filled the log.
+        assert_eq!(shorter_reach(LOG_REACH, 1000, 1000), Some(125));
+        assert_eq!(shorter_reach(31, 1000, 1000), Some(7));
+        assert_eq!(shorter_reach(7, 1000, 1000), None);
+        // The server has 519 to 1030, and at the next question 549 to 1060.
+        assert_eq!(shorter_reach(LOG_REACH, 1000, 1030), Some(440));
+        assert_eq!(shorter_reach(440, 1000, 1060), Some(110), "that was not the reason");
+        assert_eq!(shorter_reach(440, 1000, 1100), Some(300));
+        assert_eq!(shorter_reach(LOG_REACH, 1000, 9000), Some(125));
     }
 
     #[test]
