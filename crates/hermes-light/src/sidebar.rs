@@ -57,7 +57,10 @@ pub struct Sidebar {
     limit: u32,
     loaded: bool,
     failed: bool,
+    whole: Whole,
     activity: HashMap<SessionKey, Activity>,
+    /// Open chats that reported their state after the running request went out.
+    newer: HashSet<SessionKey>,
     watch: ListWatch,
     pub active: Option<SessionKey>,
     folded: HashSet<&'static str>,
@@ -111,7 +114,9 @@ impl Sidebar {
             limit: PAGE,
             loaded: false,
             failed: false,
+            whole: Whole(true),
             activity: HashMap::new(),
+            newer: HashSet::new(),
             watch: ListWatch::default(),
             active: None,
             folded: HashSet::from(["messaging", "cron"]),
@@ -215,17 +220,17 @@ impl Sidebar {
         }
     }
 
-    /// Reads the lists again. Calls that come in quick succession become one.
+    /// Reads the lists again. Calls that come in quick succession become one. `force`: this app shows something that
+    /// the server may not have, or lacks something.
     pub fn reload(&mut self, force: bool, wait: Duration, cx: &mut Context<Self>) {
-        let client = self.client(cx);
-        let mut query = SidebarQuery::new(self.profile.clone());
-        query.recents_limit = self.limit;
-        query.force = force || !self.loaded;
-        let profile = self.profile.clone();
+        self.whole.0 |= force;
         self.refresh = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
+            let Ok((client, query)) = this.update(cx, |this, cx| (this.client(cx), this.ask())) else { return };
+            let profile = query.profile.clone();
             let (lists, activity) = futures::join!(client.sidebar(query), client.active_list(&profile));
             let _ = this.update(cx, |this, cx| {
+                this.whole.0 = lists.is_err();
                 match lists {
                     Ok(Some(lists)) => {
                         this.recents = lists.recents.unwrap_or(std::mem::take(&mut this.recents));
@@ -239,15 +244,22 @@ impl Sidebar {
                     Err(_) => this.failed = !this.loaded,
                 }
                 if let Ok(activity) = activity {
-                    this.activity = activity;
+                    this.activity = merge(activity, &this.activity, &this.newer);
                 }
                 this.rebuild(cx);
             });
         }));
     }
 
+    /// The request that goes out now.
+    fn ask(&mut self) -> SidebarQuery {
+        self.newer.clear();
+        SidebarQuery { profile: self.profile.clone(), recents_limit: self.limit, force: self.whole.ask() }
+    }
+
     /// Live state of an open chat, faster than the list knows it.
     pub fn set_activity(&mut self, key: &SessionKey, activity: Activity, cx: &mut Context<Self>) {
+        self.newer.insert(key.clone());
         let old = if activity == Activity::Idle {
             self.activity.remove(key).unwrap_or_default()
         } else {
@@ -750,6 +762,32 @@ impl Render for Sidebar {
     }
 }
 
+/// Whether the next answer must hold the lists, also when they did not change on the server.
+struct Whole(bool);
+
+impl Whole {
+    /// For the request that goes out now. Until its answer is here the next one must be whole too: a later reload
+    /// can take its place, and the server would only say that nothing changed since.
+    fn ask(&mut self) -> bool {
+        std::mem::replace(&mut self.0, true)
+    }
+}
+
+/// What the server knows of running chats, except for those that said something `newer` themselves.
+fn merge(
+    mut answer: HashMap<SessionKey, Activity>,
+    now: &HashMap<SessionKey, Activity>,
+    newer: &HashSet<SessionKey>,
+) -> HashMap<SessionKey, Activity> {
+    for key in newer {
+        match now.get(key) {
+            Some(activity) => answer.insert(key.clone(), *activity),
+            None => answer.remove(key),
+        };
+    }
+    answer
+}
+
 pub fn key_of(row: &SessionSummary) -> SessionKey {
     SessionKey { profile: row.profile.clone(), id: row.id.clone() }
 }
@@ -775,4 +813,29 @@ fn taken(error: Error) -> Error {
 
 fn profile_label(profile: &hermes_client::api::Profile) -> String {
     if profile.label.trim().is_empty() { profile.name.clone() } else { profile.label.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_lost_answer_is_asked_for_again() {
+        let mut whole = Whole(false);
+        assert!(!whole.ask());
+        assert!(whole.ask(), "another reload took the place of the first");
+        whole.0 = false;
+        assert!(!whole.ask());
+    }
+
+    #[test]
+    fn an_open_chat_knows_its_state_better() {
+        let key = |id: &str| SessionKey { profile: "default".into(), id: id.into() };
+        let answer = HashMap::from([(key("ended"), Activity::Running), (key("other"), Activity::Running)]);
+        let now = HashMap::from([(key("started"), Activity::Running), (key("old"), Activity::Waiting)]);
+        let newer = HashSet::from([key("ended"), key("started")]);
+        let expected = HashMap::from([(key("other"), Activity::Running), (key("started"), Activity::Running)]);
+        assert_eq!(merge(answer, &now, &newer), expected);
+    }
 }
