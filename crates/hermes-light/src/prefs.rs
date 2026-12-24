@@ -2,8 +2,9 @@
 
 use crate::{i18n::Language, theme::Appearance};
 use gpui_kit::{App, Global};
+use hermes_client::store::replace;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -24,6 +25,26 @@ pub struct Prefs {
     pub last_chat: HashMap<String, String>,
     /// Unsent text by `connection/profile/chat`.
     pub drafts: HashMap<String, String>,
+    /// Connections removed since the start of the app.
+    #[serde(skip)]
+    removed: HashSet<String>,
+}
+
+impl Prefs {
+    /// Drops what is kept for a connection. It also stays away: a chat hands over its draft when it closes, which
+    /// can be after the removal.
+    pub fn forget(&mut self, connection: &str) {
+        self.removed.insert(connection.to_owned());
+    }
+
+    fn tidy(&mut self) {
+        if !self.removed.is_empty() {
+            let keep = |key: &str| !self.removed.contains(key.split('/').next().unwrap_or_default());
+            for map in [&mut self.last_profile, &mut self.last_chat, &mut self.drafts] {
+                map.retain(|key, _| keep(key));
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,6 +77,7 @@ impl Default for Prefs {
             last_profile: HashMap::new(),
             last_chat: HashMap::new(),
             drafts: HashMap::new(),
+            removed: HashSet::new(),
         }
     }
 }
@@ -82,6 +104,7 @@ impl Env {
     pub fn edit(cx: &mut App, f: impl FnOnce(&mut Prefs)) {
         let env = cx.global_mut::<Env>();
         f(&mut env.prefs);
+        env.prefs.tidy();
         let (path, json) = (env.dir.join("settings.json"), serde_json::to_vec_pretty(&env.prefs));
         if let Ok(json) = json {
             let version = NEWEST.fetch_add(1, Ordering::Relaxed) + 1;
@@ -90,10 +113,7 @@ impl Env {
                 if version != NEWEST.load(Ordering::Relaxed) {
                     return; // A later edit writes everything.
                 }
-                let temp = path.with_extension("tmp");
-                if tokio::fs::write(&temp, json).await.is_ok() {
-                    let _ = tokio::fs::rename(&temp, &path).await;
-                }
+                let _ = tokio::task::spawn_blocking(move || write(&path, "tmp", &json)).await;
             });
         }
     }
@@ -106,11 +126,15 @@ pub fn save_now(cx: &App) {
         // An older write must not come after this one.
         NEWEST.fetch_add(1, Ordering::Relaxed);
         let _guard = WRITING.blocking_lock();
-        let path = env.dir.join("settings.json");
-        let temp = path.with_extension("quit.tmp");
-        if let Err(error) = std::fs::write(&temp, json).and_then(|()| std::fs::rename(&temp, &path)) {
-            log::warn!("cannot save the settings: {error}");
-        }
+        write(&env.dir.join("settings.json"), "quit.tmp", &json);
+    }
+}
+
+/// `temp` is the extension of the file until it is complete.
+fn write(path: &Path, temp: &str, json: &[u8]) {
+    let temp = path.with_extension(temp);
+    if let Err(error) = std::fs::write(&temp, json).and_then(|()| replace(&temp, path)) {
+        log::warn!("cannot save the settings: {error}");
     }
 }
 
@@ -130,4 +154,29 @@ pub fn data_dir() -> PathBuf {
         .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
         .unwrap_or_else(std::env::temp_dir);
     base.join("HermesLightNative")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_removed_connection_leaves_nothing_behind() {
+        let entries = |ids: &[&str], rest: &str| -> HashMap<String, String> {
+            ids.iter().map(|id| (format!("{id}{rest}"), "x".to_owned())).collect()
+        };
+        let mut prefs = Prefs {
+            last_profile: entries(&["home", "office"], ""),
+            last_chat: entries(&["home", "office"], "/default"),
+            drafts: entries(&["home", "office"], "/default/new"),
+            ..Prefs::default()
+        };
+        prefs.forget("home");
+        prefs.tidy();
+        prefs.drafts.insert("home/default/new".into(), "handed over late".into());
+        prefs.tidy();
+        assert_eq!(prefs.last_profile, entries(&["office"], ""));
+        assert_eq!(prefs.last_chat, entries(&["office"], "/default"));
+        assert_eq!(prefs.drafts, entries(&["office"], "/default/new"));
+    }
 }

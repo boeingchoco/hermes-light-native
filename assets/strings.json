@@ -851,6 +851,10 @@
   "Use a password instead",
   "비밀번호로 로그인"
  ],
+ "connect.use_browser": [
+  "Use the browser instead",
+  "브라우저로 로그인"
+ ],
  "connect.advanced": [
   "Extra request headers",
   "추가 요청 헤더"
@@ -858,6 +862,14 @@
  "connect.headers_help": [
   "One per line, for example CF-Access-Client-Id: value",
   "한 줄에 하나씩, 예: CF-Access-Client-Id: 값"
+ ],
+ "connect.bad_header": [
+  "Line {A} of the extra request headers cannot be used. Write it as Name: value. The app sets names such as Host, Cookie and Authorization itself.",
+  "추가 요청 헤더의 {A}번째 줄은 쓸 수 없어요. \"이름: 값\"으로 적어 주세요. Host, Cookie, Authorization 같은 이름은 앱이 직접 정해요."
+ ],
+ "connect.headers_open": [
+  "The extra request headers were removed because this address starts with http://, where others can read them. Enter them again only if this machine needs them.",
+  "http:// 주소에서는 다른 사람이 볼 수 있어서 추가 요청 헤더를 지웠어요. 이 서버에 꼭 필요하면 다시 입력하세요."
  ],
  "connect.browser_wait": [
   "Finish signing in in your browser…",
@@ -1034,6 +1046,18 @@
  "set.remove_machine": [
   "Remove",
   "제거"
+ ],
+ "set.remove_title": [
+  "Remove “{A}”?",
+  "“{A}” 서버를 제거할까요?"
+ ],
+ "set.remove_text": [
+  "This app forgets the sign-in and any unsent text for this machine. Your chats stay there.",
+  "이 앱에 저장된 로그인 정보와 보내지 않은 글이 지워져요. 채팅은 서버에 그대로 남아 있어요."
+ ],
+ "set.remove_login": [
+  "This app forgets the sign-in and any unsent text for this machine, and signs out there if it can be reached. Your chats stay there.",
+  "이 앱에 저장된 로그인 정보와 보내지 않은 글이 지워지고, 서버에 연결할 수 있으면 서버에서도 로그아웃돼요. 채팅은 서버에 그대로 남아 있어요."
  ],
  "set.current": [
   "In use",

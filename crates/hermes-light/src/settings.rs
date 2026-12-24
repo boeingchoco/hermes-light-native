@@ -1,7 +1,9 @@
 //! Settings of this app. Server settings belong to the server.
 
 use crate::{
+    dialogs,
     i18n::{self, Language, t, ta},
+    log_file,
     prefs::Env,
     server::Server,
     theme::{self, Appearance, Tokens},
@@ -12,6 +14,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use hermes_client::auth::{self, Credential};
 use hermes_client::client::ConnState;
 use hermes_client::store::{Connection, Store};
 use std::rc::Rc;
@@ -93,6 +96,40 @@ impl Settings {
             cx.notify();
         }))
     }
+
+    fn ask_remove(&self, connection: &Connection, window: &mut Window, cx: &mut Context<Self>) {
+        let (this, id) = (cx.entity().downgrade(), connection.id.clone());
+        let text = if has_own_login(connection) { t("set.remove_login") } else { t("set.remove_text") };
+        let title = ta("set.remove_title", &connection.label);
+        dialogs::confirm(title, text, t("set.remove_machine"), true, window, cx, move |window, cx| {
+            let _ = this.update(cx, |this, cx| this.remove(&id, window, cx));
+        });
+    }
+
+    fn remove(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Not the copy from when this view opened: the sign-in may have been renewed.
+        let newest = self.store.list().into_iter().find(|c| c.id == id);
+        if let Err(error) = self.store.remove(id) {
+            window.push_notification(Notification::error(error.to_string()), cx);
+            return;
+        }
+        if let Some(Connection { endpoint, credential, .. }) = newest.filter(has_own_login) {
+            let rt = Env::get(cx).rt.clone();
+            // Nobody waits for a server that may be gone.
+            cx.background_spawn(async move { auth::sign_out(&rt, &endpoint, &credential).await }).detach();
+        }
+        Env::edit(cx, |prefs| prefs.forget(id));
+        self.connections.retain(|c| c.id != id);
+        if id == self.current {
+            (self.switch.clone())(None, window, cx);
+        }
+        cx.notify();
+    }
+}
+
+/// A login that can end on the server without signing out another app.
+fn has_own_login(connection: &Connection) -> bool {
+    matches!(connection.credential, Credential::Bearer { .. }) && !connection.shared
 }
 
 pub fn set_text_size(percent: u32, cx: &mut App) {
@@ -197,7 +234,7 @@ impl Render for Settings {
             .section(t("set.connections"), &tk)
             .children(self.connections.clone().into_iter().enumerate().map(|(ix, connection)| {
                 let current = connection.id == self.current;
-                let (open, remove) = (connection.id.clone(), connection.id.clone());
+                let open = connection.id.clone();
                 h_flex()
                     .min_h(px(40.))
                     .gap_2()
@@ -220,19 +257,11 @@ impl Render for Settings {
                             move |this, _, window, cx| (this.switch.clone())(Some(open.clone()), window, cx),
                         )))
                     })
-                    .child(quiet_button(("remove", ix), cx).label(t("set.remove_machine")).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            if let Err(error) = this.store.remove(&remove) {
-                                window.push_notification(Notification::error(error.to_string()), cx);
-                                return;
-                            }
-                            this.connections.retain(|c| c.id != remove);
-                            if current {
-                                (this.switch.clone())(None, window, cx);
-                            }
-                            cx.notify();
-                        },
-                    )))
+                    .child(
+                        quiet_button(("remove", ix), cx)
+                            .label(t("set.remove_machine"))
+                            .on_click(cx.listener(move |this, _, window, cx| this.ask_remove(&connection, window, cx))),
+                    )
             }))
             .child(
                 h_flex().pt_1().child(
@@ -256,7 +285,8 @@ impl Render for Settings {
             .children(version.map(|v| div().text_size(rems(0.78)).text_color(tk.text_soft2).child(v)))
             .child(div().py_1().text_size(rems(0.72)).text_color(tk.text_faint).child(t("set.licences")))
             .child(h_flex().child(quiet_button("logs", cx).outline().label(t("set.log")).on_click(|_, _, cx| {
-                cx.reveal_path(&Env::get(cx).dir.join("logs").join("app.log"));
+                // Not `reveal_path` for the file: Explorer opens nothing when it does not exist.
+                cx.open_with_system(&log_file::folder(&Env::get(cx).dir));
             })));
 
         v_flex()

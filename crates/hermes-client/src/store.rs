@@ -1,7 +1,7 @@
 //! Saved connections of this app, and the read-only import from the Electron apps.
 
 use crate::auth::Credential;
-use crate::endpoint::Endpoint;
+use crate::endpoint::{Endpoint, header};
 use crate::error::{Error, Result};
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
@@ -9,8 +9,10 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Connection {
@@ -19,13 +21,16 @@ pub struct Connection {
     pub endpoint: Endpoint,
     /// `None` when there is none or it cannot be opened on this PC: ask for the sign-in again.
     pub credential: Credential,
+    /// The login came from another Hermes app on this PC, which goes on using it.
+    pub shared: bool,
     /// The profile used last here.
     pub profile: Option<String>,
 }
 
 impl Connection {
     pub fn new(label: impl Into<String>, endpoint: Endpoint, credential: Credential) -> Self {
-        Connection { id: uuid::Uuid::new_v4().to_string(), label: label.into(), endpoint, credential, profile: None }
+        let id = uuid::Uuid::new_v4().to_string();
+        Connection { id, label: label.into(), endpoint, credential, shared: false, profile: None }
     }
 }
 
@@ -44,6 +49,7 @@ struct Saved {
     label: String,
     base: String,
     accept_invalid_certs: bool,
+    shared: bool,
     profile: Option<String>,
     /// Base64 of the protected [`Secret`].
     secret: String,
@@ -57,22 +63,44 @@ struct Secret {
 }
 
 fn seal(connection: &Connection) -> Result<Saved> {
-    let secret = Secret { credential: connection.credential.clone(), headers: connection.endpoint.headers.clone() };
-    let secret = serde_json::to_vec(&secret).map_err(|e| Error::Storage(e.to_string()))?;
-    let secret = protect(&secret).ok_or_else(|| Error::Storage("Windows could not encrypt the sign-in".into()))?;
     Ok(Saved {
         id: connection.id.clone(),
         label: connection.label.clone(),
         base: connection.endpoint.base.clone(),
         accept_invalid_certs: connection.endpoint.accept_invalid_certs,
+        shared: connection.shared,
         profile: connection.profile.clone(),
-        secret: BASE64_STANDARD.encode(secret),
+        secret: seal_secret(&Secret {
+            credential: connection.credential.clone(),
+            headers: connection.endpoint.headers.clone(),
+        })?,
     })
 }
 
+fn seal_secret(secret: &Secret) -> Result<String> {
+    let secret = serde_json::to_vec(secret).map_err(|e| Error::Storage(e.to_string()))?;
+    let secret = protect(&secret).ok_or_else(|| Error::Storage("Windows could not encrypt the sign-in".into()))?;
+    Ok(BASE64_STANDARD.encode(secret))
+}
+
+/// Empty when it cannot be opened on this PC.
+fn open_secret(saved: &Saved) -> Secret {
+    let bytes = BASE64_STANDARD.decode(&saved.secret).ok().and_then(|bytes| unprotect(&bytes));
+    bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// How long a renewed sign-in waits for its next chance to be written.
+const LATER: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(20) };
+
 pub struct Store {
     path: PathBuf,
-    file: Mutex<File>,
+    list: Mutex<List>,
+}
+
+struct List {
+    file: File,
+    /// A renewed sign-in is not on the disk yet.
+    unsaved: bool,
 }
 
 impl Store {
@@ -89,11 +117,11 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => File::default(),
             Err(error) => return Err(failed(error)),
         };
-        Ok(Store { path, file: Mutex::new(file) })
+        Ok(Store { path, list: Mutex::new(List { file, unsaved: false }) })
     }
 
     pub fn list(&self) -> Vec<Connection> {
-        self.file.lock().connections.iter().filter_map(open_saved).collect()
+        self.list.lock().file.connections.iter().filter_map(open_saved).collect()
     }
 
     /// Adds the connection, or replaces the one with the same id.
@@ -105,14 +133,40 @@ impl Store {
         })
     }
 
-    /// Writes a renewed sign-in. A connection that was removed in the meantime stays removed.
-    pub fn renew(&self, connection: &Connection) -> Result<()> {
-        let saved = seal(connection)?;
-        self.edit(|file| {
-            if let Some(old) = file.connections.iter_mut().find(|c| c.id == saved.id) {
-                old.secret = saved.secret;
+    /// Puts the sign-in `new` in the place of `old`, which it was renewed from. A connection that was removed or
+    /// signed in again in the meantime stays as it is.
+    ///
+    /// The server may not take `old` again, so this change counts at once. While the file cannot be written, a
+    /// thread keeps trying.
+    pub fn renew(self: &Arc<Self>, id: &str, old: &Credential, new: &Credential) -> Result<()> {
+        let mut list = self.list.lock();
+        let Some(saved) = list.file.connections.iter_mut().find(|c| c.id == id) else { return Ok(()) };
+        let secret = open_secret(saved);
+        if secret.credential != *old {
+            return Ok(());
+        }
+        saved.secret = seal_secret(&Secret { credential: new.clone(), ..secret })?;
+        let written = self.write(&list.file);
+        if written.is_err() && !std::mem::replace(&mut list.unsaved, true) {
+            self.write_later();
+        }
+        written
+    }
+
+    fn write_later(self: &Arc<Self>) {
+        let store = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(LATER);
+                let Some(store) = store.upgrade() else { return };
+                let mut list = store.list.lock();
+                // Another change may have written everything.
+                if !list.unsaved || store.write(&list.file).is_ok() {
+                    list.unsaved = false;
+                    return;
+                }
             }
-        })
+        });
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
@@ -123,7 +177,7 @@ impl Store {
     }
 
     pub fn last_used(&self) -> Option<String> {
-        self.file.lock().last_used.clone()
+        self.list.lock().file.last_used.clone()
     }
 
     pub fn set_last_used(&self, id: &str) -> Result<()> {
@@ -132,44 +186,74 @@ impl Store {
 
     /// Changes the list on disk first, so memory never claims something that was not saved.
     fn edit(&self, change: impl FnOnce(&mut File)) -> Result<()> {
-        let mut file = self.file.lock();
-        let mut next = file.clone();
+        let mut list = self.list.lock();
+        let mut next = list.file.clone();
         change(&mut next);
         next.version = 1;
-        let json = serde_json::to_vec_pretty(&next).map_err(|e| Error::Storage(e.to_string()))?;
-        write_private(&self.path, &json).map_err(failed)?;
-        *file = next;
+        self.write(&next)?;
+        *list = List { file: next, unsaved: false };
         Ok(())
+    }
+
+    fn write(&self, file: &File) -> Result<()> {
+        let json = serde_json::to_vec_pretty(file).map_err(|e| Error::Storage(e.to_string()))?;
+        write_private(&self.path, &json).map_err(failed)
     }
 }
 
-fn failed(error: std::io::Error) -> Error {
+fn failed(error: io::Error) -> Error {
     Error::Storage(error.to_string())
 }
 
-fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+/// Puts the finished file `temp` in the place of `path`.
+pub fn replace(temp: &Path, path: &Path) -> io::Result<()> {
+    patiently(|| fs::rename(temp, path))
+}
+
+/// Tries for half a second. A virus scanner or a backup opens a file right after it was written, and until it is
+/// done Windows refuses to write or replace it.
+fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut pauses = [10, 30, 60, 100, 300].into_iter();
+    loop {
+        let result = work();
+        match (&result, pauses.next()) {
+            (Err(error), Some(pause)) if is_held(error) => std::thread::sleep(Duration::from_millis(pause)),
+            _ => return result,
+        }
+    }
+}
+
+/// ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION and ERROR_LOCK_VIOLATION. Elsewhere the numbers mean something else.
+fn is_held(error: &io::Error) -> bool {
+    cfg!(any(windows, test)) && matches!(error.raw_os_error(), Some(5 | 32 | 33))
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = path.with_extension("tmp");
     let mut options = fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temp)?;
+    let mut file = patiently(|| options.open(&temp))?;
+    // The mode above is for a new file. One that a crash left behind keeps its own.
+    #[cfg(unix)]
+    file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     file.write_all(bytes)?;
     file.sync_all()?;
     drop(file);
-    fs::rename(temp, path)
+    replace(&temp, path)
 }
 
 fn open_saved(saved: &Saved) -> Option<Connection> {
     let mut endpoint = Endpoint::parse(&saved.base).ok()?;
     endpoint.accept_invalid_certs = saved.accept_invalid_certs;
-    let bytes = BASE64_STANDARD.decode(&saved.secret).ok().and_then(|bytes| unprotect(&bytes));
-    let secret: Secret = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let secret = open_secret(saved);
     Some(Connection {
         id: saved.id.clone(),
         label: saved.label.clone(),
         endpoint: Endpoint { headers: secret.headers, ..endpoint },
         credential: secret.credential,
+        shared: saved.shared,
         profile: saved.profile.clone(),
     })
 }
@@ -237,15 +321,19 @@ mod dpapi {
 /// Remote connections saved by "Hermes" and "Hermes Light" (Electron), the preferred one first.
 /// Only reads. `appdata` is `%APPDATA%`.
 pub fn importable(appdata: &Path) -> Vec<Connection> {
+    import_from(&hermes_roots(appdata), appdata)
+}
+
+fn import_from(roots: &[PathBuf], appdata: &Path) -> Vec<Connection> {
     let users: Vec<PathBuf> = ["HermesLight", "Hermes Light", "Hermes"].iter().map(|name| appdata.join(name)).collect();
     let keys: Vec<Vec<u8>> = users.iter().filter_map(|dir| safe_storage_key(dir)).collect();
     let open = |envelope: &Value| open_envelope(envelope, &keys);
 
-    if let Some(root) = hermes_root(appdata)
-        && let Some(list) = read_json(&root.join("gateway-connections.json"))
-    {
-        let tokens = read_json(&root.join("gateway-connection-tokens.json")).unwrap_or_default();
-        return import_list(&list, &tokens, &open);
+    for root in roots {
+        if let Some(list) = read_json(&root.join("gateway-connections.json")) {
+            let tokens = read_json(&root.join("gateway-connection-tokens.json")).unwrap_or_default();
+            return import_list(&list, &tokens, &open);
+        }
     }
     for dir in &users {
         // Here a login is an envelope around JSON, by address.
@@ -284,18 +372,23 @@ fn import_list(list: &Value, tokens: &Value, open: Opener) -> Vec<Connection> {
 fn import_row(row: &Value, tokens: &Value, open: Opener) -> Option<Connection> {
     let mut endpoint = Endpoint::parse(row["url"].as_str()?).ok()?;
     let headers = row["headers"].as_object().into_iter().flatten();
-    let headers = headers.filter_map(|(name, value)| Some((name.clone(), open(value)?))).collect();
-    if let Ok(complete) = endpoint.clone().with_headers(headers) {
-        endpoint = complete;
-    }
+    // One that cannot be sent must not cost the others.
+    endpoint.headers = headers.filter_map(|(name, value)| header(name, &open(value)?).ok()).collect();
     let credential = if row["authMode"] == "oauth" {
-        let bound = row["id"].as_str().and_then(|id| tokens["tokens"].get(id));
-        bound.or_else(|| tokens["unbound"].get(&endpoint.base)).and_then(import_login)
+        // A connection may name another server by now than the one that gave out its login.
+        let issued_here = |login: &&Value| {
+            let issuer = login["baseUrl"].as_str().and_then(|url| Endpoint::parse(url).ok());
+            issuer.is_some_and(|issuer| issuer.base == endpoint.base)
+        };
+        match row["id"].as_str().and_then(|id| tokens["tokens"].get(id)) {
+            Some(login) => Some(login).filter(issued_here).and_then(import_login),
+            None => tokens["unbound"].get(&endpoint.base).and_then(import_login),
+        }
     } else {
         open(&row["token"]).filter(|token| !token.is_empty()).map(Credential::Token)
     };
     let label = row["label"].as_str().filter(|label| !label.is_empty()).unwrap_or(endpoint.host()).to_owned();
-    Some(Connection::new(label, endpoint, credential.unwrap_or_default()))
+    Some(Connection { shared: true, ..Connection::new(label, endpoint, credential.unwrap_or_default()) })
 }
 
 /// Only `basic` logins may be shared. Other providers rotate the refresh token, and two apps with
@@ -348,28 +441,45 @@ fn safe_storage_key(user_data: &Path) -> Option<Vec<u8>> {
     unprotect(wrapped.strip_prefix(b"DPAPI")?)
 }
 
-/// The data folder of a Hermes installation, where newer Electron versions keep the shared list.
-fn hermes_root(appdata: &Path) -> Option<PathBuf> {
+/// Where the data folder of a Hermes installation can be. Newer Electron versions keep the shared list in it.
+fn hermes_roots(appdata: &Path) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
     #[cfg(windows)]
     {
+        let variable = |name: &str| std::env::var(name).ok();
+        // Explorer hands a variable that was set after the logon only to programs it starts later.
         let registry = || windows_registry::CURRENT_USER.open("Environment").ok()?.get_string("HERMES_HOME").ok();
-        let home = std::env::var("HERMES_HOME").ok().or_else(registry).filter(|home| !home.trim().is_empty());
-        if let Some(home) = home {
+        let home = variable("HERMES_HOME").or_else(|| Some(expand(&registry()?, variable)));
+        if let Some(home) = home.filter(|home| !home.trim().is_empty()) {
             let home = PathBuf::from(home);
             let profiles = home.parent().filter(|parent| parent.ends_with("profiles")).and_then(Path::parent);
-            return Some(profiles.map(Path::to_path_buf).unwrap_or(home));
+            return vec![profiles.map(Path::to_path_buf).unwrap_or(home)];
         }
-        let local = std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("hermes"));
-        if let Some(local) = local.filter(|local| local.is_dir()) {
-            return Some(local);
-        }
-        if let Some(old) = std::env::var_os("USERPROFILE").map(|user| PathBuf::from(user).join(".hermes"))
-            && old.is_dir()
-        {
-            return Some(old);
+        roots.extend(std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("hermes")));
+        roots.extend(std::env::var_os("USERPROFILE").map(|user| PathBuf::from(user).join(".hermes")));
+    }
+    roots.extend(appdata.parent().map(|data| data.join("Local").join("hermes")));
+    roots
+}
+
+/// Fills in the `%NAME%` parts of a registry text. Names that `get` does not know stay as they are.
+#[cfg(any(windows, test))]
+fn expand(text: &str, get: impl Fn(&str) -> Option<String>) -> String {
+    let (mut done, mut rest) = (String::new(), text);
+    while let Some((before, after)) = rest.split_once('%') {
+        done += before;
+        match after.split_once('%').and_then(|(name, after)| Some((get(name)?, after))) {
+            Some((value, after)) => {
+                done += &value;
+                rest = after;
+            }
+            None => {
+                done.push('%');
+                rest = after;
+            }
         }
     }
-    Some(appdata.parent()?.join("Local").join("hermes"))
+    done + rest
 }
 
 #[cfg(test)]
@@ -421,6 +531,7 @@ mod tests {
         endpoint.accept_invalid_certs = true;
         let mut first = Connection::new("Home", endpoint, login());
         first.profile = Some("work".into());
+        first.shared = true;
         let second =
             Connection::new("Office", Endpoint::parse("office:9119").unwrap(), Credential::Token("tok".into()));
         store.save(&first).unwrap();
@@ -429,15 +540,15 @@ mod tests {
         first.label = "Home server".into();
         store.save(&first).unwrap();
 
-        let again = Store::open(&folder.0).unwrap();
+        let again = Arc::new(Store::open(&folder.0).unwrap());
         assert_eq!(again.list(), [first.clone(), second.clone()]);
         assert_eq!(again.last_used(), Some(second.id.clone()));
         again.remove(&second.id).unwrap();
         assert_eq!((again.list().len(), again.last_used()), (1, None));
-        again.renew(&second).unwrap();
+        again.renew(&second.id, &second.credential, &login()).unwrap();
         assert_eq!(again.list().len(), 1, "a renewed sign-in does not bring a removed server back");
-        first.credential = Credential::Token("new".into());
-        again.renew(&first).unwrap();
+        let old = std::mem::replace(&mut first.credential, Credential::Token("new".into()));
+        again.renew(&first.id, &old, &first.credential).unwrap();
         assert_eq!(again.list(), [first.clone()]);
 
         #[cfg(unix)]
@@ -453,6 +564,71 @@ mod tests {
             let sealed = BASE64_STANDARD.decode(&saved.connections[0].secret).unwrap();
             assert!(!sealed.windows(6).any(|part| part == b"tester"));
         }
+    }
+
+    #[test]
+    fn a_late_renewal_does_not_undo_a_new_sign_in() {
+        let folder = Folder::new();
+        let store = Arc::new(Store::open(&folder.0).unwrap());
+        let mut server = Connection::new("Home", Endpoint::parse("home:9119").unwrap(), login());
+        store.save(&server).unwrap();
+        server.credential = Credential::Token("signed in again".into());
+        server.endpoint = server.endpoint.with_headers(vec![("X-Proxy".into(), "new secret".into())]).unwrap();
+        store.save(&server).unwrap();
+        store.renew(&server.id, &login(), &Credential::Token("renewed too late".into())).unwrap();
+        assert_eq!(store.list(), [server]);
+    }
+
+    #[test]
+    fn a_renewed_sign_in_is_written_as_soon_as_possible() {
+        let folder = Folder::new();
+        let store = Arc::new(Store::open(&folder.0).unwrap());
+        let mut server = Connection::new("Home", Endpoint::parse("home:9119").unwrap(), login());
+        store.save(&server).unwrap();
+        let on_disk = || Store::open(&folder.0).unwrap().list().remove(0).credential;
+
+        // A folder of that name keeps the file from being written.
+        fs::create_dir(folder.0.join("connections.tmp")).unwrap();
+        let (second, third) = (Credential::Token("second".into()), Credential::Token("third".into()));
+        assert!(store.renew(&server.id, &login(), &second).is_err());
+        assert!(store.renew(&server.id, &second, &third).is_err());
+        server.credential = third.clone();
+        assert_eq!(store.list(), [server], "the app goes on with the newest one");
+        assert_eq!(on_disk(), login());
+
+        fs::remove_dir(folder.0.join("connections.tmp")).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while on_disk() != third {
+            assert!(std::time::Instant::now() < end, "it was never written");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_file_held_by_another_program_is_written_a_moment_later() {
+        let attempts = |code: i32, held: u32| {
+            let mut count = 0;
+            let result = patiently(|| {
+                count += 1;
+                if count <= held { Err(io::Error::from_raw_os_error(code)) } else { Ok(()) }
+            });
+            (count, result.is_ok())
+        };
+        assert_eq!(attempts(32, 2), (3, true));
+        assert_eq!(attempts(5, 99), (6, false), "it does not wait for ever");
+        assert_eq!(attempts(112, 99), (1, false), "waiting does not help against a full disk");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_leftover_file_does_not_open_the_secrets_to_others() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = Folder::new();
+        let (temp, path) = (folder.0.join("connections.tmp"), folder.0.join("connections.json"));
+        fs::write(&temp, "half a file").unwrap();
+        fs::set_permissions(&temp, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, b"{}").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
     #[test]
@@ -502,17 +678,36 @@ mod tests {
                  "token":{"encoding":"plain","value":"tok"}},
                 {"id":"sso","kind":"remote","label":"","url":"https://sso.example/","authMode":"oauth"},
                 {"id":"behind-access","kind":"remote","label":"Behind Access","url":"https://hln.test:18773/hermes","authMode":"oauth",
-                 "headers":{"CF-Access-Client-Id":{"value":"id.access"}}}]}));
+                 "headers":{"CF-Access-Client-Id":{"value":"id.access"},"Host":{"value":"other"},"no name":{"value":"x"}}}]}));
         folder.write("Local/hermes/gateway-connection-tokens.json", &json!({
-            "tokens":{"behind-access":{"accessToken":"AT","refreshToken":"RT","expiresAt":1798094483,"provider":"basic","userId":"tester"}},
+            "tokens":{"behind-access":{"accessToken":"AT","refreshToken":"RT","expiresAt":1798094483,"provider":"basic","userId":"tester",
+                "baseUrl":"HTTPS://hln.test:18773/hermes/"}},
             "unbound":{"https://sso.example":{"accessToken":"A","refreshToken":"R","provider":"nous"}}}));
         let found = importable(&folder.0.join("Roaming"));
         let labels: Vec<_> = found.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["Behind Access", "Home server", "sso.example"]);
-        assert_eq!(found[0].credential, login());
+        assert_eq!((&found[0].credential, found[0].shared), (&login(), true));
         assert_eq!(found[0].endpoint.headers, [("CF-Access-Client-Id".to_owned(), "id.access".to_owned())]);
         assert_eq!(found[1].credential, Credential::Token("tok".into()));
         assert_eq!(found[2].credential, Credential::None); // a rotating login is not shared
+    }
+
+    #[test]
+    fn a_login_stays_with_the_server_that_gave_it_out() {
+        let row = json!({"id":"moved","kind":"remote","url":"https://new.example","authMode":"oauth"});
+        let import = |login: Value| {
+            let tokens = json!({"tokens":{"moved":login},"unbound":{"https://new.example":{"accessToken":"A","refreshToken":"R","provider":"basic"}}});
+            import_row(&row, &tokens, &|_| None).unwrap().credential
+        };
+        let login = json!({"accessToken":"AT","refreshToken":"RT","provider":"basic"});
+        assert_eq!(import(login.clone()), Credential::None, "the server is not known");
+        for (issuer, fits) in
+            [("https://old.example", false), ("http://new.example", false), ("https://new.example/", true)]
+        {
+            let mut login = login.clone();
+            login["baseUrl"] = issuer.into();
+            assert_eq!(import(login) != Credential::None, fits, "{issuer}");
+        }
     }
 
     #[cfg(not(windows))] // `unprotect` is the identity here, so a test can wrap the key itself
@@ -549,6 +744,29 @@ mod tests {
         for sample in sample["electron"]["samples"].as_array().unwrap() {
             let envelope = json!({"encoding":"safeStorage","value":sample["b64"]});
             assert_eq!(open_envelope(&envelope, std::slice::from_ref(&key)).as_deref(), sample["plain"].as_str());
+        }
+    }
+
+    #[test]
+    fn an_empty_hermes_folder_does_not_end_the_search() {
+        let folder = Folder::new();
+        let list = json!({"connections":[{"id":"a","kind":"remote","url":"https://home.example"}]});
+        folder.write(".hermes/gateway-connections.json", &list);
+        fs::create_dir_all(folder.0.join("Local/hermes")).unwrap();
+        let roots = [folder.0.join("Local/hermes"), folder.0.join(".hermes")];
+        assert_eq!(import_from(&roots, &folder.0.join("Roaming"))[0].label, "home.example");
+    }
+
+    #[test]
+    fn registry_texts_are_filled_in() {
+        let get = |name: &str| (name == "USERPROFILE").then(|| r"C:\Users\me".to_owned());
+        for (text, expected) in [
+            (r"%USERPROFILE%\.hermes", r"C:\Users\me\.hermes"),
+            (r"D:\hermes", r"D:\hermes"),
+            (r"%NOPE%\x\%USERPROFILE%", r"%NOPE%\x\C:\Users\me"),
+            ("100% of %USERPROFILE%", r"100% of C:\Users\me"),
+        ] {
+            assert_eq!(expand(text, get), expected);
         }
     }
 

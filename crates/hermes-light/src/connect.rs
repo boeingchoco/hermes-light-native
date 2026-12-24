@@ -15,7 +15,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _, TitleBar, h_flex, v_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hermes_client::auth::{self, Credential, Probe, Provider};
-use hermes_client::endpoint::Endpoint;
+use hermes_client::endpoint::{self, Endpoint};
 use hermes_client::error::Error;
 use hermes_client::store::{self, Connection, Store};
 use std::net::{IpAddr, Ipv6Addr};
@@ -48,6 +48,8 @@ pub struct Connect {
     borrowed: bool,
     /// The server that got the headers and the certificate choice. They stay with it.
     bound: Option<String>,
+    /// Where the last step went, or tried to.
+    tried: Option<Endpoint>,
     advanced: bool,
     use_token: bool,
     busy: Option<&'static str>,
@@ -106,6 +108,7 @@ impl Connect {
             insecure: false,
             borrowed: false,
             bound: None,
+            tried: None,
             advanced: false,
             use_token: false,
             busy: None,
@@ -149,6 +152,7 @@ impl Connect {
         self.advanced = !lines.is_empty();
         self.insecure = connection.endpoint.accept_invalid_certs;
         self.borrowed = true;
+        self.tried = None;
         self.address.update(cx, |field, cx| field.set_value(connection.endpoint.base.clone(), window, cx));
         self.label.update(cx, |field, cx| field.set_value(connection.label.clone(), window, cx));
         self.headers.update(cx, |field, cx| field.set_value(lines.join("\n"), window, cx));
@@ -159,7 +163,7 @@ impl Connect {
 
     fn address_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.give_back(window, cx);
-        let host = self.endpoint(cx).ok().map(|endpoint| endpoint.host().to_owned());
+        let host = self.address(cx).ok().map(|endpoint| endpoint.host().to_owned());
         if self.bound.is_some() && self.bound != host {
             self.bound = None;
             self.insecure = false;
@@ -216,21 +220,20 @@ impl Connect {
         }
     }
 
-    fn endpoint(&self, cx: &App) -> Result<Endpoint, Error> {
+    fn address(&self, cx: &App) -> Result<Endpoint, Error> {
         let mut typed = self.address.read(cx).value().trim().to_owned();
-        let headers = self.headers.read(cx).value().to_string();
-        let headers: Vec<_> = headers
-            .lines()
-            .filter_map(|line| line.split_once(':'))
-            .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
-            .collect();
         // Plain HTTP on the internet only when it was typed out: the sign-in would travel in the open.
         if !typed.contains("://") && is_public(&typed) {
             typed = format!("https://{typed}");
         }
-        let mut endpoint = Endpoint::parse(&typed)?.with_headers(headers)?;
-        endpoint.accept_invalid_certs = self.insecure;
-        Ok(endpoint)
+        Endpoint::parse(&typed)
+    }
+
+    /// The address with everything that was typed below it.
+    fn endpoint(&self, cx: &App) -> Result<Endpoint, Error> {
+        let headers = read_headers(&self.headers.read(cx).value());
+        let headers = headers.map_err(|line| Error::Address(ta("connect.bad_header", line)))?;
+        Ok(Endpoint { headers, accept_invalid_certs: self.insecure, ..self.address(cx)? })
     }
 
     /// Continue, or sign in, depending on the step.
@@ -244,11 +247,21 @@ impl Connect {
                 let endpoint = match self.endpoint(cx) {
                     Ok(endpoint) => endpoint,
                     Err(error) => {
+                        // The line it is about may be folded away.
+                        self.advanced |= !self.headers.read(cx).value().is_empty();
                         self.error = Some(error.to_string());
                         cx.notify();
                         return;
                     }
                 };
+                let tried = self.tried.replace(endpoint.clone());
+                if tried.is_some_and(|tried| lays_open(&tried, &endpoint)) {
+                    self.headers.update(cx, |field, cx| field.set_value("", window, cx));
+                    self.advanced = true;
+                    self.error = Some(t("connect.headers_open").into());
+                    cx.notify();
+                    return;
+                }
                 let work = async move { auth::probe(&rt, &endpoint).await.map(|probe| (endpoint, probe)) };
                 self.run(t("connect.probing"), work, window, cx, |this, (endpoint, probe), window, cx| {
                     let field = if has_password(&probe) { this.user.clone() } else { this.token.clone() };
@@ -322,9 +335,9 @@ impl Connect {
         let typed = self.label.read(cx).value().trim().to_owned();
         let label = if typed.is_empty() { endpoint.host().to_owned() } else { typed };
         let connection = match self.again.take() {
-            Some(old) => Connection { label, endpoint, credential, ..old },
+            Some(old) => Connection { label, endpoint, credential, shared: false, ..old },
             None => match self.saved.iter().find(|c| c.endpoint.base == endpoint.base) {
-                Some(old) => Connection { label, endpoint, credential, ..old.clone() },
+                Some(old) => Connection { label, endpoint, credential, shared: false, ..old.clone() },
                 None => Connection::new(label, endpoint, credential),
             },
         };
@@ -346,7 +359,9 @@ impl Connect {
             return;
         }
         if saved && connection.credential != Credential::None {
-            self.done(connection, cx);
+            // Its sign-in may have been renewed after this list was read.
+            let newest = self.store.list().into_iter().find(|c| c.id == connection.id);
+            self.done(newest.unwrap_or(connection), cx);
             return;
         }
         self.fill(&connection, window, cx);
@@ -523,8 +538,13 @@ impl Connect {
                                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                             )
                             .when(!probe.providers.is_empty(), |d| {
-                                let label =
-                                    if self.use_token { t("connect.use_password") } else { t("connect.use_token") };
+                                let label = if !self.use_token {
+                                    t("connect.use_token")
+                                } else if has_password(probe) {
+                                    t("connect.use_password")
+                                } else {
+                                    t("connect.use_browser")
+                                };
                                 d.child(quiet_button("use-token", cx).label(label).disabled(busy).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.use_token = !this.use_token;
@@ -633,6 +653,24 @@ fn shown(endpoint: &Endpoint) -> String {
     if endpoint.base.starts_with("http://") { endpoint.base.clone() } else { endpoint.host().to_owned() }
 }
 
+/// One `Name: value` per line. The error is the number of the first line that is something else.
+fn read_headers(text: &str) -> Result<Vec<(String, String)>, usize> {
+    let lines = text.lines().zip(1..).filter(|(line, _)| !line.trim().is_empty());
+    lines
+        .map(|(line, number)| {
+            let (name, value) = line.split_once(':').ok_or(number)?;
+            endpoint::header(name, value).map_err(|_| number)
+        })
+        .collect()
+}
+
+/// Whether a header meant for an encrypted connection would now travel in the open.
+fn lays_open(before: &Endpoint, now: &Endpoint) -> bool {
+    before.base.starts_with("https://")
+        && now.base.starts_with("http://")
+        && now.headers.iter().any(|header| before.headers.contains(header))
+}
+
 fn has_password(probe: &Probe) -> bool {
     probe.providers.iter().any(|p| p.supports_password)
 }
@@ -676,5 +714,26 @@ mod tests {
         {
             assert!(!is_public(local), "{local}");
         }
+    }
+
+    #[test]
+    fn every_header_line_counts() {
+        let headers = read_headers(" CF-Access-Client-Id: id:1 \r\n\n X-Key:v ").unwrap();
+        let expected = [("CF-Access-Client-Id", "id:1"), ("X-Key", "v")];
+        assert_eq!(headers, expected.map(|(name, value)| (name.to_owned(), value.to_owned())));
+        assert_eq!(read_headers("X-Key: v\n\nCF-Access-Client-Secret abc"), Err(3));
+        assert_eq!(read_headers("Cookie: a=b"), Err(1));
+    }
+
+    #[test]
+    fn headers_do_not_leave_the_encrypted_connection() {
+        let endpoint = |base: &str, value: &str| {
+            Endpoint::parse(base).unwrap().with_headers(vec![("X-Key".into(), value.into())]).unwrap()
+        };
+        let secure = endpoint("https://pc.example", "secret");
+        assert!(lays_open(&secure, &endpoint("http://pc.example", "secret")));
+        assert!(!lays_open(&secure, &endpoint("https://pc.example/x", "secret")));
+        assert!(!lays_open(&secure, &endpoint("http://pc.example", "typed for this one")));
+        assert!(!lays_open(&endpoint("http://pc.example", "secret"), &endpoint("http://pc.example", "secret")));
     }
 }
