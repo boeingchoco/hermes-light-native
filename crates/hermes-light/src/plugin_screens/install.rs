@@ -1,18 +1,7 @@
 use super::*;
 use gpui_kit::component::{WindowExt as _, notification::Notification};
 use hermes_client::screen::Pin;
-use hermes_plugin_host::Declaration;
-use std::time::Duration;
-
-fn inspect(code: String) -> Option<Declaration> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let _worker = Worker::launch(&std::env::current_exe().ok()?, code, json!({"inspect":true}), move |frame| {
-        let _ = tx.try_send(frame.declaration);
-        false
-    })
-    .ok()?;
-    rx.recv_timeout(Duration::from_secs(11)).ok()?
-}
+use hermes_plugin_host::inspect;
 
 impl Screens {
     pub(crate) fn lookup(&self, name: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -43,7 +32,7 @@ impl Screens {
             let result = async {
                 let (pin, body) = request.await.ok()??;
                 let copy = body.clone();
-                let info = rt.spawn_blocking(move || inspect(copy)).await.ok()??;
+                let info = rt.spawn_blocking(move || inspect(&std::env::current_exe().ok()?, copy)).await.ok()??;
                 Some((pin, body, info))
             }
             .await;

@@ -4,25 +4,49 @@ use std::{
     path::Path,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        Condvar,
         mpsc::{self, RecvTimeoutError, SyncSender},
     },
     thread,
 };
 
-static COUNT: AtomicUsize = AtomicUsize::new(0);
-struct Slot;
+/// Room for so many children. An ending child keeps its place until it is gone.
+struct Places {
+    free: Mutex<usize>,
+    freed: Condvar,
+}
+static RUNNING: Places = Places::new(12);
+/// Reading a declaration must work while all plugins run.
+static READING: Places = Places::new(1);
+/// Longer than the last turn of a child that ends.
+const WAIT: Duration = Duration::from_secs(5);
+
+impl Places {
+    const fn new(count: usize) -> Self {
+        Self { free: Mutex::new(count), freed: Condvar::new() }
+    }
+    fn take(&'static self, wait: Duration) -> io::Result<Slot> {
+        let (mut free, _) = self.freed.wait_timeout_while(self.free.lock().unwrap(), wait, |free| *free == 0).unwrap();
+        *free = free.checked_sub(1).ok_or(io::ErrorKind::WouldBlock)?;
+        Ok(Slot(self))
+    }
+}
+struct Slot(&'static Places);
 impl Drop for Slot {
     fn drop(&mut self) {
-        COUNT.fetch_sub(1, Ordering::Relaxed);
+        *self.0.free.lock().unwrap() += 1;
+        self.0.freed.notify_one();
     }
 }
 
-struct Running(Child, Slot);
+struct Running {
+    child: Child,
+    _slot: Slot,
+}
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -111,27 +135,35 @@ impl Worker {
 
     /// Reserve the slot before reading a potentially large module. A large
     /// set of enabled plugins must not allocate all their sources at startup.
+    /// Waits a few seconds for a slot, so never call it on the window's thread.
+    /// The next turn begins when `deliver` has returned.
     pub fn launch_from(
+        exe: &Path,
+        source: impl FnOnce() -> io::Result<String>,
+        config: Value,
+        deliver: impl FnMut(Frame) -> bool + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::begin(&RUNNING, exe, source, config, deliver)
+    }
+
+    fn begin(
+        places: &'static Places,
         exe: &Path,
         source: impl FnOnce() -> io::Result<String>,
         config: Value,
         mut deliver: impl FnMut(Frame) -> bool + Send + 'static,
     ) -> io::Result<Self> {
-        COUNT
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 12).then_some(n + 1))
-            .map_err(|_| io::ErrorKind::WouldBlock)?;
-        let slot = Slot;
+        let slot = places.take(WAIT)?;
         let source = source()?;
         let config = serde_json::to_vec(&config)?;
         if source.len() > MAX_SOURCE || config.len() > LIMIT {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let mut child = Running(
-            command(exe).arg(ARG).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?,
-            slot,
-        );
-        let mut input = child.0.stdin.take().unwrap();
-        let mut output = child.0.stdout.take().unwrap();
+        let mut command = command(exe);
+        command.arg(ARG).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut running = Running { child: command.spawn()?, _slot: slot };
+        let mut input = running.child.stdin.take().unwrap();
+        let mut output = running.child.stdout.take().unwrap();
         let (send, rx) = mpsc::sync_channel(2);
         let reports = send.clone();
         let (requests, queue) = mpsc::sync_channel::<Vec<u8>>(1);
@@ -156,7 +188,7 @@ impl Worker {
         let queue = Arc::new(Mutex::new(Queue::default()));
         let shared = queue.clone();
         thread::Builder::new().spawn(move || {
-            let _child = child;
+            let _running = running;
             let mut deadline = Some(Instant::now() + START);
             let mut timer = None;
             let mut click = None;
@@ -221,9 +253,41 @@ impl Worker {
     }
 }
 
+/// What a module declares, read in a child that never runs it. Waits for the answer.
+pub fn inspect(exe: &Path, source: String) -> Option<Declaration> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    let config = serde_json::json!({"inspect":true});
+    let _worker = Worker::begin(
+        &READING,
+        exe,
+        || Ok(source),
+        config,
+        move |frame| {
+            let _ = tx.try_send(frame.declaration);
+            false
+        },
+    )
+    .ok()?;
+    rx.recv_timeout(START + Duration::from_secs(1)).ok()?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_waits_for_a_place_but_not_for_ever() {
+        static ONE: Places = Places::new(1);
+        let slot = ONE.take(Duration::ZERO).unwrap();
+        assert_eq!(ONE.take(Duration::from_millis(20)).err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        let ending = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            drop(slot);
+        });
+        assert!(ONE.take(WAIT).is_ok());
+        ending.join().unwrap();
+        assert!(WAIT > TURN);
+    }
 
     #[test]
     fn child_has_only_windows_system_paths() {

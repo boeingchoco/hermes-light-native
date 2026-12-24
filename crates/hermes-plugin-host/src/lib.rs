@@ -1,7 +1,7 @@
 //! A worker has one module, one React tree and one pipe in each direction.
 //! The owner of the pipes decides what the plugin can do.
 mod process;
-pub use process::Worker;
+pub use process::{Worker, inspect};
 use rquickjs::{
     Context, Ctx, Function, Module, Object, Runtime,
     loader::{BuiltinLoader, ImportAttributes, Resolver},
