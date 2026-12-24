@@ -16,7 +16,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::{App, ElementId, Styled as _};
 
 pub use page::PluginPage;
-pub use store::PluginStore;
+pub use store::{PluginStore, forget_notes};
 
 /// A button on a page or a card, where a quiet one would look like text.
 fn soft_button(id: impl Into<ElementId>, cx: &App) -> Button {

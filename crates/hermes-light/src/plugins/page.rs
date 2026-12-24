@@ -5,7 +5,7 @@ use super::desktop;
 use super::fields::FieldForm;
 use super::install::{self, facts, line};
 use super::soft_button;
-use super::store::{Load, PluginStore, Work};
+use super::store::{Load, PluginStore, Wait, Work, due_text};
 use crate::dialogs::{self, main_button};
 use crate::i18n::{t, ta};
 use crate::theme::{FONT_MONO, Tokens};
@@ -252,6 +252,7 @@ impl PluginPage {
         let (store, plugin, profile) = (self.store.downgrade(), plugin.clone(), self.store.read(cx).profile.clone());
         let title = ta("plug.remove_title", &plugin.name);
         let text = t(if plugin.desktop_half { "plug.remove_text_desktop" } else { "plug.remove_text" });
+        let text = self.store.read(cx).for_agent(&profile, text, cx);
         dialogs::confirm(title, text, t("plug.remove"), true, window, cx, move |window, cx| {
             let _ = store.update(cx, |store, cx| store.remove(&profile, &plugin, window, cx));
         });
@@ -286,12 +287,15 @@ impl PluginPage {
     /// What the running gateway still lacks, with the way to it.
     fn render_due(&self, tk: &Tokens, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let store = self.store.read(cx);
-        let due = store.all_due().join(", ");
-        if due.is_empty() && !store.restarting {
+        let restarting = store.restarting;
+        let due = [("plug.due", Wait::Start), ("plug.due_off", Wait::Stop)].into_iter().filter_map(|(id, wait)| {
+            let names = store.all_due(wait);
+            (!names.is_empty()).then(|| ta(id, names.join(", ")))
+        });
+        let text = if restarting { t("plug.restarting").to_owned() } else { due.collect::<Vec<_>>().join("\n") };
+        if text.is_empty() {
             return None;
         }
-        let restarting = store.restarting;
-        let text = if restarting { t("plug.restarting").to_owned() } else { ta("plug.due", due) };
         Some(
             h_flex()
                 .flex_wrap()
@@ -489,13 +493,8 @@ impl PluginPage {
     /// Only what deserves a look: a restart that is due, and servers that do not run.
     fn render_state(&self, plugin: &Plugin, tk: &Tokens, cx: &App) -> Vec<Div> {
         let mut out = Vec::new();
-        match self.store.read(cx).due(plugin.id()) {
-            Some([]) => out.push(line(IconName::CircleAlert, tk.warn, t("plug.restart_needed").into())),
-            Some(missing) => {
-                let text = ta("plug.restart_packages", missing.join(", "));
-                out.push(line(IconName::CircleAlert, tk.warn, text));
-            }
-            None => {}
+        if let Some(due) = self.store.read(cx).due(plugin.id()) {
+            out.push(line(IconName::CircleAlert, tk.warn, due_text(due)));
         }
         let servers = plugin.servers.iter().filter(|server| plugin.is_enabled() && server.link != Link::Connected);
         out.extend(servers.map(|server| server_line(server, tk)));
@@ -537,7 +536,9 @@ impl PluginPage {
         Some(soft_button(("update", ix), cx).label(label).loading(work == Some(Work::Update)).disabled(busy).on_click(
             cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
-                this.store.update(cx, |store, cx| store.update(&plugin, Accepted::default(), window, cx));
+                this.store.update(cx, |store, cx| {
+                    store.update(&store.profile.clone(), &plugin, Accepted::default(), window, cx);
+                });
             }),
         ))
     }

@@ -312,10 +312,6 @@
   "{A} 플러그인을 제거하지 못했어요"
  ],
  "plug.fail_install": [
-  "{A} was not installed",
-  "{A} 플러그인을 설치하지 못했어요"
- ],
- "plug.fail_replace": [
   "The installation of {A} did not finish",
   "{A} 플러그인 설치를 끝내지 못했어요"
  ],
@@ -335,7 +331,7 @@
   "Nothing was changed on {A}. Connect to it again to decide.",
   "{A} 서버에서 바뀐 것은 없어요. 다시 연결해서 확인하세요."
  ],
- "plug.left_failed": [
+ "plug.on_server": [
   "On {A}: {B}",
   "{A} 서버: {B}"
  ],

@@ -3,7 +3,7 @@
 
 use super::desktop;
 use super::page::tier_text;
-use super::store::{PluginStore, is_uncertain, said};
+use super::store::{Landed, PluginStore, is_uncertain, said};
 use crate::dialogs::main_button;
 use crate::i18n::{t, ta};
 use crate::theme::{FONT_MONO, Tokens};
@@ -17,7 +17,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hermes_client::Error;
 use hermes_client::client::Client;
-use hermes_client::plugins::{Entry, Inspection, Install, Installed, Origin, Tier};
+use hermes_client::plugins::{Entry, Inspection, Install, Origin, Tier};
 use serde_json::Map;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -186,10 +186,12 @@ impl Review {
     }
 
     /// The store is in use while it calls this.
-    fn finished(&mut self, result: &Result<Installed, Error>, window: &mut Window, cx: &mut Context<Self>) {
+    fn finished(&mut self, result: &Result<Landed, Error>, window: &mut Window, cx: &mut Context<Self>) {
         let step = std::mem::replace(&mut self.step, Step::Unknown);
         match result {
-            Ok(done) => {
+            // The store tells why it is off.
+            Ok(Landed::Off { .. }) => self.close(window, cx),
+            Ok(Landed::Done(done)) => {
                 self.close(window, cx);
                 if !done.missing_env.is_empty() {
                     let (store, profile) = (self.store.clone(), self.profile.clone());

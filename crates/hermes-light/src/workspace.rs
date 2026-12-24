@@ -379,7 +379,7 @@ impl Workspace {
         let online = matches!(state, ConnState::Online { .. });
         let sign_in = matches!(state, ConnState::SignInRequired);
         self.server.update(cx, |server, cx| server.set_state(state, cx));
-        self.plugins.update(cx, |plugins, cx| plugins.set_online(online, cx));
+        self.plugins.update(cx, |plugins, cx| plugins.set_online(online, window, cx));
         if online {
             for chat in self.chats.clone() {
                 chat.update(cx, |chat, cx| chat.online(window, cx));

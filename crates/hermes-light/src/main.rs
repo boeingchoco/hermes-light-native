@@ -167,6 +167,7 @@ impl Root {
             window.close_all_dialogs_now(cx);
             // They lead to chats of the workspace that ends here.
             gpui_kit::component::WindowExt::remove_notification::<Unsent>(window, cx);
+            plugins::forget_notes(window, cx);
             (this.screen, this._screen) = match connection {
                 Some(connection) if !again && has_sign_in(&connection) => {
                     if let Err(error) = this.store.set_last_used(&connection.id) {
