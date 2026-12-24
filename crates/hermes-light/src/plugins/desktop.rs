@@ -4,16 +4,16 @@ use gpui_kit::component::v_flex;
 use gpui_kit::*;
 use hermes_client::{
     plugins::{Entry, Inspection, Plugin},
-    screen::Pin,
+    screen::{Pin, local::Item},
 };
 
-fn matches(plugin: &Plugin, name: &str) -> bool {
-    plugin.name == name || plugin.catalogue_name.as_deref() == Some(name)
+fn matches(plugin: &Plugin, item: &Item) -> bool {
+    item.is_called(&plugin.name) || plugin.catalogue_name.as_deref().is_some_and(|name| item.is_called(name))
 }
 
 pub fn section(screens: &Entity<Screens>, plugin: &Plugin, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
     screens.update(cx, |s, cx| {
-        let rows = s.cards(|name| matches(plugin, name), cx);
+        let rows = s.cards(|item| matches(plugin, item), cx);
         if !rows.is_empty() {
             return Some(v_flex().gap_2().children(rows).into_any_element());
         }
@@ -40,7 +40,7 @@ pub fn section(screens: &Entity<Screens>, plugin: &Plugin, _: &mut Window, cx: &
 pub fn rows(screens: &Entity<Screens>, plugins: &[Plugin], words: &str, cx: &mut App) -> Vec<AnyElement> {
     let query = words.trim().to_lowercase();
     screens.update(cx, |s, cx| {
-        s.cards(|name| name.to_lowercase().contains(&query) && !plugins.iter().any(|p| matches(p, name)), cx)
+        s.cards(|item| item.name.to_lowercase().contains(&query) && !plugins.iter().any(|p| matches(p, item)), cx)
     })
 }
 

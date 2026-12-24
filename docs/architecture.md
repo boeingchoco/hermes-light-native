@@ -17,6 +17,7 @@
 | `rpc`, `cursor` | the WebSocket driver: dialling, heartbeat, subscriptions, replay |
 | `client`, `api`, `wire` | the public calls and the events for the window |
 | `plugins` | plugins of an agent and their catalogue: typed calls and answers |
+| `screen` | what a desktop half may ask the gateway for; `screen::local`: its files, choices and stored values on this PC |
 | `transcript` | turns stored rows and live events into rows to draw; pure, without IO or clock |
 
 The network runs on a small tokio runtime. The window runs on GPUI's executor, so every public `async fn` can be awaited
@@ -120,19 +121,23 @@ crate. To regenerate the bundle, see `crates/hermes-plugin-host/js/rebuild.sh`.
 The parent owns up to twelve children. Each pipe starts a frame with a little-endian u32 length. The source is
 limited to 16 MiB, other frames to 512 KiB. At most one turn is in flight. The parent sleeps between events and
 timer deadlines. It allows ten seconds for startup and two seconds for a turn. QuickJS interrupts a turn after one second.
-The parent coalesces pending edits and keeps shutdown independent of queue capacity. QuickJS separately limits heap, stack
+The next turn begins only when the window has taken the last frame, so a busy window slows a plugin down and
+loses nothing. The parent coalesces pending edits and keeps shutdown independent of queue capacity. QuickJS separately limits heap, stack
 and execution time. This is crash and hang isolation plus "no doors". It is not an operating system sandbox.
 Only plugins on the user's own computer may run.
 
-The workspace owns `plugin_screens`. It discovers the app's own `desktop-plugins` before the read-only
-`HERMES_HOME/desktop-plugins`. A duplicate stays inactive. Settings remembers the source, folder name and SHA-256.
+The workspace owns `plugin_screens`. `hermes-client::screen::local` holds the files and rules, so that the tests of the
+client run them on Windows too. It discovers the app's own `desktop-plugins` before the read-only one of the full app.
+That lies in the data folder `store::desktop_home` finds: `HERMES_HOME` without a profile, else `%LOCALAPPDATA%\hermes`
+on Windows and `~/.hermes` elsewhere. A duplicate stays inactive. Settings remembers the source, folder name and SHA-256.
 Discovery reads bytes without evaluating them. Before starting a worker the app reads the source again and checks
 the digest. Switching profiles drops the workers. JSON storage is limited to 128 KiB per plugin, connection and
 profile under `plugin-data`. Plugin code cannot pick a filename. Settings and accessory views use the same React
 tree. Native fields belong to the window, keyed by worker and node.
 
 A child can request JSON below its own plugin path. The client builds the path from checked segments, supplies
-the profile, caps writes at 64 KiB and replies at 256 KiB, and sends once, even on 401. Only ping, gateway.ping
+the profile, caps writes at 64 KiB and replies at 256 KiB, and sends once, even on 401. The reply reaches the plugin
+as it is: hiding fields by name took token counts from plugins and could not stop a server part anyway. Only ping, gateway.ping
 and a narrowed model.options are available over RPC. The window sends selected event types without payloads.
 The parent checks a recent click on the matching pipe before clipboard writes and link prompts. The prompt
 shows the browser address. Notifications stay in the window. Worker generations fence asynchronous results.
@@ -163,4 +168,9 @@ The renderer cannot retrieve a file or fetch a URL supplied as an image source.
 The installer gives each copy a fresh installation ID. It records consent against that ID, folder and digest
 outside the plugin directory before publishing the directory by rename. Copying an origin file alone grants
 nothing. A new install gets a fresh decision and can still use the data left by a removed version.
-The host reserves one of its twelve slots before loading source bytes for a worker.
+The host reserves one of its twelve slots before loading source bytes for a worker. An ending worker keeps its slot
+until the process is gone, and a start waits up to five seconds for one. Reading a declaration has a slot of its own.
+
+A desktop half runs and calls its server part under the `id` in its file, which can differ from the name of the
+catalogue entry. It is installed under that id. The question then shows the id and the server part it leads to.
+An id that is no safe file name, belongs to a plugin shipped with Hermes or is in use on this PC is refused.

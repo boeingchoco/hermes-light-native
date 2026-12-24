@@ -2423,6 +2423,14 @@
   "Install the screen for {A}?",
   "{A} 화면을 설치할까요?"
  ],
+ "screen.renamed": [
+  "Its file calls itself {A}. It is installed under that name and can use the server part {A} of the connected agent (/api/plugins/{A}/).",
+  "파일에 적힌 이름은 {A}예요. 이 이름으로 설치되고, 연결된 에이전트에서 이름이 {A}인 서버 쪽 플러그인(/api/plugins/{A}/)에 요청할 수 있어요."
+ ],
+ "screen.name_refused": [
+  "Not installed. The plugin calls itself {A}. That name is reserved or already used on this computer.",
+  "설치하지 않았어요. 플러그인에 적힌 이름 {A}은(는) 이 컴퓨터에서 이미 쓰고 있거나 쓸 수 없는 이름이에요."
+ ],
  "screen.install": [
   "Install screen",
   "화면 설치"

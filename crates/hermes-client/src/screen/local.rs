@@ -1,7 +1,7 @@
+//! The desktop halves on this computer, what the user chose for them and what they store.
 //! Discovery and choices never execute the module. The exact approved bytes
 //! are checked a second time when the worker starts.
-use hermes_client::screen::Pin;
-use hermes_plugin_host::{MAX_SOURCE, hash};
+use super::{MAX_SOURCE, Pin};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -11,11 +11,17 @@ use std::{
 };
 use uuid::Uuid;
 
+/// Bytes of the JSON, as `storage` of the bundle counts them.
 const QUOTA: usize = 128 << 10;
+/// The full app and the gateway ship these. A download must not take their place or reach their server parts.
+const BUNDLED: [&str; 4] = ["hermes-achievements", "hermes-bots", "kanban", "radio"];
 
 #[derive(Clone)]
 pub struct Item {
+    /// The folder, which is also the id of the plugin.
     pub name: String,
+    /// The catalogue entry it came from. Its name can be another one.
+    pub entry: Option<String>,
     pub owned: bool,
     pub changed: bool,
     pub on: bool,
@@ -58,6 +64,27 @@ fn safe_name(s: &str) -> bool {
                 | "LPT9"
         )
 }
+
+/// The name for a reviewed file: the `id` in it, because the plugin starts and reaches its server part only under that
+/// one. A file that computes its id gets the name of the entry. `None` when nobody may install under it.
+pub fn name_for(pin: &Pin, id: Option<&str>) -> Option<String> {
+    let name = id.unwrap_or(&pin.name);
+    (safe_name(name) && !BUNDLED.contains(&name.to_ascii_lowercase().as_str())).then(|| name.to_owned())
+}
+
+/// Whether a folder on this computer has this name. Windows does not tell `Radio` from `radio`.
+pub fn is_taken(app: &Path, home: Option<&Path>, name: &str) -> bool {
+    [Some(app), home].into_iter().flatten().any(|base| {
+        let entries = fs::read_dir(base.join("desktop-plugins")).into_iter().flatten().flatten();
+        entries.into_iter().any(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+    })
+}
+
+fn hash(bytes: &[u8]) -> String {
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
@@ -113,6 +140,7 @@ fn code(folder: &Path) -> io::Result<String> {
 #[derive(Serialize, Deserialize)]
 struct Origin {
     pin: Pin,
+    name: String,
     digest: String,
     installation: String,
 }
@@ -125,25 +153,26 @@ fn approval_key(source: &str, installation: &str) -> String {
     hash(format!("{source}:{installation}").as_bytes())
 }
 
-pub fn install(app: &Path, pin: &Pin, body: &str, enabled: bool) -> io::Result<()> {
-    if !safe_name(&pin.name) || pin.urls().is_none() || body.is_empty() || body.len() > MAX_SOURCE {
+/// `name` comes from [`name_for`].
+pub fn install(app: &Path, pin: &Pin, name: &str, body: &str, enabled: bool) -> io::Result<()> {
+    if !safe_name(name) || pin.urls().is_none() || body.is_empty() || body.len() > MAX_SOURCE {
         return Err(invalid());
     }
     let root = app.join("desktop-plugins");
     create(&root)?;
-    let target = root.join(&pin.name);
+    let target = root.join(name);
     if target.try_exists()? {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     let installation = Uuid::new_v4().to_string();
     let stage = root.join(format!(".install-{installation}"));
     fs::create_dir(&stage)?;
-    let origin = Origin { pin: pin.clone(), digest: hash(body.as_bytes()), installation };
+    let origin = Origin { pin: pin.clone(), name: name.to_owned(), digest: hash(body.as_bytes()), installation };
     fs::write(stage.join("plugin.js"), body)?;
     fs::write(stage.join("origin.json"), serde_json::to_vec(&origin)?)?;
     // Publish one complete directory. An origin copied in from elsewhere
     // carries no authority. The decision lives in our separate data store.
-    let approval = approval_key(&source_key(true, &root, &pin.name), &origin.installation);
+    let approval = approval_key(&source_key(true, &root, name), &origin.installation);
     Store::new(app, &approval).set(&json!({"digest":origin.digest,"on":enabled}))?;
     fs::rename(stage, target)
 }
@@ -166,17 +195,17 @@ pub fn discover(app: &Path, home: Option<&Path>) -> Vec<Item> {
             let Ok(src) = code(&folder) else { continue };
             let digest = hash(src.as_bytes());
             let key = source_key(owned, &root, &name);
-            let approval = owned
+            let origin = owned
                 .then(|| read(&folder.join("origin.json"), 4096).ok())
                 .flatten()
                 .and_then(|s| serde_json::from_str::<Origin>(&s).ok())
-                .filter(|o| o.pin.name == name)
-                .map(|o| approval_key(&key, &o.installation))
-                .unwrap_or_else(|| key.clone());
+                .filter(|o| o.name == name);
+            let approval = origin.as_ref().map_or_else(|| key.clone(), |o| approval_key(&key, &o.installation));
+            let entry = origin.map(|o| o.pin.name);
             let choice = Store::new(app, &approval).get();
             let changed = choice.get("digest").is_some() && choice["digest"] != digest;
             let on = choice["digest"] == digest && choice["on"] == true;
-            out.push(Item { name, owned, folder, digest, key, approval, app: app.to_owned(), on, changed });
+            out.push(Item { name, entry, owned, folder, digest, key, approval, app: app.to_owned(), on, changed });
         }
     }
     out.sort_by(|a, b| (!a.owned, &a.name).cmp(&(!b.owned, &b.name)));
@@ -184,6 +213,10 @@ pub fn discover(app: &Path, home: Option<&Path>) -> Vec<Item> {
 }
 
 impl Item {
+    /// By its own name or that of its catalogue entry.
+    pub fn is_called(&self, name: &str) -> bool {
+        self.name == name || self.entry.as_deref() == Some(name)
+    }
     pub fn choose(&self, on: bool) -> io::Result<()> {
         Store::new(&self.app, &self.approval).set(&json!({"digest":self.digest,"on":on}))
     }

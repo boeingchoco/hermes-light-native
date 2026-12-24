@@ -33,12 +33,22 @@ impl Screens {
                 let (pin, body) = request.await.ok()??;
                 let copy = body.clone();
                 let info = rt.spawn_blocking(move || inspect(&std::env::current_exe().ok()?, copy)).await.ok()??;
-                Some((pin, body, info))
+                let name = local::name_for(&pin, info.id.as_deref());
+                let app = this.read_with(cx, |_, cx| Env::get(cx).dir.clone()).ok()?;
+                let free = move |name: &String| !local::is_taken(&app, desktop_home().as_deref(), name);
+                let name = rt.spawn_blocking(move || name.filter(free)).await.ok()?;
+                Some((pin, body, info, name))
             }
             .await;
             let _ = this.update_in(cx, |_, window, cx| {
-                let Some((pin, body, info)) = result else {
+                let Some((pin, body, info, name)) = result else {
                     window.push_notification(Notification::error(t("screen.download_failed")), cx);
+                    return;
+                };
+                let Some(name) = name else {
+                    let plain = |id: &String| id.len() <= 96 && id.bytes().all(|b| b.is_ascii_graphic());
+                    let id = info.id.filter(plain).unwrap_or(pin.name);
+                    window.push_notification(Notification::error(ta("screen.name_refused", id)).autohide(false), cx);
                     return;
                 };
                 let declared = match info.capabilities {
@@ -52,9 +62,11 @@ impl Screens {
                     Some(_) => t("screen.unknown").to_owned(),
                     None => t("screen.unknown").to_owned(),
                 };
-                let enabled = info.enabled && info.id.as_deref() == Some(&pin.name);
+                // Without a readable id it is unknown whether it starts under this name.
+                let enabled = info.enabled && info.id.is_some();
+                let renamed = if name == pin.name { String::new() } else { ta("screen.renamed", &name) + "\n" };
                 let detail = format!(
-                    "{}\n{}\n{}\n{}\n{}\n{}",
+                    "{}\n{}\n{}\n{}\n{}\n{renamed}{}",
                     pin.repo,
                     pin.sha,
                     pin.subdir,
@@ -74,7 +86,7 @@ impl Screens {
                             return;
                         }
                         let _ = this.update(cx, |s, cx| {
-                            if source::install(&Env::get(cx).dir, &pin, &body, enabled).is_ok() {
+                            if local::install(&Env::get(cx).dir, &pin, &name, &body, enabled).is_ok() {
                                 s.reload(cx)
                             } else {
                                 window.push_notification(Notification::error(t("screen.failed")), cx);

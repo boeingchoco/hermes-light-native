@@ -1,5 +1,11 @@
 use super::*;
 
+const NAME: &str = "sample";
+
+fn pin(name: &str) -> Pin {
+    Pin { name: name.into(), repo: "org/project".into(), sha: "a".repeat(40), subdir: String::new() }
+}
+
 fn folders() -> (PathBuf, PathBuf) {
     let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     let app = root.join("app");
@@ -39,9 +45,9 @@ fn install_is_atomic_and_never_overwrites_a_folder_or_inherits_a_choice() {
         let (app, home) = folders();
         let code = "export default {}";
         fs::write(home.join("desktop-plugins/sample/plugin.js"), code).unwrap();
-        let pin = Pin { name: "sample".into(), repo: "org/project".into(), sha: "a".repeat(40), subdir: String::new() };
-        install(&app, &pin, code, enabled).unwrap();
-        assert!(install(&app, &pin, "other", true).is_err());
+        let pin = pin(NAME);
+        install(&app, &pin, NAME, code, enabled).unwrap();
+        assert!(install(&app, &pin, NAME, "other", true).is_err());
         let rows = discover(&app, Some(&home));
         assert_eq!(rows.len(), 2);
         assert!(rows[0].owned);
@@ -73,18 +79,17 @@ fn storage_is_separate_and_an_oversize_write_keeps_the_old_value() {
 fn linked_folders_are_never_write_targets() {
     let (app, home) = folders();
     std::os::unix::fs::symlink(home.join("desktop-plugins"), app.join("desktop-plugins")).unwrap();
-    let pin = Pin { name: "new".into(), repo: "org/project".into(), sha: "a".repeat(40), subdir: String::new() };
-    assert!(install(&app, &pin, "test", true).is_err());
+    assert!(install(&app, &pin(NAME), "new", "test", true).is_err());
     assert!(!home.join("desktop-plugins/new").exists());
 }
 
 #[test]
 fn a_reinstall_gets_the_new_decision_but_keeps_plugin_data() {
     let (app, _) = folders();
-    let pin = Pin { name: "sample".into(), repo: "org/project".into(), sha: "a".repeat(40), subdir: String::new() };
+    let pin = pin(NAME);
     let current = || discover(&app, None).remove(0);
     for (code, on) in [("first", true), ("first", true), ("second", false), ("third", true)] {
-        install(&app, &pin, code, on).unwrap();
+        install(&app, &pin, NAME, code, on).unwrap();
         let item = current();
         assert_eq!(item.on, on);
         assert!(!item.changed);
@@ -102,7 +107,7 @@ fn a_reinstall_gets_the_new_decision_but_keeps_plugin_data() {
     }
     // The origin file alone does not prove consent on another computer.
     let (other, _) = folders();
-    install(&app, &pin, "copy", true).unwrap();
+    install(&app, &pin, NAME, "copy", true).unwrap();
     let target = other.join("desktop-plugins/sample");
     fs::create_dir_all(&target).unwrap();
     for name in ["plugin.js", "origin.json"] {
@@ -110,4 +115,62 @@ fn a_reinstall_gets_the_new_decision_but_keeps_plugin_data() {
     }
     assert!(!discover(&other, None)[0].on);
     assert_eq!(current().store("server", "profile").get()["n"], 3);
+}
+
+#[test]
+fn folder_names_are_safe_on_windows_too() {
+    for name in ["radio", "a", "Mixed-Case_1.2", "console", "com", "com10", "nul-device", &"a".repeat(96)] {
+        assert!(safe_name(name), "{name}");
+    }
+    for name in [
+        "",
+        ".",
+        "..",
+        ".hidden",
+        "-x",
+        "a.",
+        "a..",
+        "a ",
+        "a b",
+        "a/b",
+        "a\\b",
+        "c:",
+        "a:stream",
+        "a*",
+        "é",
+        "CON",
+        "con",
+        "Nul",
+        "nul.txt",
+        "aux.js",
+        "PRN.tar.gz",
+        "com1",
+        "Lpt9.old",
+        &"a".repeat(97),
+    ] {
+        assert!(!safe_name(name), "{name}");
+    }
+}
+
+#[test]
+fn a_file_is_installed_under_the_id_it_starts_with() {
+    let (app, home) = folders();
+    let entry = pin("hermes-token-speed");
+    assert_eq!(name_for(&entry, Some("token-speed")).as_deref(), Some("token-speed"));
+    assert_eq!(name_for(&entry, None).as_deref(), Some("hermes-token-speed"), "the file computes its id");
+    for id in ["", "../up", "nul", "a.", "kanban", "Radio"] {
+        assert!(name_for(&entry, Some(id)).is_none(), "{id}");
+    }
+    assert!(name_for(&pin("kanban"), None).is_none());
+
+    assert!(!is_taken(&app, Some(&home), "token-speed"));
+    install(&app, &entry, "token-speed", "code", true).unwrap();
+    let item = discover(&app, None).remove(0);
+    assert!(item.on, "the consent belongs to the folder");
+    assert_eq!(item.name, "token-speed");
+    assert!(item.is_called("hermes-token-speed") && item.is_called("token-speed") && !item.is_called("token"));
+    for name in ["token-speed", "Token-Speed", "SAMPLE"] {
+        assert!(is_taken(&app, Some(&home), name), "{name}");
+    }
+    assert!(!is_taken(&app, None, "sample"));
 }

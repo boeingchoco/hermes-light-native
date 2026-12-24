@@ -9,7 +9,6 @@ pub(crate) use bridge::{Action, Kind};
 mod draw;
 mod install;
 mod media;
-mod source;
 
 use crate::{
     dialogs,
@@ -23,11 +22,14 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Sizable as _, h_flex, input::InputState, switch::Switch, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use hermes_client::ConnState;
+use hermes_client::{
+    ConnState,
+    screen::local::{self, Item},
+    store::desktop_home,
+};
 use hermes_plugin_host::{Event, Frame, Node, Worker};
 use serde_json::json;
-use source::Item;
-use std::{collections::HashMap, path::PathBuf, rc::Rc};
+use std::{collections::HashMap, rc::Rc};
 use tokio::sync::mpsc;
 
 struct Row {
@@ -171,13 +173,7 @@ impl Screens {
         self.palette = None;
         self.failed = false;
         let app = Env::get(cx).dir.clone();
-        let scan = Env::get(cx).rt.spawn_blocking(move || {
-            let home = std::env::var_os("HERMES_HOME")
-                .filter(|s| !s.is_empty())
-                .map(PathBuf::from)
-                .or_else(|| std::env::home_dir().map(|path| path.join(".hermes")));
-            source::discover(&app, home.as_deref())
-        });
+        let scan = Env::get(cx).rt.spawn_blocking(move || local::discover(&app, desktop_home().as_deref()));
         self.loading = Some(cx.spawn(async move |this, cx| {
             let items = scan.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
@@ -349,15 +345,15 @@ impl Screens {
             },
         )
     }
-    pub(crate) fn has(&self, name: &str) -> bool {
-        self.rows.iter().any(|r| r.item.name == name && r.item.owned)
+    pub(crate) fn has(&self, entry: &str) -> bool {
+        self.rows.iter().any(|r| r.item.owned && r.item.is_called(entry))
     }
-    pub(crate) fn cards(&self, show: impl Fn(&str) -> bool, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn cards(&self, show: impl Fn(&Item) -> bool, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut cards: Vec<_> = self
             .rows
             .iter()
             .enumerate()
-            .filter(|(_, row)| show(&row.item.name))
+            .filter(|(_, row)| show(&row.item))
             .map(|(i, _)| self.card(i, cx).into_any_element())
             .collect();
         if self.failed {

@@ -58,5 +58,6 @@ To go through by hand on a real PC before a release. CI covers installing, start
 - [ ] Open Plugins with Ctrl+Shift+P and commands with Ctrl+Shift+J. Toggle the theme with Ctrl+Shift+X.
 - [ ] With the Board fixture enabled, try Ctrl+Alt+D during Korean composition and again after committing the text.
       Only the second press opens Details. Check that closing the sheet returns to the same chat.
+- [ ] Without `HERMES_HOME`, plugins in `%LOCALAPPDATA%\hermes\desktop-plugins` of the full app are listed, switched off.
 - [ ] Review a catalogue screen, then cancel. Check that no files appeared under desktop-plugins. Accept once,
       restart and remove it. The gateway installation is unaffected.

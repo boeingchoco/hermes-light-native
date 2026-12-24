@@ -4,6 +4,10 @@ use crate::{Error, Result, http};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
+pub mod local;
+
+pub const MAX_SOURCE: usize = 16 << 20;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Pin {
     pub name: String,
@@ -58,7 +62,7 @@ impl Pin {
             {
                 return Err(invalid());
             }
-            let bytes = bounded(response, 16 << 20).await?;
+            let bytes = bounded(response, MAX_SOURCE).await?;
             if bytes.is_empty() {
                 return Err(invalid());
             }
