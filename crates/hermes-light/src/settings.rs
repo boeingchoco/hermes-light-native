@@ -187,6 +187,8 @@ impl Render for Settings {
                                 struct Test;
                                 let note = Notification::new().id::<Test>().title("Hermes Light");
                                 let note = note.message(t("os.done")).system();
+                                // Windows refuses it while the app still holds the last one, closed by the user.
+                                window.remove_notification::<Test>(cx);
                                 window.push_notification(note, cx);
                             },
                         )),

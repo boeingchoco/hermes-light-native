@@ -510,6 +510,8 @@ impl Workspace {
         let id = SharedString::from(format!("{}/{}/{}", kind as u8, key.profile, key.id));
         self.notes.retain(|note| *note != id);
         self.notes.push_back(id.clone());
+        // Windows refuses the new one while the app still holds an old one that the user has closed.
+        window.remove_notification1::<ChatNote>(id.clone(), cx);
         if self.notes.len() > KEEP_NOTES
             && let Some(old) = self.notes.pop_front()
         {
