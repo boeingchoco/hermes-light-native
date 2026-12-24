@@ -24,7 +24,10 @@ pub(crate) enum Kind {
     /// It wanted to write something of which the user would not have seen all.
     Hidden,
     Notify(String),
+    /// The script asks to open a page, and waits for the answer.
     External(String),
+    /// The user has clicked a link in a text.
+    Link(String),
     /// A stored chat of the agent in use.
     Open(String),
     New,
@@ -112,6 +115,16 @@ impl Screens {
                 }
             }
         }
+    }
+    /// A link in a text of the plugin. Its words can name another place than its address, so the user sees the address
+    /// first, as with a page that the script opens.
+    pub(super) fn follow(&mut self, i: usize, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(address) = policy::external(url) else { return crate::ui::show_link(url, window, cx) };
+        let Row { generation, item, .. } = &self.rows[i];
+        let action =
+            Action { row: i, id: 0, name: item.name.clone(), generation: *generation, kind: Kind::Link(address) };
+        // Later: the clicked text takes the focus once the click is over, and the question needs it for its keys.
+        cx.defer_in(window, move |_, _, cx| cx.emit(action));
     }
     pub(super) fn handle(&mut self, i: usize, call: Call, click: &mut Option<Instant>, cx: &mut Context<Self>) {
         let row = &mut self.rows[i];

@@ -1015,7 +1015,13 @@ impl Screens {
             state.update(cx, |state, cx| state.set_text(&text, cx));
             *known = text;
         }
-        div().w_full().min_w_0().child(ui::text_view(state)).into_any_element()
+        let this = cx.entity().downgrade();
+        let text = ui::text_view(state).on_link_click(move |url, event, window, cx| {
+            if event.standard_click() || event.is_middle_click() {
+                let _ = this.update(cx, |s, cx| s.follow(i, url, window, cx));
+            }
+        });
+        div().w_full().min_w_0().child(text).into_any_element()
     }
 }
 

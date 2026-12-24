@@ -870,7 +870,8 @@ impl Workspace {
             Kind::Notify(text) => {
                 window.push_notification(Notification::info(format!("{} · {}", action.name, text)), cx);
             }
-            Kind::External(address) => {
+            Kind::External(address) | Kind::Link(address) => {
+                let waits = matches!(action.kind, Kind::External(_));
                 let screens = screens.downgrade();
                 let url = address.clone();
                 crate::dialogs::plugin_question(
@@ -885,7 +886,9 @@ impl Workspace {
                             if yes && s.alive(i, generation) {
                                 cx.open_url(&url)
                             }
-                            s.respond(i, generation, id, Some(json!(yes)));
+                            if waits {
+                                s.respond(i, generation, id, Some(json!(yes)));
+                            }
                         });
                     },
                 );
