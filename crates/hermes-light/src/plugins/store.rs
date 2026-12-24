@@ -4,6 +4,7 @@
 
 use super::catalogue::Catalogue;
 use super::install;
+use super::page::short;
 use crate::dialogs;
 use crate::i18n::{t, ta, tab};
 use crate::server::{Server, explain};
@@ -15,7 +16,7 @@ use gpui_kit::*;
 use hermes_client::Error;
 use hermes_client::client::Client;
 use hermes_client::plugins::{
-    Accepted, Activation, Checked, Finding, Install, Installed, Outcome, Plugin, Switched, Updated, UpdatedAll,
+    Accepted, Activation, Checked, Finding, Install, Installed, Outcome, Plugin, Status, Switched, Updated, UpdatedAll,
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
@@ -116,19 +117,39 @@ struct Question {
     accepted: Option<Accepted>,
 }
 
-fn question(profile: &str, plugin: &Plugin, accepted: Accepted, answer: &Updated) -> Option<Question> {
-    let (text, accepted) = match answer {
+/// `before` is what the user has agreed to by now.
+fn question(profile: &str, plugin: &Plugin, before: &Accepted, answer: &Updated) -> Option<Question> {
+    let sha = match answer {
         Updated::Done { .. } => return None,
-        Updated::NeedsConsent { added, .. } => {
-            (format!("{}\n\n{}", t("plug.adds"), bullets(added)), Some(Accepted { additions: true, ..accepted }))
-        }
-        Updated::Blocked { can_accept, findings, text } => {
-            let intro = t(if *can_accept { "plug.scan_caution" } else { "plug.scan_danger" });
-            let found = if findings.is_empty() { brief(text) } else { findings_text(findings) };
-            (format!("{intro}\n\n{found}"), can_accept.then_some(Accepted { findings: true, ..accepted }))
-        }
+        Updated::NeedsConsent { sha, .. } | Updated::Blocked { sha, .. } => sha.clone(),
     };
-    Some(Question { profile: profile.to_owned(), plugin: plugin.clone(), text, accepted })
+    let is_same = before.sha == sha;
+    // What was agreed to for one commit says nothing about the next.
+    let agreed = Accepted { sha: sha.clone(), ..if is_same { before.clone() } else { Accepted::default() } };
+    let mut text = Vec::new();
+    if before.is_any() && !is_same {
+        text.push(t("plug.newer").to_owned());
+    }
+    let mut accepted = match answer {
+        Updated::Blocked { can_accept, findings, text: report, .. } => {
+            text.push(t(if *can_accept { "plug.scan_caution" } else { "plug.scan_danger" }).into());
+            text.push(if findings.is_empty() { brief(report) } else { findings_text(findings) });
+            can_accept.then_some(Accepted { findings: true, ..agreed })
+        }
+        Updated::NeedsConsent { added, .. } => {
+            text.extend([t("plug.adds").into(), bullets(added)]);
+            Some(Accepted { additions: true, ..agreed })
+        }
+        Updated::Done { .. } => None,
+    };
+    if let Some(sha) = &sha {
+        text.push(ta("plug.at_commit", short(sha)));
+    } else if plugin.catalogue_name.is_some() && accepted.is_some() {
+        // Nobody could tell later whether a yes was meant for that version.
+        accepted = None;
+        text.push(t("plug.commit_unknown").into());
+    }
+    Some(Question { profile: profile.to_owned(), plugin: plugin.clone(), text: text.join("\n\n"), accepted })
 }
 
 /// How an install ended that the gateway did not undo.
@@ -151,22 +172,44 @@ trait Answer {
     fn is_final(&self) -> bool {
         true
     }
+
+    /// Something that the user has to know about a change that was made.
+    fn remark(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Answer for () {}
 impl Answer for Switched {}
-impl Answer for Landed {}
+impl Answer for Landed {
+    fn remark(&self) -> Option<String> {
+        match self {
+            Landed::Done(done) => done.instead.as_ref().map(|source| ta("plug.other_source", source)),
+            Landed::Off { .. } => None,
+        }
+    }
+}
 impl Answer for Option<Plugin> {}
 impl Answer for Updated {
     fn is_final(&self) -> bool {
         matches!(self, Updated::Done { .. })
+    }
+
+    fn remark(&self) -> Option<String> {
+        match self {
+            Updated::Done { instead, .. } => instead.as_ref().map(|sha| ta("plug.other_commit", short(sha))),
+            _ => None,
+        }
     }
 }
 
 /// What to tell when the user has gone to another server before the answer came.
 fn left_behind<T: Answer>(server: &str, result: &Result<T, Error>) -> Told {
     match result {
-        Ok(answer) if answer.is_final() => Told::Fine(ta("plug.left_done", server)),
+        Ok(answer) if answer.is_final() => match answer.remark() {
+            Some(remark) => Told::Trouble(tab("plug.on_server", server, remark)),
+            None => Told::Fine(ta("plug.left_done", server)),
+        },
         Ok(_) => Told::Trouble(ta("plug.left_waits", server)),
         Err(error) => Told::Trouble(tab("plug.on_server", server, brief(&said(error)))),
     }
@@ -332,11 +375,12 @@ impl PluginStore {
 
     /// The copy that was installed from this entry of the catalogue.
     pub fn installed(&self, entry: &str) -> Option<&Plugin> {
-        let own = |plugin: &&Plugin| match &plugin.catalogue_name {
-            Some(name) => name == entry,
-            None => plugin.name == entry,
-        };
-        self.plugins.ready()?.iter().find(own)
+        self.plugins.ready()?.iter().find(|plugin| is_from(plugin, entry))
+    }
+
+    /// Another plugin that has the name of this entry.
+    pub fn namesake(&self, entry: &str) -> Option<&Plugin> {
+        self.plugins.ready()?.iter().find(|plugin| plugin.name == entry && !is_from(plugin, entry))
     }
 
     pub fn need_catalogue(&mut self, again: bool, cx: &mut Context<Self>) {
@@ -364,6 +408,13 @@ impl PluginStore {
                 cx.notify();
             });
         }));
+        cx.notify();
+    }
+
+    /// A review has read it anew.
+    pub fn set_catalogue(&mut self, catalogue: Catalogue, cx: &mut Context<Self>) {
+        self.reading_catalogue = None;
+        self.catalogue = Load::Ready(Rc::new(catalogue));
         cx.notify();
     }
 
@@ -543,15 +594,19 @@ impl PluginStore {
     ) {
         let (slot, plugin) = ((profile.to_owned(), plugin.id().to_owned()), plugin.clone());
         window.remove_notification1::<AskNote>(note_id(&slot), cx);
-        let key = slot.1.clone();
-        let call =
-            move |client: Client, profile: String| async move { client.update_plugin(&profile, &key, accepted).await };
+        let (target, agreed) = (plugin.clone(), accepted.clone());
+        let call = move |client: Client, profile: String| async move {
+            client.update_plugin(&profile, &target, &agreed).await
+        };
         self.run(slot, Work::Update, window, cx, call, move |this, profile, result, window, cx| {
             let title = this.titled(&profile, &plugin.name, cx);
             if let Some(question) =
-                result.as_ref().ok().and_then(|answer| question(&profile, &plugin, accepted, answer))
+                result.as_ref().ok().and_then(|answer| question(&profile, &plugin, &accepted, answer))
             {
                 return this.ask_update(question, window, cx);
+            }
+            if let Some(remark) = result.as_ref().ok().and_then(Updated::remark) {
+                window.push_notification(Notification::warning(remark).title(title.clone()).autohide(false), cx);
             }
             match result {
                 Ok(Updated::Done { unchanged: true, .. }) => {
@@ -578,7 +633,7 @@ impl PluginStore {
         let text = self.for_agent(&question.profile, &question.text, cx);
         let (this, question) = (cx.entity().downgrade(), Rc::new(question));
         let ask = move |window: &mut Window, cx: &mut App| {
-            let Some(accepted) = question.accepted else {
+            let Some(accepted) = question.accepted.clone() else {
                 return dialogs::tell(ta("plug.not_updated", &question.plugin.name), text.clone(), window, cx);
             };
             let (this, question) = (this.clone(), question.clone());
@@ -586,7 +641,7 @@ impl PluginStore {
             let ok = if accepted.findings { "plug.update_anyway" } else { "plug.update" };
             dialogs::confirm(title, text.clone(), t(ok), accepted.findings, window, cx, move |window, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.update(&question.profile, &question.plugin, accepted, window, cx);
+                    this.update(&question.profile, &question.plugin, accepted.clone(), window, cx);
                 });
             });
         };
@@ -658,6 +713,10 @@ impl PluginStore {
         let slot = (profile.to_owned(), id.to_owned());
         self.run(slot, Work::Install, window, cx, call, move |this, profile, result, window, cx| {
             let seen = told(&result, window, cx);
+            if let Some(remark) = result.as_ref().ok().and_then(Landed::remark) {
+                let title = this.titled(&profile, &label, cx);
+                window.push_notification(Notification::warning(remark).title(title).autohide(false), cx);
+            }
             match result {
                 Ok(Landed::Done(done)) => this.tell_installed(profile, done, seen, window, cx),
                 Ok(Landed::Off { name, why }) => {
@@ -842,6 +901,11 @@ fn note_id(slot: &Slot) -> SharedString {
     format!("{}/{}", slot.0, slot.1).into()
 }
 
+/// A plugin can carry the name of an entry and have come from somewhere else.
+fn is_from(plugin: &Plugin, entry: &str) -> bool {
+    plugin.catalogue_name.as_deref() == Some(entry)
+}
+
 /// What a restart is needed for.
 pub fn due_text(due: &Due) -> String {
     match (due.wait, due.missing.as_slice()) {
@@ -854,8 +918,11 @@ pub fn due_text(due: &Due) -> String {
 /// Promises nothing that another note takes back: what is missing or did not start is told there.
 fn installed_text(done: &Installed) -> &'static str {
     let live = &done.activation;
-    if !done.enabled {
+    if done.status.is_some_and(|status| status != Status::Enabled) {
         t("plug.installed_off")
+    } else if !done.enabled {
+        // A copy that was on before stays on, whatever the switch said.
+        t("plug.installed_plain")
     } else if live.load_error.is_some() {
         t("plug.installed_broken")
     } else if done.restart_required || !done.missing_env.is_empty() || !live.failed_servers.is_empty() {
@@ -1058,26 +1125,67 @@ mod tests {
     #[test]
     fn a_question_belongs_to_the_agent_that_was_updated() {
         let plugin = Plugin { name: "a".into(), ..Plugin::default() };
-        let more = Updated::NeedsConsent { sha: "1".into(), added: vec!["tools: x".into()] };
-        let asked = question("work", &plugin, Accepted::default(), &more).unwrap();
+        let more = Updated::NeedsConsent { sha: None, added: vec!["tools: x".into()] };
+        let asked = question("work", &plugin, &Accepted::default(), &more).unwrap();
         assert_eq!((asked.profile.as_str(), &asked.plugin), ("work", &plugin));
         // A yes to what is added is none to a scan, and the other way round.
-        let first = Accepted { additions: true, findings: false };
-        assert_eq!(asked.accepted, Some(first));
-        let blocked = |can_accept| Updated::Blocked { can_accept, findings: vec![], text: "eval".into() };
-        let asked = question("work", &plugin, first, &blocked(true)).unwrap();
-        assert_eq!(asked.accepted, Some(Accepted { additions: true, findings: true }));
-        assert_eq!(question("work", &plugin, first, &blocked(false)).unwrap().accepted, None);
+        let first = Accepted { additions: true, ..Accepted::default() };
+        assert_eq!(asked.accepted, Some(first.clone()));
+        let blocked = |can_accept| Updated::Blocked { sha: None, can_accept, findings: vec![], text: "eval".into() };
+        let asked = question("work", &plugin, &first, &blocked(true)).unwrap();
+        assert_eq!(asked.accepted, Some(Accepted { additions: true, findings: true, sha: None }));
+        assert_eq!(question("work", &plugin, &first, &blocked(false)).unwrap().accepted, None);
         let done = Updated::Done {
             unchanged: false,
             warnings: vec![],
             restart_required: false,
             activation: Activation::default(),
+            instead: None,
         };
-        assert_eq!(question("work", &plugin, first, &done), None);
+        assert_eq!(question("work", &plugin, &first, &done), None);
         // An answer that finds its server left behind says so, too.
         assert!(matches!(left_behind("Home", &Ok(more)), Told::Trouble(_)));
         assert!(matches!(left_behind("Home", &Ok(done)), Told::Fine(_)));
+        let landed = Landed::Done(Installed { instead: Some("a/b @ 1".into()), ..Installed::default() });
+        assert!(matches!(left_behind("Home", &Ok(landed)), Told::Trouble(text) if text.contains("a/b @ 1")));
+    }
+
+    #[test]
+    fn a_yes_belongs_to_the_commit_of_its_question() {
+        crate::i18n::set_language(crate::i18n::Language::English);
+        let plugin = Plugin { name: "a".into(), catalogue_name: Some("a".into()), ..Plugin::default() };
+        let blocked = |sha: Option<&str>| Updated::Blocked {
+            sha: sha.map(str::to_owned),
+            can_accept: true,
+            findings: vec![],
+            text: "eval".into(),
+        };
+        let added = |sha: &str| Updated::NeedsConsent { sha: Some(sha.into()), added: vec!["tools: x".into()] };
+        let asked = question("", &plugin, &Accepted::default(), &blocked(Some("1111111111111111"))).unwrap();
+        assert!(asked.text.contains("Commit 11111111") && !asked.text.contains("newer version"));
+        let yes = asked.accepted.unwrap();
+        assert_eq!(yes.sha.as_deref(), Some("1111111111111111"));
+        // The same commit asks for something more: both are agreed to then.
+        let more = question("", &plugin, &yes, &added("1111111111111111")).unwrap().accepted.unwrap();
+        assert!(more.additions && more.findings);
+        // Another commit: the first yes is gone, and the user reads why.
+        let asked = question("", &plugin, &yes, &added("2222222222222222")).unwrap();
+        assert!(asked.text.starts_with("There is a newer version"));
+        let other = asked.accepted.unwrap();
+        assert!(other.additions && !other.findings && other.sha.as_deref() == Some("2222222222222222"));
+        // Without a commit there is nothing to agree to.
+        assert_eq!(question("", &plugin, &Accepted::default(), &blocked(None)).unwrap().accepted, None);
+    }
+
+    #[test]
+    fn a_name_alone_does_not_make_an_entry_installed() {
+        let plugin = |from: Option<&str>| Plugin {
+            name: "a".into(),
+            catalogue_name: from.map(str::to_owned),
+            ..Plugin::default()
+        };
+        assert!(is_from(&plugin(Some("a")), "a"));
+        assert!(!is_from(&plugin(None), "a") && !is_from(&plugin(Some("b")), "a"));
     }
 
     #[test]
@@ -1097,7 +1205,7 @@ mod tests {
     #[test]
     fn what_is_switched_off_runs_until_a_restart() {
         let due = |wait| Due { name: "a".into(), wait, missing: vec![] };
-        let on = Plugin { status: hermes_client::plugins::Status::Enabled, ..Plugin::default() };
+        let on = Plugin { status: Status::Enabled, ..Plugin::default() };
         let off = Plugin::default();
         assert!(due(Wait::Stop).holds(Some(&off)) && !due(Wait::Stop).holds(Some(&on)));
         assert!(due(Wait::Start).holds(Some(&on)) && !due(Wait::Start).holds(Some(&off)));
@@ -1119,6 +1227,11 @@ mod tests {
         crate::i18n::set_language(crate::i18n::Language::English);
         let done = Installed { enabled: true, ..Installed::default() };
         assert_eq!(installed_text(&done), "Installed and ready.");
+        // The switch was off. What the plugin is now, only the list knows.
+        let quiet = |status| Installed { status, ..Installed::default() };
+        assert_eq!(installed_text(&quiet(None)), "Installed.");
+        assert_eq!(installed_text(&quiet(Some(Status::Enabled))), "Installed.");
+        assert_eq!(installed_text(&quiet(Some(Status::Disabled))), "Installed, and switched off.");
         for waits in [
             Installed { restart_required: true, ..done.clone() },
             Installed { missing_env: vec!["KEY".into()], ..done.clone() },

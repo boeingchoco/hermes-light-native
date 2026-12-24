@@ -13,5 +13,8 @@ What the program promises:
 - A plugin is installed only by a click on a dialog that names its source and its rights, and only at the commit that was
   read for that dialog. Its code runs on the server, never on the PC. Keys typed for it go to the server and are neither
   kept nor logged here.
+- An entry of the catalogue is read anew for that dialog and once more right before the install. A gap of one request
+  remains, because the server takes only the name of the entry: if it changes in that moment, the app tells it after the
+  install. A yes to an update holds only for the commit that the question named, with the same gap.
 
 Problems in the agent or the server belong to [Hermes Agent](https://github.com/NousResearch/hermes-agent).

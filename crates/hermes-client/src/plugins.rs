@@ -167,8 +167,8 @@ pub struct Switched {
 /// What an install is asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
-    /// `source` is the repository of the entry, with `#folder` when the plugin is not at its top.
-    Catalogue { name: String, source: String },
+    /// The entry as the user saw it. The gateway takes only its name, and the catalogue can change.
+    Catalogue(Box<Entry>),
     /// A git address or `owner/repo`, and the commit when the user names one.
     Git { source: String, commit: Option<String> },
 }
@@ -215,6 +215,10 @@ pub struct Installed {
     pub known_issues: Vec<String>,
     pub restart_required: bool,
     pub activation: Activation,
+    /// What it is after the install, when the gateway could be asked for it. A copy that was on stays on.
+    pub status: Option<Status>,
+    /// What the gateway names as the source, when that is not what was reviewed.
+    pub instead: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -234,14 +238,15 @@ pub enum Updated {
         warnings: Vec<String>,
         restart_required: bool,
         activation: Activation,
+        /// The commit it is at now, when the user agreed to another one.
+        instead: Option<String>,
     },
     /// The new version may do more. Each line names what is added.
-    NeedsConsent {
-        sha: String,
-        added: Vec<String>,
-    },
+    NeedsConsent { sha: Option<String>, added: Vec<String> },
     /// The scan found something. Only a scan that asks for caution can be accepted.
     Blocked {
+        /// `None` for a plugin from outside the catalogue: the gateway does not say what it read.
+        sha: Option<String>,
         can_accept: bool,
         findings: Vec<Finding>,
         text: String,
@@ -249,10 +254,18 @@ pub enum Updated {
 }
 
 /// What the user agreed to for one update.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Accepted {
     pub additions: bool,
     pub findings: bool,
+    /// The commit that the question named.
+    pub sha: Option<String>,
+}
+
+impl Accepted {
+    pub fn is_any(&self) -> bool {
+        self.additions || self.findings
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,7 +293,7 @@ pub struct Checked {
     pub unknown: Vec<(String, String)>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,
     pub title: String,
@@ -308,9 +321,14 @@ impl Entry {
         if self.title.is_empty() { &self.name } else { &self.title }
     }
 
-    pub fn origin(&self) -> Origin {
-        let folder = if self.subdir.is_empty() { String::new() } else { format!("#{}", self.subdir) };
-        Origin::Catalogue { name: self.name.clone(), source: format!("{}{folder}", self.repo) }
+    /// The repository, with `#folder` when the plugin is not at its top.
+    pub fn source(&self) -> String {
+        if self.subdir.is_empty() { self.repo.clone() } else { format!("{}#{}", self.repo, self.subdir) }
+    }
+
+    /// Whether both lead to the same code. One repository can hold many plugins at the same commit.
+    pub fn is_same_code(&self, other: &Entry) -> bool {
+        self.name == other.name && self.source() == other.source() && self.sha.eq_ignore_ascii_case(&other.sha)
     }
 }
 
@@ -353,7 +371,8 @@ impl Client {
         Ok(wire::switched(&answer))
     }
 
-    /// Reads a source without installing or running anything. Safe to repeat.
+    /// Reads a source without installing or running anything. Safe to repeat. Of an entry it reads the
+    /// repository, folder and commit given here, not what the gateway finds under the name.
     pub async fn inspect_plugin(&self, profile: &str, origin: &Origin) -> Result<Inspection> {
         let answer = self.manage("inspect", profile, wire::source(origin), LONG).await?;
         wire::inspection(&answer)
@@ -364,14 +383,39 @@ impl Client {
     /// `refused` with a sentence, and not each of them left nothing behind: a plugin that cannot be switched
     /// on stays installed.
     pub async fn install_plugin(&self, profile: &str, install: &Install) -> Result<Installed> {
-        let answer = self.change("install", profile, wire::install(install)?, LONG).await?;
-        Ok(wire::installed(&answer))
+        let params = wire::install(install)?;
+        if let Origin::Catalogue(entry) = &install.origin
+            && !matches!(self.find_plugin(&entry.name).await?, Lookup::Found(now) if now.is_same_code(entry))
+        {
+            return Err(wire::error("source_moved", "The entry in the catalogue changed."));
+        }
+        let mut installed = wire::installed(&self.change("install", profile, params, LONG).await?);
+        let rows = self.plugins(profile).await.unwrap_or_default();
+        let row = rows.into_iter().find(|row| row.name == installed.name);
+        installed.status = row.as_ref().map(|row| row.status);
+        // The gateway resolves the name once more, after the look above.
+        if let Origin::Catalogue(entry) = &install.origin {
+            let entry_now = self.find_plugin(&entry.name).await.unwrap_or(Lookup::Unavailable);
+            installed.instead = wire::instead(entry, &install.reviewed, row.as_ref(), &entry_now);
+        }
+        Ok(installed)
     }
 
-    /// `id` is [`Plugin::id`].
-    pub async fn update_plugin(&self, profile: &str, id: &str, accepted: Accepted) -> Result<Updated> {
-        let params = json!({"name": id, "accept_capabilities": accepted.additions, "force": accepted.findings});
-        wire::updated(&self.change("update", profile, params, LONG).await?)
+    /// A yes holds only for the commit that the question named. When the catalogue has another one by now, the
+    /// gateway is asked again without the yes, and answers with a new question.
+    pub async fn update_plugin(&self, profile: &str, plugin: &Plugin, accepted: &Accepted) -> Result<Updated> {
+        let target = match &plugin.catalogue_name {
+            Some(name) => match self.find_plugin(name).await {
+                Ok(Lookup::Found(entry)) => Some(entry.sha),
+                _ => None,
+            },
+            None => None,
+        };
+        let moved = plugin.catalogue_name.is_some() && (target.is_none() || accepted.sha != target);
+        let accepted = if moved { Accepted::default() } else { accepted.clone() };
+        let params =
+            json!({"name": plugin.id(), "accept_capabilities": accepted.additions, "force": accepted.findings});
+        wire::updated(&self.change("update", profile, params, LONG).await?, target, &accepted)
     }
 
     /// Runs every update that needs no answer of the user.

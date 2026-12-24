@@ -859,24 +859,30 @@ impl PluginPage {
             return row.child(Spinner::new(14.)).child(soft(t("plug.installing"), tk));
         }
         if let Some(plugin) = store.installed(&entry.name).cloned() {
-            let id = plugin.id().to_owned();
-            let see = soft_button("see-own", cx).label(t("plug.see_own")).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.go(Tab::Installed, window, cx);
-                    this.open(Open::Plugin(id.clone()), window, cx);
-                },
-            ));
+            let see = self.render_see(plugin.id().to_owned(), cx);
             let done = line(IconName::Check, tk.ok, t("plug.is_installed").into());
             return row.child(div().child(done)).child(see).children(self.render_update(0, &plugin, cx));
         }
         // Without the list nobody knows whether it is there already.
         let ready = store.plugins.ready().is_some();
+        let namesake = store.namesake(&entry.name).map(|plugin| plugin.id().to_owned());
         let picked = entry.clone();
-        row.child(main_button("install-entry", t("plug.review_install"), false).disabled(!ready).on_click(cx.listener(
-            move |this, _, window, cx| {
-                install::open(this.store.clone(), Some(picked.clone()), window, cx);
-            },
-        )))
+        let install =
+            row.child(main_button("install-entry", t("plug.review_install"), false).disabled(!ready).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    install::open(this.store.clone(), Some(picked.clone()), window, cx);
+                }),
+            ));
+        let Some(id) = namesake else { return install };
+        let note = line(IconName::CircleAlert, tk.warn, t("plug.namesake").into());
+        v_flex().gap_2().child(note).child(install.child(self.render_see(id, cx)))
+    }
+
+    fn render_see(&self, id: String, cx: &mut Context<Self>) -> Button {
+        soft_button("see-own", cx).label(t("plug.see_own")).on_click(cx.listener(move |this, _, window, cx| {
+            this.go(Tab::Installed, window, cx);
+            this.open(Open::Plugin(id.clone()), window, cx);
+        }))
     }
 }
 
@@ -1068,7 +1074,7 @@ fn first_line(text: &str) -> String {
     crate::sidebar::one_line(&short)
 }
 
-fn short(sha: &str) -> String {
+pub fn short(sha: &str) -> String {
     sha.chars().take(8).collect()
 }
 

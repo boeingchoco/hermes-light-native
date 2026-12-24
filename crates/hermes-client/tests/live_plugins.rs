@@ -113,7 +113,7 @@ fn a_plugin_from_review_to_removal() {
         repository.commit(&MANIFEST.replace("1.0.0", "1.2.0"));
         let checked = client.check_plugins("").await.unwrap();
         assert!(checked.plugins.iter().any(|plugin| plugin.name == "weather-notes" && plugin.update.is_some()));
-        let updated = client.update_plugin("", plugin.id(), Accepted::default()).await.unwrap();
+        let updated = client.update_plugin("", &plugin, &Accepted::default()).await.unwrap();
         assert!(matches!(updated, Updated::Done { unchanged: false, .. }), "{updated:?}");
         let plugin = row(&client, "weather-notes").await.unwrap();
         assert_eq!((plugin.version.as_str(), &plugin.fields[0].value), ("1.2.0", &json!("imperial")));

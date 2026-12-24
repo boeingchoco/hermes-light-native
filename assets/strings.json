@@ -256,12 +256,28 @@
   "아직 바뀐 것은 없어요. 새 버전에는 다음이 추가돼요."
  ],
  "plug.scan_caution": [
-  "Nothing was changed yet. The security scan of the new version asks you to look at this first:",
-  "아직 바뀐 것은 없어요. 새 버전을 보안 검사한 결과, 먼저 확인할 내용이 있어요."
+  "Nothing was changed yet. The security scan of the new version asks for caution. Every update is scanned. Go on only if you trust its source:",
+  "아직 바뀐 것은 없어요. 새 버전을 보안 검사했더니 주의가 필요하다고 나왔어요. 검사는 업데이트할 때마다 해요. 출처를 믿을 수 있을 때만 계속하세요."
  ],
  "plug.scan_danger": [
   "The security scan found the new version dangerous. The server refuses it, and the old version stays:",
   "보안 검사에서 새 버전이 위험하다고 나왔어요. 서버가 업데이트를 막았고, 지금 버전은 그대로예요."
+ ],
+ "plug.newer": [
+  "There is a newer version than the one you agreed to, so you are asked again.",
+  "동의한 것보다 새로운 버전이 나와서 다시 물어봐요."
+ ],
+ "plug.commit_unknown": [
+  "The server cannot say right now which version this is, so it cannot be agreed to. Try again later.",
+  "지금은 서버가 어떤 버전인지 알려 주지 못해서 동의할 수 없어요. 나중에 다시 시도해 주세요."
+ ],
+ "plug.other_commit": [
+  "The server took another version than the one you agreed to: commit {A}. Uninstall the plugin if you do not want that.",
+  "동의한 것과 다른 버전으로 업데이트됐어요: 커밋 {A}. 원하지 않으면 플러그인을 제거하세요."
+ ],
+ "plug.other_source": [
+  "The server installed something else than what you looked at: {A}. Uninstall the plugin if you do not want that.",
+  "확인한 것과 다른 내용이 설치됐어요: {A}. 원하지 않으면 플러그인을 제거하세요."
  ],
  "plug.update_anyway": [
   "Update anyway",
@@ -319,9 +335,9 @@
   "{A} is installed, but could not be switched on",
   "{A} 플러그인을 설치했지만 켜지 못했어요"
  ],
- "plug.entry_changed": [
-  "The catalogue changed just now. Try again.",
-  "카탈로그가 방금 바뀌었어요. 다시 시도하세요."
+ "plug.entry_gone": [
+  "The catalogue does not have this plugin any more.",
+  "이 플러그인은 이제 카탈로그에 없어요."
  ],
  "plug.left_done": [
   "Done on {A}.",
@@ -350,6 +366,10 @@
  "plug.source_moved": [
   "The source changed after you looked at it, and nothing was installed. This is what it holds now.",
   "확인하는 사이에 소스가 바뀌어서 설치하지 않았어요. 지금 내용을 다시 확인하세요."
+ ],
+ "plug.source_differs": [
+  "The server finds something else when it installs than when it reads the source, so nothing was installed. Try again later.",
+  "설치할 때 서버가 읽은 내용이 여기서 확인한 내용과 달라서 설치하지 않았어요. 나중에 다시 시도해 주세요."
  ],
  "plug.restart": [
   "Restart Hermes",
@@ -506,6 +526,10 @@
  "plug.see_own": [
   "Open",
   "열기"
+ ],
+ "plug.namesake": [
+  "A plugin with this name is installed already, but not from this entry.",
+  "같은 이름의 플러그인이 이미 설치되어 있지만, 이 항목에서 설치한 것은 아니에요."
  ],
  "plug.desktop_title": [
   "Desktop screen",
@@ -720,8 +744,8 @@
   "설치하면 허용되는 권한"
  ],
  "plug.no_rights": [
-  "It asks for no further rights.",
-  "추가로 요청하는 권한은 없어요."
+  "The check found no rights that it declares.",
+  "확인해 보니 따로 선언한 권한은 없어요."
  ],
  "plug.enable_after": [
   "Switch it on after installing",

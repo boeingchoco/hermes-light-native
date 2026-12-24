@@ -1,8 +1,9 @@
 //! Between the JSON of the gateway and the types of `plugins.rs`. Pure functions only.
 
 use super::{
-    Activation, Capabilities, Checked, DesktopEntry, Entry, Field, FieldKind, Finding, Inspection, Install, Installed,
-    Link, Lookup, Origin, Outcome, Plugin, PluginServer, Source, Status, Switched, Tier, Updated, UpdatedAll,
+    Accepted, Activation, Capabilities, Checked, DesktopEntry, Entry, Field, FieldKind, Finding, Inspection, Install,
+    Installed, Link, Lookup, Origin, Outcome, Plugin, PluginServer, Source, Status, Switched, Tier, Updated,
+    UpdatedAll,
 };
 use crate::error::{Error, Result};
 use crate::wire::{integer, list, merge, optional, required, strings, text};
@@ -11,6 +12,8 @@ use std::ops::ControlFlow;
 use url::form_urlencoded::Serializer;
 
 const REFUSED: &str = "refused";
+/// What the gateway makes of a plugin that declares no rights: the SHA-256 of nothing.
+const NO_RIGHTS: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 pub(super) fn params(action: &str, profile: &str, extra: Value) -> Value {
     let mut params = json!({"action": action});
@@ -198,7 +201,7 @@ pub(super) fn switched(answer: &Value) -> Switched {
 
 pub(super) fn source(origin: &Origin) -> Value {
     match origin {
-        Origin::Catalogue { name, source } => json!({"identifier": source, "catalog_name": name}),
+        Origin::Catalogue(entry) => json!({"identifier": entry.source(), "ref": entry.sha}),
         Origin::Git { source, commit: None } => json!({"identifier": source}),
         Origin::Git { source, commit: Some(commit) } => json!({"identifier": source, "ref": commit}),
     }
@@ -233,16 +236,32 @@ pub(super) fn install(install: &Install) -> Result<Value> {
     if reviewed.sha.is_empty() {
         return Err(Error::Invalid("The source was not reviewed.".into()));
     }
-    let mut params = source(&install.origin);
+    let mut params = match &install.origin {
+        Origin::Catalogue(entry) => json!({"identifier": entry.source(), "catalog_name": entry.name}),
+        origin => source(origin),
+    };
     merge(&mut params, &json!({"enable": install.enable, "force": install.force}));
     // A commit named by the user is one the source cannot move away from.
     if params["ref"].is_null() {
         params["inspected_sha"] = reviewed.sha.clone().into();
     }
-    if let Some(capabilities) = &reviewed.capabilities {
-        params["capability_consent"] = json!({"sha": reviewed.sha, "hash": capabilities.hash});
-    }
+    // Also when the review found none: it reads less than the install does, which then has to stop.
+    let hash = reviewed.capabilities.as_ref().map_or(NO_RIGHTS, |capabilities| &capabilities.hash);
+    params["capability_consent"] = json!({"sha": reviewed.sha, "hash": hash});
     Ok(params)
+}
+
+/// The source that the gateway names after an install, if it is not the reviewed one. `after` is the entry as it
+/// was found then.
+pub(super) fn instead(entry: &Entry, reviewed: &Inspection, now: Option<&Plugin>, after: &Lookup) -> Option<String> {
+    let at = |source: &str, sha: &str| Some(format!("{source} @ {}", short(sha)));
+    // A pin can name a tag, and the commit has another number then.
+    let known = |sha: &str| [&reviewed.sha, &entry.sha].into_iter().any(|own| own.eq_ignore_ascii_case(sha));
+    match (now.and_then(|row| row.installed_sha.as_deref()), after) {
+        (Some(sha), _) if !known(sha) => at(&entry.source(), sha),
+        (_, Lookup::Found(after)) if !after.is_same_code(entry) => at(&after.source(), &after.sha),
+        _ => None,
+    }
 }
 
 pub(super) fn installed(answer: &Value) -> Installed {
@@ -254,25 +273,31 @@ pub(super) fn installed(answer: &Value) -> Installed {
         known_issues: strings(&answer["known_issues"]),
         restart_required: answer["restart_required"] == true,
         activation: activation(&answer["activation"]),
+        status: None,
+        instead: None,
     }
 }
 
-pub(super) fn updated(answer: &Value) -> Result<Updated> {
+/// `target` is the commit that the catalogue named just before.
+pub(super) fn updated(answer: &Value, target: Option<String>, accepted: &Accepted) -> Result<Updated> {
+    let sha = optional(&answer["sha"]);
     if answer["ok"] == true {
         return Ok(Updated::Done {
             unchanged: answer["unchanged"] == true,
             warnings: strings(&answer["warnings"]),
             restart_required: answer["restart_required"] == true,
             activation: activation(&answer["activation"]),
+            instead: sha.filter(|sha| accepted.is_any() && accepted.sha.as_ref().is_some_and(|agreed| agreed != sha)),
         });
     }
     if answer["consent_required"] == true {
-        return Ok(Updated::NeedsConsent { sha: text(&answer["sha"]), added: strings(&answer["delta_lines"]) });
+        return Ok(Updated::NeedsConsent { sha, added: strings(&answer["delta_lines"]) });
     }
     if answer["scan_blocked"] == true {
         let mut findings: Vec<_> = list(&answer["scan_findings"]).iter().map(finding).collect();
         findings.sort_by_key(|finding| weight(&finding.severity));
         return Ok(Updated::Blocked {
+            sha: target,
             can_accept: answer["scan_verdict"] == "caution",
             findings,
             text: text(&answer["error"]),
@@ -464,8 +489,8 @@ mod tests {
         let pinned = asked(git(Some("4")), reviewed.clone()).unwrap();
         assert!(pinned["ref"] == "4" && pinned["inspected_sha"].is_null());
 
-        let entry = &catalogue(&recorded("catalogue"))[0];
-        let listed = asked(entry.origin(), reviewed).unwrap();
+        let entry = catalogue(&recorded("catalogue")).swap_remove(0);
+        let listed = asked(Origin::Catalogue(Box::new(entry)), reviewed).unwrap();
         assert_eq!(listed["identifier"], "https://github.com/example/garden-helper#plugin");
         assert_eq!(listed["catalog_name"], "garden-helper");
 
@@ -492,22 +517,27 @@ mod tests {
 
     #[test]
     fn an_update_asks_before_it_adds_anything() {
-        let current = updated(&answer("update_current")).unwrap();
+        let current = updated(&answer("update_current"), None, &Accepted::default()).unwrap();
         assert!(matches!(current, Updated::Done { unchanged: true, .. }));
 
-        let Updated::NeedsConsent { added, .. } = updated(&answer("update_consent")).unwrap() else { panic!() };
+        let consent = updated(&answer("update_consent"), None, &Accepted::default()).unwrap();
+        let Updated::NeedsConsent { added, .. } = consent else { panic!() };
         assert_eq!(added, ["tools: water_all", "requires auth: garden"]);
 
         let blocked = answer("update_blocked");
-        let Updated::Blocked { can_accept, findings, text } = updated(&blocked).unwrap() else { panic!() };
+        let refused = updated(&blocked, None, &Accepted::default()).unwrap();
+        let Updated::Blocked { can_accept, findings, text, .. } = refused else { panic!() };
         assert!(!can_accept && text.starts_with("Security scan blocked"));
         let order: Vec<_> = findings.iter().map(|finding| finding.severity.as_str()).collect();
         assert_eq!(order, ["critical", "high", "high", "medium"]);
 
         let mut caution = blocked;
         caution["scan_verdict"] = "caution".into();
-        assert!(matches!(updated(&caution).unwrap(), Updated::Blocked { can_accept: true, .. }));
-        assert!(updated(&json!({"ok": false})).is_err());
+        assert!(matches!(
+            updated(&caution, None, &Accepted::default()).unwrap(),
+            Updated::Blocked { can_accept: true, .. }
+        ));
+        assert!(updated(&json!({"ok": false}), None, &Accepted::default()).is_err());
     }
 
     #[test]
