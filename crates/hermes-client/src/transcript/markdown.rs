@@ -239,6 +239,13 @@ impl Scan<'_> {
         let rest = next.rest();
         let paragraph = matches!(self.leaf, Leaf::Paragraph(_));
         let underlined = std::mem::take(&mut self.underlined);
+        // With a second such line behind a heading, or one behind the address of a reference, the parser can give up.
+        let addresses = matches!(&self.leaf, Leaf::Paragraph(lines) if self.is_address(lines));
+        if (underlined || addresses) && inside && !indented && !cursor.blank() && is_underline(rest) {
+            self.out.clear();
+            self.lost = true;
+            return;
+        }
         if cursor.blank() {
             self.leave(inside, open);
             return;
@@ -253,7 +260,7 @@ impl Scan<'_> {
                 Some(Leaf::Fence(mark, length))
             } else if let Some(end) = opens_html(rest, interrupts) {
                 Some(if end.is_some_and(|end| ends_html(rest, end)) { Leaf::None } else { Leaf::Html(end) })
-            } else if (paragraph || underlined) && inside && is_underline(rest) {
+            } else if paragraph && inside && is_underline(rest) {
                 self.underlined = true;
                 Some(Leaf::None)
             } else if is_rule(rest) {
@@ -292,9 +299,16 @@ impl Scan<'_> {
             }
             return;
         }
+        let after_table = matches!(self.leaf, Leaf::Table);
         self.leave(inside, open);
         self.leaf = Leaf::Paragraph(vec![line]);
-        self.forgot = (!inside).then(|| !self.head || rest.trim_end() == "|");
+        self.forgot = (!inside).then(|| after_table || !self.head || rest.trim_end() == "|");
+    }
+
+    /// Whether these lines can begin with `[name]: address`.
+    fn is_address(&self, lines: &[Range<usize>]) -> bool {
+        let mut lines = lines.iter().map(|line| &self.text[line.clone()]).peekable();
+        lines.peek().is_some_and(|line| line.starts_with('[')) && lines.any(|line| line.contains("]:"))
     }
 
     fn row(&mut self, line: Range<usize>) {

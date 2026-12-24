@@ -497,6 +497,11 @@ mod tests {
                 assert!(!with_media(&text[..end], true).contains(ADDRESS), "{:?}", &text[..end]);
             }
         }
+        for table in ["- a\n  |-|\n", "> a\n> |-|\n"] {
+            let text = format!("{table}MEDIA:/a.png\n    - MEDIA:/b.png");
+            let shown = format!("{table}<MEDIA:/a.png>\n    - MEDIA:/b.png");
+            assert_eq!(whole(&text), shown, "code after a table that a line without its marks ended");
+        }
         let over_lines = "a `b\nMEDIA:/a.png\nc` d";
         assert_eq!(with_media(over_lines, false), over_lines);
         assert_eq!(whole("```\na\n```\nMEDIA:/a.png"), "```\na\n```\n<MEDIA:/a.png>");
@@ -504,6 +509,15 @@ mod tests {
         assert_eq!(whole("`a` MEDIA:/a.png `b"), "`a` <MEDIA:/a.png> `b");
         assert_eq!(whole("[a](/b) MEDIA:/a.png"), "[a](/b) <MEDIA:/a.png>");
         assert_eq!(whole("비용은 $5 MEDIA:/a.png"), "비용은 $5 <MEDIA:/a.png>");
+    }
+
+    #[test]
+    fn a_text_that_the_parser_gives_up_on_stays_as_it_is() {
+        // The window shows the source of such a text, with all addresses in it.
+        for text in ["MEDIA:/a.png\n===\n---\nb\n===", "[a]:.\n-\nMEDIA:/a.png\n-"] {
+            assert_eq!(with_media(text, false), text);
+        }
+        assert_eq!(whole("MEDIA:/a.png\n===\nb"), "<MEDIA:/a.png>\n===\nb");
     }
 
     #[test]
