@@ -367,6 +367,26 @@ impl Transcript {
             .map_or(0, |i| i + 1)
     }
 
+    /// The row that shows the final answer already. The server repeats an answer that a step has closed: as
+    /// it was, or rewritten. Two rows for it would stay until the stored rows arrive.
+    fn answer_row(&self, p: &Value, answer: &str) -> Option<usize> {
+        if let Some(&index) = self.turn.text.and_then(|id| self.positions.get(&id)) {
+            return Some(index);
+        }
+        let end = self.turn_end();
+        let own = |row: &Row| matches!(&row.kind, RowKind::User(user) if !user.steer);
+        let start = self.rows[..end].iter().rposition(own).map_or(0, |i| i + 1);
+        let says_it = |i: &usize| matches!(&self.rows[*i].kind, RowKind::Text { markdown, .. } if markdown.trim() == answer.trim());
+        let [reused, previewed, transformed] =
+            ["response_reused", "response_previewed", "response_transformed"].map(|key| p[key] == true);
+        let shown = (start..end).rev().find(says_it).filter(|_| reused || previewed);
+        shown.or_else(|| {
+            let last = (start..end).next_back()?;
+            let is_text = matches!(self.rows[last].kind, RowKind::Text { .. });
+            (is_text && (previewed || transformed || says_it(&last))).then_some(last)
+        })
+    }
+
     fn complete(&mut self, p: &Value, out: &mut Vec<Change>) {
         let failed = p["outcome"] == "failed" || p["status"] == "error";
         let stopped = p["status"] == "interrupted";
@@ -419,11 +439,14 @@ impl Transcript {
         let final_id = persisted["final_assistant_row_id"].as_i64();
         if failed {
             self.insert(self.turn_end(), text::error(body, p), out);
-        } else if let Some(&index) = self.turn.text.and_then(|id| self.positions.get(&id)) {
+        } else if let Some(index) = self.answer_row(p, body) {
             let row = &mut self.rows[index];
+            let rewritten =
+                p["response_transformed"] == true || p["response_previewed"] == true && self.turn.text.is_none();
             if let RowKind::Text { markdown, .. } = &mut row.kind {
-                let replace =
-                    !body.is_empty() && body != markdown && (self.turn.gap || body.starts_with(markdown.as_str()));
+                let replace = !body.is_empty()
+                    && body != markdown
+                    && (self.turn.gap || rewritten || body.starts_with(markdown.as_str()));
                 if replace {
                     *markdown = body.into();
                 }

@@ -629,6 +629,39 @@ fn waiting_messages_stay_below_the_turn_that_runs() {
 }
 
 #[test]
+fn a_repeated_final_answer_is_one_row() {
+    let turn = |steps: &[Value], complete: Value| {
+        let mut s = Shadow::default();
+        s.apply(&e("message.start", json!({"turn_id": "t"})));
+        for step in steps {
+            s.apply(step);
+        }
+        let mut end = json!({"status": "complete", "outcome": "completed"});
+        end.as_object_mut().unwrap().extend(complete.as_object().unwrap().clone());
+        s.apply(&e("message.complete", end));
+        s.texts().iter().map(|text| text.to_string()).collect::<Vec<_>>()
+    };
+    let said = e("message.delta", json!({"text": "저장했어", "segment": 0, "offset": 0}));
+    let sealed = e("message.interim", json!({"text": "저장했어", "already_streamed": true, "segment": 0}));
+    let tool = e("tool.start", json!({"tool_id": "c", "name": "memory"}));
+    let before_tool = [said.clone(), sealed.clone(), tool.clone()];
+
+    let reused = json!({"text": "저장했어", "response_reused": true, "response_previewed": true});
+    assert_eq!(turn(&before_tool, reused), ["저장했어"]);
+    // Without the mark the agent has said it twice.
+    assert_eq!(turn(&before_tool, json!({"text": "저장했어"})), ["저장했어", "저장했어"]);
+    // Shown as a step and then taken as the final answer, with other words.
+    let previewed = json!({"text": "정리해서 저장했어", "response_previewed": true});
+    assert_eq!(turn(&[said.clone(), sealed.clone()], previewed.clone()), ["정리해서 저장했어"]);
+    assert_eq!(turn(&before_tool, previewed), ["저장했어", "정리해서 저장했어"]);
+    // A plugin has rewritten the streamed text.
+    let transformed = json!({"text": "메모로 저장했어", "response_transformed": true});
+    assert_eq!(turn(&[said, sealed], transformed.clone()), ["메모로 저장했어"]);
+    let streamed = e("message.delta", json!({"text": "[이름]에게 저장했어"}));
+    assert_eq!(turn(&[streamed], transformed), ["메모로 저장했어"]);
+}
+
+#[test]
 fn an_approval_without_a_command_shows_its_description() {
     let mut s = Shadow::default();
     s.apply(&e(
