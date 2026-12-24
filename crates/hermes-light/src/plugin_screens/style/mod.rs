@@ -8,12 +8,15 @@ mod parts;
 mod tests;
 
 pub use color::{NAMES, Tone, color};
-pub use parts::Room;
+pub use parts::{Room, num};
 
 use crate::theme::Tokens;
 use gpui_kit::{Hsla, StyleRefinement, Styled};
 use hermes_plugin_host::Look;
 use serde_json::Value;
+
+/// How many classes and how many declarations of one look count.
+const MOST: usize = 200;
 
 /// What a style refers to: the size of the window and the colours in use.
 #[derive(Clone, Copy)]
@@ -87,7 +90,8 @@ impl Style {
         for (target, given) in [(&mut style, &look.style), (&mut hover, &look.hover)] {
             // The map is sorted, so a short form comes before its parts, except for this one.
             let first = given.get_key_value("gap");
-            for (name, value) in first.into_iter().chain(given.iter().filter(|(name, _)| *name != "gap")) {
+            let all = first.into_iter().chain(given.iter().filter(|(name, _)| *name != "gap"));
+            for (name, value) in all.take(MOST) {
                 let text = match value {
                     Value::String(text) => text.trim().trim_end_matches("!important").trim_end().to_owned(),
                     Value::Number(n) if css::is_plain(name) => n.to_string(),

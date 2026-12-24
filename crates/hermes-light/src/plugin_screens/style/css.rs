@@ -1,5 +1,5 @@
 //! One declaration of a style sheet, whichever way it came.
-use super::parts::{Len, call, length, split, words};
+use super::parts::{Len, call, is_tame, length, num, split, words};
 use super::{Case, Columns, Scene, Style, Tone, Track, color};
 use gpui_kit::{
     AbsoluteLength, AlignContent, AlignItems, BorderStyle, BoxShadow, CursorStyle, Display, Fill, FlexDirection,
@@ -50,14 +50,14 @@ fn four<T: Copy>(all: &[T]) -> Option<[T; 4]> {
 
 pub fn declare(out: &mut Style, name: &str, value: &str, scene: &Scene) {
     // Nothing here fails: a value that cannot be read leaves what was there before.
-    let _ = apply(out, name, value.trim(), scene);
+    let _ = is_tame(value).then(|| apply(out, name, value.trim(), scene));
 }
 
 fn apply(out: &mut Style, name: &str, value: &str, scene: &Scene) -> Option<()> {
     let room = scene.room;
     let len = |text: &str| length(text, room);
     let ink = |text: &str| color(text, Tone::Ink, &scene.tk);
-    let number = || value.parse::<f32>().ok().filter(|n| n.is_finite());
+    let number = || num(value);
     if let Some(rest) = name.strip_prefix("padding").or_else(|| name.strip_prefix("margin")) {
         return spacing(out, name.starts_with('p'), edges(rest)?, value, scene);
     }
@@ -109,8 +109,8 @@ fn apply(out: &mut Style, name: &str, value: &str, scene: &Scene) -> Option<()> 
                 "initial" => (0., 1., Length::Auto),
                 _ => {
                     let bits = words(value);
-                    let plain = |at: usize| bits.get(at).and_then(|b| b.parse::<f32>().ok());
-                    let basis = bits.iter().skip(1).find(|b| b.parse::<f32>().is_err() || **b == "0" && bits.len() > 2);
+                    let plain = |at: usize| bits.get(at).and_then(|b| num(b));
+                    let basis = bits.iter().skip(1).find(|b| num(b).is_none() || **b == "0" && bits.len() > 2);
                     let basis = basis.map(|b| len(b)).filter(|l| *l != Some(Len::default()));
                     let basis = basis.map(|l| side(l, scene)).unwrap_or(relative(0.).into());
                     match (plain(0), bits.first()) {
@@ -163,7 +163,7 @@ fn apply(out: &mut Style, name: &str, value: &str, scene: &Scene) -> Option<()> 
         "maxWidth" => base.max_size.width = None,
         "maxHeight" => base.max_size.height = None,
         "aspectRatio" => {
-            let mut bits = value.trim_start_matches("auto").split('/').map(|n| n.trim().parse::<f32>().ok());
+            let mut bits = value.trim_start_matches("auto").split('/').map(|n| num(n.trim()));
             let (w, h) = (bits.next()??, bits.next().unwrap_or(Some(1.))?);
             base.aspect_ratio = Some(w / h).filter(|r| r.is_finite() && (0.01..=100.).contains(r));
         }
@@ -182,7 +182,7 @@ fn apply(out: &mut Style, name: &str, value: &str, scene: &Scene) -> Option<()> 
         }
         "background" | "backgroundColor" | "backgroundImage" => base.background = Some(fill(value, scene)?),
         "opacity" => {
-            let share = value.strip_suffix('%').and_then(|n| n.parse::<f32>().ok()).map(|n| n / 100.);
+            let share = value.strip_suffix('%').and_then(num).map(|n| n / 100.);
             base.opacity = Some(share.or_else(number)?.clamp(0., 1.))
         }
         "overflow" | "overflowX" | "overflowY" => {
@@ -452,7 +452,7 @@ fn weight(value: &str) -> Option<FontWeight> {
         "normal" => FontWeight::NORMAL,
         "bold" | "bolder" => FontWeight::BOLD,
         "lighter" => FontWeight::LIGHT,
-        _ => FontWeight(value.parse::<f32>().ok().filter(|w| (100. ..=900.).contains(w))?),
+        _ => FontWeight(num(value).filter(|w| (100. ..=900.).contains(w))?),
     })
 }
 
@@ -493,7 +493,7 @@ fn tracks(out: &mut Style, value: &str, scene: &Scene) -> Option<()> {
             _ => word,
         };
         if let Some(share) = word.strip_suffix("fr") {
-            return share.parse::<f32>().ok().filter(|n| (0.01..=100.).contains(n)).map(Track::Share);
+            return num(share).filter(|n| (0.01..=100.).contains(n)).map(Track::Share);
         }
         match length(word, scene.room) {
             Some(l) if l.share != 0. => Some(Track::Share(l.share.clamp(0.01, 10.) * 10.)),
@@ -545,7 +545,7 @@ fn fill(value: &str, scene: &Scene) -> Option<Fill> {
             "to bottom" => Some(180.),
             "to bottom right" | "to right bottom" => Some(135.),
             "to top right" | "to right top" => Some(45.),
-            first => first.strip_suffix("deg").and_then(|n| n.parse::<f32>().ok()),
+            first => first.strip_suffix("deg").and_then(num),
         };
         if angle.is_some() {
             parts.remove(0);

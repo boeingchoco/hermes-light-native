@@ -1,5 +1,5 @@
 //! Colours by name, by number and as mixtures. The names of the desktop app stand for the colours of this one.
-use super::parts::{call, split, words};
+use super::parts::{call, is_tame, num, split, words};
 use crate::theme::Tokens;
 use gpui_kit::{Hsla, Rgba, hsla, rgb, rgba};
 
@@ -100,7 +100,7 @@ pub const NAMES: [&str; 30] = [
 
 /// Any colour a style can name. `None` leaves what was there.
 pub fn color(text: &str, tone: Tone, tk: &Tokens) -> Option<Hsla> {
-    nested(text, tone, tk, 0)
+    is_tame(text).then(|| nested(text, tone, tk, 0))?
 }
 
 fn nested(text: &str, tone: Tone, tk: &Tokens, depth: usize) -> Option<Hsla> {
@@ -141,7 +141,7 @@ fn nested(text: &str, tone: Tone, tk: &Tokens, depth: usize) -> Option<Hsla> {
             let (a, b) = (parts.next()?, parts.next()?);
             let read = |part: &str| {
                 let bits = words(part);
-                let share = bits.iter().find_map(|w| w.strip_suffix('%')?.parse::<f32>().ok());
+                let share = bits.iter().find_map(|w| num(w.strip_suffix('%')?));
                 let ink = bits.iter().filter(|w| !w.ends_with('%')).copied().collect::<Vec<_>>().join(" ");
                 Some((nested(&ink, tone, tk, depth + 1)?, share.map(|s| unit(s / 100.))))
             };
@@ -171,9 +171,9 @@ fn numbers(inner: &str, whole: [f32; 4]) -> Option<[f32; 4]> {
     for (at, slot) in out.iter_mut().enumerate() {
         let Some(bit) = bits.next() else { return (at == 3).then_some(out) };
         *slot = match bit.strip_suffix('%') {
-            Some(share) => share.parse::<f32>().ok()? / 100. * whole[at],
+            Some(share) => num(share)? / 100. * whole[at],
             None if bit == "none" => 0.,
-            None => bit.trim_end_matches("deg").parse().ok()?,
+            None => num(bit.trim_end_matches("deg"))?,
         };
         if !slot.is_finite() {
             return None;

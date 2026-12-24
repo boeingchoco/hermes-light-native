@@ -1,5 +1,9 @@
 //! The utility classes of the desktop app, family by family. Each comes to the declarations it stands for.
-use super::{Scene, color::shade};
+use super::{
+    Scene,
+    color::shade,
+    parts::{is_tame, num},
+};
 
 type Declaration = (&'static str, String);
 
@@ -7,7 +11,7 @@ type Declaration = (&'static str, String);
 /// window after the general one. `true` marks what only holds under the pointer.
 pub fn declarations(classes: &str, scene: &Scene) -> Vec<(&'static str, String, bool)> {
     let mut all = Vec::new();
-    for word in classes.split_ascii_whitespace().take(200) {
+    for word in classes.split_ascii_whitespace().take(super::MOST).filter(|word| is_tame(word)) {
         let mut parts = super::parts::split(word, ':');
         let name = parts.pop().unwrap_or_default().trim_matches('!');
         let mut hover = false;
@@ -76,14 +80,14 @@ fn size(value: &str) -> Option<String> {
         return Some(own);
     }
     if let Some((a, b)) = value.split_once('/') {
-        let (a, b) = (a.parse::<f32>().ok()?, b.parse::<f32>().ok()?);
+        let (a, b) = (num(a)?, num(b)?);
         return (b > 0.).then(|| format!("{}%", a / b * 100.));
     }
     Some(match value {
         "px" => "1px".into(),
         "full" => "100%".into(),
         "auto" | "min" | "max" | "fit" => "auto".into(),
-        _ => format!("{}rem", value.parse::<f32>().ok().filter(|n| (0. ..=400.).contains(n))? / 4.),
+        _ => format!("{}rem", num(value).filter(|n| (0. ..=400.).contains(n))? / 4.),
     })
 }
 /// The sizes that only widths have.
@@ -126,7 +130,7 @@ fn paint(value: &str) -> Option<String> {
     Some(match share {
         Some(share) => {
             let share = arbitrary(share).unwrap_or_else(|| (*share).into());
-            let share = match share.trim_end_matches('%').parse::<f32>().ok()? {
+            let share = match num(share.trim_end_matches('%'))? {
                 n if n < 1. && !share.ends_with('%') => n * 100.,
                 n => n,
             };
@@ -247,8 +251,7 @@ fn other(name: &str, value: &str) -> Option<Vec<Declaration>> {
                 _ => None,
             };
             if let Some((size, high)) = step {
-                let leading =
-                    leading.and_then(|l| l.parse::<f32>().ok()).map_or(format!("{high}"), |n| format!("{}rem", n / 4.));
+                let leading = leading.and_then(num).map_or(format!("{high}"), |n| format!("{}rem", n / 4.));
                 return one("fontSize", format!("{size}rem/{leading}"));
             }
             match own {
@@ -265,15 +268,15 @@ fn other(name: &str, value: &str) -> Option<Vec<Declaration>> {
         }
         "leading" => one(
             "lineHeight",
-            match (own, value.parse::<f32>()) {
+            match (own, num(value)) {
                 (Some(own), _) => own,
-                (None, Ok(n)) => format!("{}rem", n / 4.),
+                (None, Some(n)) => format!("{}rem", n / 4.),
                 _ => return None,
             },
         ),
         "border" => match own {
             Some(own) if is_measure(&own) => one("borderWidth", own),
-            None if value.parse::<f32>().is_ok() => one("borderWidth", format!("{value}px")),
+            None if num(value).is_some() => one("borderWidth", format!("{value}px")),
             _ => one("borderColor", paint(value)?),
         },
         "border-t" | "border-r" | "border-b" | "border-l" | "border-x" | "border-y" => {
@@ -285,9 +288,9 @@ fn other(name: &str, value: &str) -> Option<Vec<Declaration>> {
                 "x" => &["borderInlineWidth"],
                 _ => &["borderBlockWidth"],
             };
-            match value.parse::<f32>() {
-                Ok(n) => one(sides[0], format!("{n}px")),
-                Err(_) => one("borderColor", paint(value)?),
+            match num(value) {
+                Some(n) => one(sides[0], format!("{n}px")),
+                None => one("borderColor", paint(value)?),
             }
         }
         "rounded" => one("borderRadius", radius(value)?),
@@ -306,7 +309,7 @@ fn other(name: &str, value: &str) -> Option<Vec<Declaration>> {
             let value = radius(value)?;
             Some(corners.iter().map(|corner| (*corner, value.clone())).collect())
         }
-        "opacity" => one("opacity", own.or_else(|| Some(format!("{}%", value.parse::<f32>().ok()?)))?),
+        "opacity" => one("opacity", own.or_else(|| Some(format!("{}%", num(value)?)))?),
         "grid-cols" => one(
             "gridTemplateColumns",
             match own {
@@ -346,7 +349,7 @@ fn other(name: &str, value: &str) -> Option<Vec<Declaration>> {
             match value {
                 "none" => one(key, "none"),
                 "current" => one(key, "currentColor"),
-                _ if name == "stroke" && value.parse::<f32>().is_ok() => one("strokeWidth", value),
+                _ if name == "stroke" && num(value).is_some() => one("strokeWidth", value),
                 _ => one(key, paint(value)?),
             }
         }

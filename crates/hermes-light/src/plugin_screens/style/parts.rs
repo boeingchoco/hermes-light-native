@@ -1,6 +1,30 @@
 //! Taking values apart: words, arguments and lengths.
 use gpui_kit::{AbsoluteLength, DefiniteLength, px, rems};
 
+/// The longest value that is taken apart, and how deep the brackets in it may stand in each other.
+const LONGEST: usize = 512;
+const DEEPEST: usize = 8;
+
+/// Whether a value is short and flat enough for the readers of lengths and colours, which call themselves for what
+/// stands in brackets. The worker keeps to less, but a frame is only as good as the one who sent it.
+pub fn is_tame(text: &str) -> bool {
+    let mut depth = 0usize;
+    text.len() <= LONGEST
+        && text.bytes().all(|b| {
+            match b {
+                b'(' | b'[' => depth += 1,
+                b')' | b']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            depth <= DEEPEST
+        })
+}
+
+/// `NaN` and `infinity` are numbers for Rust, and no size for a layout.
+pub fn num(text: &str) -> Option<f32> {
+    text.parse().ok().filter(|n: &f32| n.is_finite())
+}
+
 /// Parts between `by` that are not inside brackets.
 pub fn split(text: &str, by: char) -> Vec<&str> {
     let (mut out, mut depth, mut start) = (Vec::new(), 0, 0);
@@ -116,7 +140,7 @@ pub fn length(text: &str, room: Room) -> Option<Len> {
         };
     }
     let at = text.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(text.len());
-    let n: f32 = text[..at].parse().ok()?;
+    let n = num(&text[..at])?;
     match &text[at..] {
         "px" => Len::new(n, 0., 0.),
         "" if n == 0. => Len::new(0., 0., 0.),
@@ -170,7 +194,7 @@ fn product(term: &str, room: Room) -> Option<Len> {
     let mut factor = 1.;
     for (at, part) in split(term, '*').into_iter().enumerate() {
         for (n, bit) in split(part, '/').into_iter().enumerate() {
-            let number = bit.trim().parse::<f32>().ok();
+            let number = num(bit.trim());
             match number {
                 Some(by) if n > 0 => factor /= by,
                 Some(by) if at > 0 || term.contains(['*', '/']) => factor *= by,

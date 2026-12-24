@@ -27,7 +27,7 @@ impl Scroll {
         let first = std::mem::replace(&mut self.heard, n) == 0;
         let (at, end) = (self.handle.offset(), self.handle.max_offset());
         match wish["to"].as_f64() {
-            Some(top) => self.handle.set_offset(point(at.x, px(-top.min(1e6) as f32))),
+            Some(top) => self.handle.set_offset(point(at.x, px(-top.clamp(0., 1e6) as f32))),
             None if first || at.y <= px(24.) - end.y => self.handle.scroll_to_bottom(),
             None => {}
         }

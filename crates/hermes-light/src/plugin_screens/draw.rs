@@ -2,7 +2,7 @@
 //! what a browser would do by itself. Every action goes back as an event about a number.
 use super::{
     icons, media, shapes,
-    style::{Columns, Room, Scene, Style, Tone, Track, color},
+    style::{Columns, Room, Scene, Style, Tone, Track, color, num},
     text::{Run, Voice, is_inline, is_text, widest_word, width, words},
     *,
 };
@@ -26,7 +26,7 @@ pub(super) fn flag(n: &Node, key: &str) -> bool {
 }
 fn number(n: &Node, key: &str) -> Option<f32> {
     let value = n.props.get(key)?;
-    let value = value.as_f64().map(|v| v as f32).or_else(|| value.as_str()?.parse().ok())?;
+    let value = value.as_f64().map(|v| v as f32).or_else(|| num(value.as_str()?))?;
     value.is_finite().then_some(value)
 }
 
@@ -616,13 +616,13 @@ impl Screens {
     fn vector(&mut self, i: usize, n: &Node, style: &Style, around: &Around, cx: &mut Context<Self>) -> AnyElement {
         let id = n.id;
         let ink = style.ink.unwrap_or(around.ink);
-        let ratio = shapes::view(n).map(|[_, _, w, h]| w / h);
         let (mut width, mut height) = (shapes::side(n, "width"), shapes::side(n, "height"));
         let wide = n.props.contains_key("width") || style.base.size.width.is_some();
         let high = n.props.contains_key("height") || style.base.size.height.is_some();
+        let ratio = shapes::ratio(n);
         match (width, height, ratio) {
-            (Some(w), None, Some(ratio)) if !high => height = Some(w / ratio),
-            (None, Some(h), Some(ratio)) if !wide => width = Some(h * ratio),
+            (Some(w), None, Some(ratio)) if !high => height = shapes::fits(w / ratio),
+            (None, Some(h), Some(ratio)) if !wide => width = shapes::fits(h * ratio),
             _ => {}
         }
         let mut frame = div().relative().flex_none().w_full();
@@ -631,7 +631,7 @@ impl Screens {
         }
         match height {
             Some(height) => frame = frame.h(px(height)),
-            None if !high => frame.style().aspect_ratio = Some(ratio.unwrap_or(2.).clamp(0.05, 40.)),
+            None if !high => frame.style().aspect_ratio = Some(ratio.unwrap_or(2.)),
             None => {}
         }
         frame.style().refine(&style.base);
@@ -639,7 +639,7 @@ impl Screens {
             && style.base.size.height.is_none()
             && height.is_none()
         {
-            frame.style().aspect_ratio = Some(ratio.unwrap_or(2.).clamp(0.05, 40.));
+            frame.style().aspect_ratio = Some(ratio.unwrap_or(2.));
         }
         let rem = around.scene.room.rem;
         let fixed = |l: Option<Length>| match l {
@@ -1039,11 +1039,11 @@ fn drawing(n: &Node, style: &Style, around: &Around) -> Option<AnyElement> {
     let given = n.props.get("size").and_then(|v| {
         v.as_f64().map(|v| v as f32).or_else(|| {
             let text = v.as_str()?;
-            let number = |end: &str| text.strip_suffix(end)?.parse::<f32>().ok();
+            let number = |end: &str| num(text.strip_suffix(end)?);
             number("px")
                 .or(number("rem").map(|n| n * rem))
                 .or(number("em").map(|n| n * around.size * rem))
-                .or(text.parse().ok())
+                .or(num(text))
         })
     });
     let size = given.filter(|v| v.is_finite()).unwrap_or(14.).clamp(6., 128.);

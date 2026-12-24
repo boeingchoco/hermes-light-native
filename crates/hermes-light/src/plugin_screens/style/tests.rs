@@ -195,3 +195,54 @@ fn numbers_are_bounded_and_nonsense_is_left_out() {
     let long = "p-1 ".repeat(5000);
     assert_eq!(classes(&long), classes("p-1"));
 }
+
+#[test]
+fn a_number_is_finite_in_every_place() {
+    for style in [
+        json!({"flex":"NaN 1 0px"}),
+        json!({"flex":"infinity"}),
+        json!({"flexGrow":"inf"}),
+        json!({"opacity":"NaN%"}),
+        json!({"opacity":"-infinity"}),
+        json!({"aspectRatio":"NaN / 1"}),
+        json!({"fontWeight":"NaN"}),
+        json!({"lineHeight":"NaN"}),
+        json!({"gridTemplateColumns":"NaNfr 1fr"}),
+        json!({"width":"calc(1px * NaN)"}),
+        json!({"color":"hsl(NaN 50% 50%)"}),
+    ] {
+        assert_eq!(css(style.clone()), Style::default(), "{style}");
+    }
+    assert_eq!(css(json!({"flex":"1 inf 0px"})).base.flex_shrink, Some(1.));
+    for class in ["opacity-NaN", "leading-inf", "border-NaN", "w-NaN/2", "w-1/inf", "p-inf"] {
+        assert_eq!(classes(class).base, StyleRefinement::default(), "{class}");
+    }
+}
+
+#[test]
+fn a_value_that_is_too_long_or_too_deep_is_left_out() {
+    let nest = |open: &str, inner: &str, close: &str, deep: usize| open.repeat(deep) + inner + &close.repeat(deep);
+    assert_eq!(parts::length(&nest("min(9px,", "4px", ")", 8), SCENE).map(|l| l.px), Some(4.));
+    // Without a limit a thousand of them already end the process.
+    for deep in [9, 10_000] {
+        for (open, inner, close) in [
+            ("min(", "4px", ")"),
+            ("calc(", "4px", ")"),
+            ("(", "4px", ")"),
+            ("var(--x,", "4px", ")"),
+            ("var(--x,", "red", ")"),
+            ("color-mix(in srgb,red,", "red", ")"),
+            ("minmax(", "4px", ")"),
+            ("[", "4px", "]"),
+        ] {
+            let value = nest(open, inner, close, deep);
+            for name in ["width", "padding", "color", "background", "border", "boxShadow", "gridTemplateColumns"] {
+                assert_eq!(css(json!({name: value})), Style::default(), "{name} {open} {deep}");
+            }
+            assert_eq!(classes(&format!("w-[{value}] text-[{value}] {value}")), Style::default(), "{open} {deep}");
+        }
+        assert_eq!(color(&nest("light-dark(red,", "red", ")", deep), Tone::Ink, &scene().tk), None);
+    }
+    assert_eq!(css(json!({"width": format!("calc(4px{})", " + 1px".repeat(100))})), Style::default());
+    assert_eq!(css(json!({"color": format!("rgb(1,2,3{})", " ".repeat(600))})), Style::default());
+}

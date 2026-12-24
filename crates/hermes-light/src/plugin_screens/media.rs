@@ -1,6 +1,11 @@
 //! Pictures in the page of a plugin. An image loader never gets a path, an address or a document of a plugin: it
 //! gets the bytes of a checked PNG or JPEG, or the SVG that `shapes` has written.
-use super::{Row, Screens, draw::prop, shapes, style::Scene};
+use super::{
+    Row, Screens,
+    draw::prop,
+    shapes,
+    style::{Scene, num},
+};
 use gpui_kit::{App, AppContext as _, Context, Hsla, Image, ImageFormat, RenderImage, Task};
 use hermes_plugin_host::Node;
 use std::{
@@ -181,7 +186,7 @@ fn dimension(n: &Node, key: &str, default: f32, max: f32) -> f32 {
     n.props
         .get(key)
         .or_else(|| n.props.get("style")?.get(key))
-        .and_then(|v| v.as_f64().map(|v| v as f32).or_else(|| v.as_str()?.trim_end_matches("px").parse().ok()))
+        .and_then(|v| v.as_f64().map(|v| v as f32).or_else(|| num(v.as_str()?.trim_end_matches("px"))))
         .filter(|v| v.is_finite())
         .unwrap_or(default)
         .clamp(1., max)

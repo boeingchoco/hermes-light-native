@@ -4,7 +4,7 @@
 use super::{
     draw::prop,
     kept::Kept,
-    style::{Scene, Tone, color},
+    style::{Scene, Tone, color, num},
 };
 use gpui_kit::{Display, Hsla, Rgba};
 use hermes_plugin_host::Node;
@@ -19,6 +19,8 @@ const LONGEST: usize = 128 * 1024;
 const MOST: usize = 800;
 /// A bigger picture is drawn smaller and stretched.
 pub(super) const AREA: f32 = 360_000.;
+/// Points of the longest side.
+const SIDE: f32 = 4096.;
 
 enum Kind {
     Number,
@@ -77,7 +79,7 @@ fn plain(value: &Value) -> Option<String> {
     value.as_str().map(|s| s.trim().to_owned()).or_else(|| Some(value.as_number()?.to_string()))
 }
 fn number(text: &str) -> Option<f32> {
-    text.trim_end_matches("px").trim().parse::<f32>().ok().filter(|n| n.abs() <= 1e5)
+    num(text.trim_end_matches("px").trim()).filter(|n| n.abs() <= 1e5)
 }
 /// A list of numbers, with the letters of a path between them when `path` is set.
 fn numbers(text: &str, path: bool) -> Option<String> {
@@ -130,11 +132,20 @@ fn moves(text: &str) -> Option<String> {
 /// The four numbers of `viewBox`.
 pub(super) fn view(n: &Node) -> Option<[f32; 4]> {
     let all = prop(n, "viewBox").split([',', ' ']).filter(|v| !v.is_empty()).map(number).collect::<Option<Vec<_>>>()?;
-    <[f32; 4]>::try_from(all).ok().filter(|[_, _, w, h]| *w > 0. && *h > 0.)
+    // Below that a picture is all magnification.
+    <[f32; 4]>::try_from(all).ok().filter(|[_, _, w, h]| w.min(*h) >= 1e-3)
+}
+/// How much wider than high a picture is, within what a window can show.
+pub(super) fn ratio(n: &Node) -> Option<f32> {
+    view(n).map(|[_, _, w, h]| (w / h).clamp(0.01, 100.))
+}
+/// The length of a side in points, given or worked out.
+pub(super) fn fits(side: f32) -> Option<f32> {
+    (side > 0. && side <= SIDE).then_some(side)
 }
 /// A width or height that does not depend on what is around it.
 pub(super) fn side(n: &Node, key: &str) -> Option<f32> {
-    n.props.get(key).and_then(plain).and_then(|v| number(&v)).filter(|v| *v > 0. && *v <= 4096.)
+    n.props.get(key).and_then(plain).and_then(|v| number(&v)).and_then(fits)
 }
 
 struct Pen<'a> {
@@ -169,7 +180,7 @@ pub(super) fn svg(
     let mut known = HashSet::new();
     marks(n, &mut known);
     let mut pen = Pen { kept, scene, marks: known, left: MOST, out: String::new() };
-    let (width, height) = (size.0.clamp(1., 4096.), size.1.clamp(1., 4096.));
+    let (width, height) = (size.0.clamp(1., SIDE), size.1.clamp(1., SIDE));
     let [x, y, w, h] = view(n).unwrap_or([0., 0., width, height]);
     let shrink = (AREA / (width * height)).sqrt().min(1.);
     let keep = if prop(n, "preserveAspectRatio") == "none" { " preserveAspectRatio=\"none\"" } else { "" };
@@ -357,6 +368,18 @@ mod tests {
                 assert!(!xml.contains(part), "{part} in {xml}");
             }
         }
+    }
+
+    #[test]
+    fn a_side_that_follows_from_the_other_is_a_length_too() {
+        let picture = |view: &str| node(json!({"id":1,"tag":"svg","viewBox":view}));
+        assert_eq!(ratio(&picture("0 0 300 100")), Some(3.));
+        assert_eq!(ratio(&picture("0 0 0.001 100000")), Some(0.01));
+        for bad in ["0 0 1e-38 100", "0 0 100 1e-38", "0 0 0 1", "0 0 NaN 1", "0 0 inf 1", "0 0 1e9 1", "0 0 1"] {
+            assert_eq!(ratio(&picture(bad)), None, "{bad}");
+        }
+        assert_eq!(fits(100. / 0.01), None, "longer than any window");
+        assert_eq!([fits(f32::NAN), fits(f32::INFINITY), fits(0.), fits(12.)], [None, None, None, Some(12.)]);
     }
 
     #[test]

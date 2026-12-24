@@ -1,5 +1,5 @@
 //! Native fields. The plugin holds their value, the window holds the caret and the text in composition.
-use super::{draw::prop, *};
+use super::{draw::prop, style::num, *};
 use gpui_kit::component::input::{Enter, Input, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use hermes_plugin_host::Key;
@@ -41,7 +41,7 @@ impl Field {
             State::Line(state) => state.update(cx, |s, cx| s.set_value(value.to_owned(), window, cx)),
             State::Area(state) => state.update(cx, |s, cx| s.set_value(value.to_owned(), window, cx)),
             State::Range(state) => {
-                let value = value.parse::<f32>().unwrap_or_default();
+                let value = num(value).unwrap_or_default();
                 state.update(cx, |s, cx| s.set_value(value, window, cx))
             }
         }
@@ -114,12 +114,11 @@ impl Screens {
             (State::Area(state), seen)
         } else if prop(n, "type") == "range" {
             let number = |key: &str, or: f32| {
-                let value =
-                    n.props.get(key).and_then(|v| v.as_f64().map(|v| v as f32).or_else(|| v.as_str()?.parse().ok()));
-                value.filter(|v| v.is_finite()).unwrap_or(or)
+                let value = n.props.get(key).and_then(|v| v.as_f64().map(|v| v as f32).or_else(|| num(v.as_str()?)));
+                value.filter(|v| v.abs() <= 1e9).unwrap_or(or)
             };
             let (min, max) = (number("min", 0.), number("max", 100.));
-            let max = if max > min { max } else { min + 1. };
+            let max = if max > min { max } else { min + min.abs().max(1.) };
             let step = number("step", 1.).clamp((max - min) / 10000., max - min);
             let value = number("value", (min + max) / 2.).clamp(min, max);
             let state = cx.new(|_| SliderState::new().min(min).max(max).step(step).default_value(value));
