@@ -11,6 +11,8 @@ use crate::server::{Server, explain, is_fast, text as text_of};
 use crate::theme::Tokens;
 use crate::ui::{self, icon, icon_button, quiet_button};
 use base64::Engine as _;
+use futures::channel::oneshot;
+use futures::future::{FutureExt as _, Shared};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::notification::Notification;
@@ -218,6 +220,8 @@ struct Picks {
     fast: Option<bool>,
 }
 
+type Making = Shared<Task<Result<SessionKey, Error>>>;
+
 #[derive(Clone, Copy, PartialEq)]
 struct Span {
     start: usize,
@@ -255,6 +259,8 @@ pub struct Chat {
     creating: NewSession,
     /// The server may have seen `creating`, so it stays as it is until there is an answer.
     asked_to_create: bool,
+    /// The request for the session that is on its way. Everything that needs a session waits for the same one.
+    making: Option<Making>,
     /// Edits that took something away and have not put its replacement in place yet.
     rewinding: usize,
     /// On the screen, as opposed to kept in memory.
@@ -272,6 +278,8 @@ pub struct Chat {
     picture_tick: u64,
     /// In the order they were sent.
     outbox: Vec<Outgoing>,
+    /// Ends when the message sent last has its answer. The next one waits for it.
+    last_sent: Option<oneshot::Receiver<()>>,
     /// Where the settings keep the draft and the outbox of this chat.
     kept_at: String,
     stopping: bool,
@@ -336,6 +344,7 @@ impl Chat {
             loading_older: false,
             older_after: None,
             asked_to_create: false,
+            making: None,
             rewinding: 0,
             visible: false,
             asking: None,
@@ -349,6 +358,7 @@ impl Chat {
             pictures: HashMap::new(),
             picture_tick: 0,
             outbox,
+            last_sent: None,
             kept_at,
             stopping: false,
             busy_mode: "interrupt".into(),
@@ -1203,8 +1213,11 @@ impl Chat {
             // Kept in the message: sending it again must send the same words.
             message.text = t("composer.image_only").to_owned();
         }
+        let on_its_way = |other: &Outgoing| other.failed.is_none() && !other.message.mode.corrects();
         match message.mode {
             Mode::Interrupt => message.interrupts = self.running_admission(),
+            // The answer to the one before it will be running by then.
+            Mode::Now if self.outbox.iter().any(on_its_way) => message.mode = Mode::Queue,
             Mode::Steer | Mode::Redirect => message.mark = self.transcript.mark(&message.text),
             _ => {}
         }
@@ -1283,9 +1296,15 @@ impl Chat {
         };
         let client = self.client(cx);
         let ensure = self.ensure_session(window, cx);
+        // In the order they were typed, however long the files of one take.
+        let (done, sent) = oneshot::channel::<()>();
+        let before = self.last_sent.replace(sent);
         cx.spawn_in(window, async move |this, cx| {
             let sent = async {
                 let key = ensure.await?;
+                if let Some(before) = before {
+                    let _ = before.await;
+                }
                 // Encoding a large file takes long enough to stop the window.
                 let (uploader, to) = (client.clone(), key.clone());
                 let upload = cx.background_spawn(async move { outgoing.upload(&uploader, &to).await });
@@ -1293,6 +1312,7 @@ impl Chat {
                 client.submit(&key, submit).await
             };
             let result: Result<_, Error> = sent.await;
+            drop(done);
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(_) => this.forget_sent(&id, cx),
                 // Only the answer was lost.
@@ -1386,9 +1406,12 @@ impl Chat {
     }
 
     /// The session of this chat, created on first use.
-    fn ensure_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<Result<SessionKey, Error>> {
+    fn ensure_session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Making {
         if let Some(key) = self.key.clone() {
-            return Task::ready(Ok(key));
+            return Task::ready(Ok(key)).shared();
+        }
+        if let Some(making) = &self.making {
+            return making.clone();
         }
         if !std::mem::replace(&mut self.asked_to_create, true) {
             (self.creating.model, self.creating.provider) = self.picks.model.shown.clone().unzip();
@@ -1396,11 +1419,12 @@ impl Chat {
             self.creating.service_tier = self.picks.fast.map(tier);
         }
         let (client, new) = (self.client(cx), self.creating.clone());
-        cx.spawn_in(window, async move |this, cx| {
+        let task = cx.spawn_in(window, async move |this, cx| {
             let opened = match client.create(new.clone()).await {
                 Ok(opened) => opened,
                 Err(error) => {
                     let _ = this.update(cx, |this, _| {
+                        this.making = None;
                         // A clear no: the next try is a new request.
                         if !error.is_transient() && this.creating == new {
                             this.creating = NewSession::new(this.profile.clone());
@@ -1412,6 +1436,7 @@ impl Chat {
             };
             let key = opened.key.clone();
             let _ = this.update_in(cx, |this, window, cx| {
+                this.making = None;
                 if this.key.is_some() {
                     return;
                 }
@@ -1425,7 +1450,10 @@ impl Chat {
                 this.sync_composer(cx);
             });
             Ok(opened.key)
-        })
+        });
+        let making = task.shared();
+        self.making = Some(making.clone());
+        making
     }
 
     /// Choices made after the first try to create the session, which had to go on unchanged.
