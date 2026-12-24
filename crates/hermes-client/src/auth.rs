@@ -8,6 +8,8 @@ use crate::error::{Error, Result};
 use crate::http::{self, Http};
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
+use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
 use parking_lot::Mutex;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::header::{COOKIE, LOCATION, SET_COOKIE};
@@ -286,14 +288,18 @@ impl Flow {
 
     /// Serves the loopback address until the browser comes back with a code.
     async fn wait(&self, listener: &TcpListener) -> Result<String> {
+        // A browser may open spare connections that never send a request. The real one does not wait for them.
+        let mut open = FuturesUnordered::new();
         loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
-            };
-            // A browser may open spare connections that never send a request.
-            let answer = tokio::time::timeout(Duration::from_secs(5), self.serve(stream)).await;
-            if let Ok(Ok(Some(result))) = answer {
-                return result;
+            tokio::select! {
+                connection = listener.accept() => match connection {
+                    Ok((stream, _)) => open.push(tokio::time::timeout(Duration::from_secs(5), self.serve(stream))),
+                    // Out of sockets, for example. That does not pass at once.
+                    Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+                },
+                Some(answer) = open.next() => if let Ok(Ok(Some(result))) = answer {
+                    return result;
+                },
             }
         }
     }
@@ -719,5 +725,25 @@ mod tests {
         assert!(
             path.contains("provider=a+b") && path.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A5555%2Fcallback")
         );
+    }
+
+    #[tokio::test]
+    async fn idle_connections_do_not_hold_up_the_browser() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let flow = Flow::new(&format!("http://{address}/callback")).unwrap();
+        let browser = async {
+            let _spare = [TcpStream::connect(address).await.unwrap(), TcpStream::connect(address).await.unwrap()];
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let request = format!("GET /callback?code=C&state={} HTTP/1.1\r\nHost: x\r\n\r\n", flow.state);
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut page = String::new();
+            tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut page).await.unwrap();
+            page
+        };
+        let both = futures::future::join(flow.wait(&listener), browser);
+        let (code, page) = tokio::time::timeout(Duration::from_secs(3), both).await.expect("it waited for them");
+        assert_eq!(code.unwrap(), "C");
+        assert!(page.contains("You are signed in"));
     }
 }
