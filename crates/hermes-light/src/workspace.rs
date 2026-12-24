@@ -510,6 +510,9 @@ impl Workspace {
         {
             self.mark_read(key, cx);
         }
+        if back && self.page.is_none() && self.focus.is_focused(window) {
+            self.active.update(cx, |chat, cx| chat.focus(window, cx));
+        }
         cx.notify();
     }
 
@@ -530,9 +533,9 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Back to the chat behind the page.
+    /// Back to the chat behind the page about plugins or that of one of them.
     fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page.is_some() {
+        if self.page.is_some() || self.screens.read(cx).covers() {
             self.show(self.active.clone(), window, cx);
         }
     }
@@ -1117,11 +1120,15 @@ impl Render for Workspace {
         };
         if lost(&self.focus, window, cx) {
             let (focus, active, page) = (self.focus.clone(), self.active.downgrade(), self.page.clone());
+            let covered = self.covered;
             window.defer(cx, move |window, cx| {
                 // A menu that opens with this frame has the focus and is only found once the frame is drawn.
                 if lost(&focus, window, cx) {
                     if let Some(page) = page {
                         page.update(cx, |page, cx| page.focus(window, cx));
+                    } else if covered {
+                        // The message box is not drawn. Keys sent to it would reach nobody, not even the shortcuts.
+                        focus.focus(window, cx);
                     } else {
                         let _ = active.update(cx, |chat, cx| chat.focus(window, cx));
                     }

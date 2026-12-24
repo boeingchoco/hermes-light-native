@@ -47,8 +47,9 @@ start, install over it, remove. It keeps a picture of the window as an artifact.
 What a server cannot show is in [windows-checklist.md](windows-checklist.md).
 
 The workspace tests also check the committed plugin bundle, module restrictions, tree and pipe limits, and a real
-child with an endless promise chain. `tests/places.rs` rescans with twelve running plugins. Normal builds need no npm. To change the bundle, run `npm ci --ignore-scripts`
-and `./rebuild.sh` in `crates/hermes-plugin-host/js`. Commit the sources, lock, notices, bundle and digest together.
+child with an endless promise chain. `tests/places.rs` rescans with twelve running plugins. The Windows job of CI runs
+the tests of `hermes-client` and `hermes-plugin-host`, but not those that start a child or draw. Normal builds need no
+npm. To change the bundle, run `npm ci --ignore-scripts` and `./rebuild.sh` in `crates/hermes-plugin-host/js`. Commit the sources, lock, notices, bundle and digest together.
 
 For an isolated window, point `HERMES_HOME` and `HERMES_LIGHT_DATA` at two new folders. Copy the unchanged examples
 in `crates/hermes-plugin-host/fixtures` into `$HERMES_HOME/desktop-plugins` as `hello-runtime/plugin.js` and
