@@ -240,6 +240,9 @@ fn load_fonts(cx: &App) -> Result<()> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(hermes_plugin_host::ARG.as_ref()) {
+        std::process::exit(i32::from(!hermes_plugin_host::run()));
+    }
     let dir = prefs::data_dir();
     i18n::set_language(prefs::load(&dir).language);
     // Before anything is written: a second start must not touch the files of the running copy.

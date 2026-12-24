@@ -107,3 +107,16 @@ The exe is built on Linux with [llvm-mingw](https://github.com/mstorsjo/llvm-min
 `packaging/shaders` holds GPUI's HLSL shaders in compiled form, because the build of GPUI calls `fxc.exe`, which runs only
 on Windows. They belong to the pinned GPUI version. After an update, compile them again with `shaderc.c` (built by
 llvm-mingw, run under Wine beside Microsoft's `d3dcompiler_47.dll`).
+
+## Local plugin workers
+
+`hermes-plugin-host` runs a local desktop plugin in a child of the same executable. The hidden worker entry runs
+before logging, the Windows instance check, GPUI or the client. It loads the committed React bundle and resolves
+only React, its JSX runtimes, the SDK and its status module. There is no Node, OS module or HTTP client in the host
+crate. To regenerate the bundle, see `crates/hermes-plugin-host/js/rebuild.sh`.
+
+The parent owns up to twelve children. Each pipe starts a frame with a little-endian u32 length. The source is
+limited to 16 MiB, other frames to 512 KiB. At most one turn is in flight. The parent sleeps between events and
+timer deadlines, checks replies and kills a worker that misses a deadline. QuickJS separately limits heap, stack
+and execution time. This is crash and hang isolation plus "no doors". It is not an operating system sandbox.
+Only plugins on the user's own computer may run.

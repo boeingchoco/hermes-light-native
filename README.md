@@ -67,6 +67,7 @@ It installs beside the official desktop app and shares nothing with it.
     cargo run -p hermes-light            # Linux window, for development
     cargo test --workspace
 
+    sudo apt-get install libclang-18-dev  # Ubuntu 24.04, for Windows QuickJS bindings
     eval "$(packaging/get-tools.sh ~/.cache/hermes-light-tools)"
     packaging/build-windows.sh dist      # Windows exe and installer, built on Linux
 

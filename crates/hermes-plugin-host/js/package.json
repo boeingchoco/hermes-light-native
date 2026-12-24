@@ -1,0 +1,11 @@
+{
+  "private": true,
+  "dependencies": {
+    "@nanostores/react": "1.1.0",
+    "@tanstack/react-query": "5.108.4",
+    "esbuild": "0.28.2",
+    "nanostores": "1.4.2",
+    "react": "19.3.1",
+    "react-reconciler": "0.34.0"
+  }
+}

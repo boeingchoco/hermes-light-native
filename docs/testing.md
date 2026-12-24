@@ -45,3 +45,7 @@ CI builds the installer on Linux and runs `tools/try-installer.ps1` with it on W
 start, install over it, remove. It keeps a picture of the window as an artifact.
 
 What a server cannot show is in [windows-checklist.md](windows-checklist.md).
+
+The workspace tests also check the committed plugin bundle, module restrictions, tree and pipe limits, and a real
+child with an endless promise chain. Normal builds need no npm. To change the bundle, run `npm ci --ignore-scripts`
+and `./rebuild.sh` in `crates/hermes-plugin-host/js`. Commit the sources, lock, notices, bundle and digest together.
