@@ -241,19 +241,27 @@ pub async fn sign_out(rt: &Handle, ep: &Endpoint, cred: &Credential) {
                 return Ok(());
             }
         }
-        // `hermes serve` revokes only a login it finds in its cookies, whose names depend on the address.
-        let prefix = match (ep.base.starts_with("https://"), ep.host().contains('/')) {
-            (false, _) => "",
-            (true, false) => "__Host-",
-            (true, true) => "__Secure-",
-        };
-        let cookies = [("at", access), ("rt", refresh), ("provider", provider)];
-        let cookies = cookies.map(|(name, value)| format!("{prefix}hermes_session_{name}={value}")).join("; ");
+        // `hermes serve` revokes only a login it finds in its cookies.
+        let cookies = login_cookies(&ep, &[("at", &access), ("rt", &refresh), ("provider", &provider)]);
         http::send_unchecked(http.request(Method::POST, "/auth/logout").header(COOKIE, cookies)).await.map(drop)
     });
     if let Err(error) = done.await {
         log::info!("sign-out on the server failed: {}", error.reason());
     }
+}
+
+/// A login in the cookies of `hermes serve`. Behind HTTPS their names say whether the server knows a path in front of
+/// it. A proxy need not tell it about the one in the address, so then both names are given.
+fn login_cookies(ep: &Endpoint, login: &[(&str, &str)]) -> String {
+    let prefixes: &[&str] = match (ep.base.starts_with("https://"), ep.host().contains('/')) {
+        (false, _) => &[""],
+        (true, false) => &["__Host-"],
+        (true, true) => &["__Secure-", "__Host-"],
+    };
+    let cookies = prefixes
+        .iter()
+        .flat_map(|prefix| login.iter().map(move |(name, value)| format!("{prefix}hermes_session_{name}={value}")));
+    cookies.collect::<Vec<_>>().join("; ")
 }
 
 /// One run of the native-app sign-in.
@@ -780,6 +788,14 @@ mod tests {
         assert_eq!(paths, ["/auth/native/logout"]);
         assert!(request.contains(r#""login_id":"native:1""#));
         assert_eq!(sign_out(Some("native:1"), false).await.0, ["/auth/native/logout", "/auth/logout"]);
+    }
+
+    #[test]
+    fn a_login_has_every_cookie_name_the_server_may_look_for() {
+        let cookies = |address: &str| login_cookies(&Endpoint::parse(address).unwrap(), &[("at", "A")]);
+        assert_eq!(cookies("http://host/hermes"), "hermes_session_at=A");
+        assert_eq!(cookies("https://host"), "__Host-hermes_session_at=A");
+        assert_eq!(cookies("https://host/hermes"), "__Secure-hermes_session_at=A; __Host-hermes_session_at=A");
     }
 
     #[tokio::test]
