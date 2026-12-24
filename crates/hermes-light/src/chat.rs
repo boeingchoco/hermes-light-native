@@ -3,7 +3,7 @@
 use crate::composer::{Command, Composer, ComposerEvent, LocalFile, Status};
 use crate::i18n::{Spoken, t, ta};
 use crate::model_menu::{ModelMenu, ModelMenuEvent, Pick};
-use crate::outbox::{Kept, Message, Mode, Outgoing, Refused, not_sent, refused};
+use crate::outbox::{self, Kept, Message, Mode, Outgoing, Refused, not_sent, refused};
 use crate::prefs::Env;
 use crate::prompts::PromptUi;
 use crate::rows::Group;
@@ -105,6 +105,18 @@ pub fn left_behind(server: &str, cx: &App) -> Vec<Unsent> {
             let profile = creating.profile.clone();
             let outbox = kept.clone().outbox();
             Some(Unsent { key: None, profile, creating: Some(creating), files: Vec::new(), outbox })
+        })
+        .collect()
+}
+
+/// Chats on the server that hold messages which did not get there.
+pub fn with_unsent(server: &str, cx: &App) -> Vec<SessionKey> {
+    let of_server = format!("{server}/");
+    let unsent = Env::get(cx).prefs.unsent.iter().filter(|(_, kept)| kept.create.is_none());
+    unsent
+        .filter_map(|(slot, _)| {
+            let (profile, id) = slot.strip_prefix(&of_server)?.split_once('/')?;
+            Some(SessionKey { profile: profile.into(), id: id.into() })
         })
         .collect()
 }
@@ -284,6 +296,8 @@ pub struct Chat {
     picture_tick: u64,
     /// In the order they were sent.
     outbox: Vec<Outgoing>,
+    /// Slash commands that the server has not answered yet. The box is empty by then and nothing is drawn.
+    commands: Vec<String>,
     /// Ends when the message sent last has its answer. The next one waits for it.
     last_sent: Option<oneshot::Receiver<()>>,
     /// Where the settings keep the draft and the outbox of this chat.
@@ -368,6 +382,7 @@ impl Chat {
             pictures: HashMap::new(),
             picture_tick: 0,
             outbox,
+            commands: Vec::new(),
             last_sent: None,
             kept_at,
             stopping: false,
@@ -635,7 +650,12 @@ impl Chat {
 
     /// Closing this chat now would lose something that exists nowhere else.
     pub fn must_stay(&self, cx: &App) -> bool {
-        self.running() || self.rewinding > 0 || !self.outbox.is_empty() || self.composer.read(cx).has_files()
+        let words = !self.outbox.is_empty() || !self.commands.is_empty();
+        self.running() || self.rewinding > 0 || words || self.composer.read(cx).has_files()
+    }
+
+    pub fn has_unsent(&self) -> bool {
+        !self.outbox.is_empty()
     }
 
     /// Closing the window now would lose files. Words are in the settings.
@@ -652,12 +672,8 @@ impl Chat {
             return None;
         }
         for outgoing in &mut outbox {
-            let corrects = outgoing.message.mode.corrects();
-            // It may have arrived.
-            outgoing.failed.get_or_insert_with(|| match corrects {
-                true => t("thread.maybe_sent").to_owned(),
-                false => not_sent(&Error::Offline),
-            });
+            // Its request goes on without this view.
+            outgoing.failed.get_or_insert_with(|| t("thread.maybe_sent").to_owned());
         }
         let creating = self.key.is_none().then(|| self.creating.clone());
         Some(Unsent { key: self.key.clone(), profile: self.profile.clone(), creating, files, outbox })
@@ -673,18 +689,12 @@ impl Chat {
             let draft = Env::get(cx).prefs.drafts.get(&self.kept_at).cloned().unwrap_or_default();
             self.composer.update(cx, |composer, cx| composer.set_text(&draft, window, cx));
         }
-        self.merge_outbox(unsent.outbox);
+        outbox::merge(&mut self.outbox, unsent.outbox);
         self.keep(cx);
         // An existing chat draws them after its load.
         if self.key.is_none() {
             self.redraw_unsent(cx);
         }
-    }
-
-    /// Those that are here already may lack their files.
-    fn merge_outbox(&mut self, more: Vec<Outgoing>) {
-        self.outbox.retain(|old| !more.iter().any(|new| new.message.id == old.message.id));
-        self.outbox.extend(more);
     }
 
     /// Names the request that makes this chat.
@@ -699,7 +709,7 @@ impl Chat {
         let draft = prefs.drafts.get(&there).cloned();
         let kept = prefs.unsent.get(&there).cloned().unwrap_or_default().outbox();
         let ours = std::mem::replace(&mut self.outbox, kept);
-        self.merge_outbox(ours);
+        outbox::merge(&mut self.outbox, ours);
         self.key = Some(key.clone());
         self.keep(cx);
         cx.emit(ChatEvent::Adopted { key, draft });
@@ -1428,7 +1438,8 @@ impl Chat {
         if let Some(making) = &self.making {
             return making.clone();
         }
-        if !std::mem::replace(&mut self.asked_to_create, true) {
+        let again = std::mem::replace(&mut self.asked_to_create, true);
+        if !again {
             (self.creating.model, self.creating.provider) = self.picks.model.shown.clone().unzip();
             self.creating.reasoning = self.picks.effort.shown.clone();
             self.creating.service_tier = self.picks.fast.map(tier);
@@ -1463,6 +1474,10 @@ impl Chat {
                 this.redraw_unsent(cx);
                 this.late_picks(&new, window, cx);
                 this.sync_composer(cx);
+                // An earlier try may have made the chat, and its first turn may be over already.
+                if again {
+                    this.load(window, cx);
+                }
             });
             Ok(opened.key)
         });
@@ -1562,42 +1577,61 @@ impl Chat {
     }
 
     fn run_slash(&mut self, command: String, depth: u8, window: &mut Window, cx: &mut Context<Self>) {
+        self.commands.push(command.clone());
+        self.keep(cx);
         let client = self.client(cx);
         let ensure = self.ensure_session(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = async { client.slash_exec(&ensure.await?, &command).await }.await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(SlashResult::Output(output)) => this.show_note(&output, cx),
-                Ok(SlashResult::Submit { text, display, notice, goal_resume }) => {
-                    if let Some(notice) = notice {
-                        window.push_notification(Notification::info(notice), cx);
-                    }
-                    let mode = if this.running() { Mode::Queue } else { Mode::Now };
-                    let mut outgoing = Outgoing::text(text, mode);
-                    outgoing.message.display = Some(display).filter(|display| !display.is_empty());
-                    outgoing.message.goal = goal_resume;
-                    this.send(outgoing, window, cx);
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(ix) = this.commands.iter().position(|running| *running == command) {
+                    this.commands.remove(ix);
                 }
-                Ok(SlashResult::Prefill(text)) => {
-                    this.composer.update(cx, |c, cx| c.restore(&text, Vec::new(), window, cx));
-                }
-                Ok(SlashResult::Alias(target)) if depth < 3 => {
-                    if !this.slash(&target, window, cx) {
-                        this.run_slash(target, depth + 1, window, cx);
-                    }
-                }
-                Ok(SlashResult::Alias(_)) => {}
-                Err(error) => {
-                    this.composer.update(cx, |c, cx| c.restore(&command, Vec::new(), window, cx));
-                    if error.reason() == "unsupported_command" {
-                        window.push_notification(Notification::warning(t("slash.none")), cx);
-                    } else {
-                        toast(&error, t("error.title"), window, cx);
-                    }
-                }
+                this.on_slash(command, depth, result, window, cx);
+                this.keep(cx);
             });
         })
         .detach();
+    }
+
+    fn on_slash(
+        &mut self,
+        command: String,
+        depth: u8,
+        result: Result<SlashResult, Error>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(SlashResult::Output(output)) => self.show_note(&output, cx),
+            Ok(SlashResult::Submit { text, display, notice, goal_resume }) => {
+                if let Some(notice) = notice {
+                    window.push_notification(Notification::info(notice), cx);
+                }
+                let mode = if self.running() { Mode::Queue } else { Mode::Now };
+                let mut outgoing = Outgoing::text(text, mode);
+                outgoing.message.display = Some(display).filter(|display| !display.is_empty());
+                outgoing.message.goal = goal_resume;
+                self.send(outgoing, window, cx);
+            }
+            Ok(SlashResult::Prefill(text)) => {
+                self.composer.update(cx, |c, cx| c.restore(&text, Vec::new(), window, cx));
+            }
+            Ok(SlashResult::Alias(target)) if depth < 3 => {
+                if !self.slash(&target, window, cx) {
+                    self.run_slash(target, depth + 1, window, cx);
+                }
+            }
+            Ok(SlashResult::Alias(_)) => {}
+            Err(error) => {
+                self.composer.update(cx, |c, cx| c.restore(&command, Vec::new(), window, cx));
+                if error.reason() == "unsupported_command" {
+                    window.push_notification(Notification::warning(t("slash.none")), cx);
+                } else {
+                    toast(&error, t("error.title"), window, cx);
+                }
+            }
+        }
     }
 
     fn show_note(&mut self, output: &str, cx: &mut Context<Self>) {
@@ -1617,7 +1651,7 @@ impl Chat {
     }
 
     /// Takes back everything from the user message `row` on. `known` are the user rows that were there
-    /// when the user decided it: the server refuses if it has a newer one.
+    /// when the user decided it: the server refuses if it has a newer one. `otherwise` runs when nothing was taken back.
     fn rewind(
         &mut self,
         row: i64,
@@ -1625,8 +1659,9 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        otherwise: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let Some(key) = self.key.clone().filter(|_| self.rewinding == 0) else { return };
+        let Some(key) = self.key.clone().filter(|_| self.rewinding == 0) else { return otherwise(self, window, cx) };
         self.read_id += 1;
         self.rewinding += 1;
         let (client, read_id) = (self.client(cx), self.read_id);
@@ -1634,6 +1669,7 @@ impl Chat {
             if let Err(error) = client.rewind(&key, row, &known).await {
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.rewinding -= 1;
+                    otherwise(this, window, cx);
                     toast(&error, t("error.title"), window, cx);
                     if error.reason() == "revision_conflict" {
                         this.load(window, cx);
@@ -1690,9 +1726,10 @@ impl Chat {
             let _ = this.update_in(cx, |this, window, cx| match typed {
                 Ok((files, lines)) => {
                     let text = lines + &user.text;
-                    this.rewind(row, known, window, cx, move |this, window, cx| {
+                    let back = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                         this.composer.update(cx, |c, cx| c.restore(&text, files, window, cx));
-                    });
+                    };
+                    this.rewind(row, known, window, cx, back, |_, _, _| {});
                 }
                 // Nothing is taken back yet.
                 Err(error) => toast(&error, t("error.title"), window, cx),
@@ -1707,9 +1744,10 @@ impl Chat {
         }
         if let Some((row, UserRow { text, attachments: stored, .. })) = self.last_user() {
             let known = self.transcript.user_rows();
-            self.rewind(row, known, window, cx, move |this, window, cx| {
+            let again = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                 this.send_with(text, stored, window, cx);
-            });
+            };
+            self.rewind(row, known, window, cx, again, |_, _, _| {});
         } else {
             // The server did not store the failed turn, so there is nothing to take back.
             let last = self.transcript.rows().iter().rev().find_map(|row| match &row.kind {
@@ -1748,10 +1786,14 @@ impl Chat {
             window,
             cx,
             move |text, window, cx| {
-                let (stored, known) = (user.attachments.clone(), known.clone());
+                let (stored, known, typed) = (user.attachments.clone(), known.clone(), text.clone());
                 let _ = this.update(cx, |this, cx| {
-                    this.rewind(row, known, window, cx, move |this, window, cx| {
+                    let send = move |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
                         this.send_with(text, stored, window, cx);
+                    };
+                    // The old message stays as it was. The new words are kept in the message box.
+                    this.rewind(row, known, window, cx, send, move |this, window, cx| {
+                        this.composer.update(cx, |c, cx| c.restore(&typed, Vec::new(), window, cx));
                     });
                 });
             },
@@ -2076,10 +2118,19 @@ impl Chat {
         slot(&self.server.read(cx).id, &self.profile, id)
     }
 
+    /// What is in the box, after the commands that the server has not answered yet.
+    pub fn words(&self, cx: &App) -> String {
+        let typed = self.composer.read(cx).text(cx);
+        self.commands.iter().rev().fold(typed, |rest, command| match rest.is_empty() {
+            true => command.clone(),
+            false => format!("{command}\n{rest}"),
+        })
+    }
+
     /// Writes down what exists only here: the words in the box and the messages the server has not taken.
     pub fn keep(&mut self, cx: &mut App) {
         self.draft_task = None;
-        let text = Some(self.composer.read(cx).text(cx)).filter(|text| !text.trim().is_empty());
+        let text = Some(self.words(cx)).filter(|text| !text.trim().is_empty());
         let create = self.key.is_none().then_some(&self.creating);
         let kept = Some(Kept::new(create, &self.outbox)).filter(|kept| !kept.is_empty());
         let now = self.slot(cx);

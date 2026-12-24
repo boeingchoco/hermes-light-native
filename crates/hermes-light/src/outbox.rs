@@ -169,6 +169,18 @@ impl Kept {
     }
 }
 
+/// Adds messages of another view of the same chat. The same one may be in both, here with its files and there only with
+/// their names.
+pub fn merge(outbox: &mut Vec<Outgoing>, more: Vec<Outgoing>) {
+    for new in more {
+        match outbox.iter_mut().find(|old| old.message.id == new.message.id) {
+            Some(old) if old.failed.is_none() || old.message.lost.len() < new.message.lost.len() => {}
+            Some(old) => *old = new,
+            None => outbox.push(new),
+        }
+    }
+}
+
 /// What became of words for the running turn when the server did not say yes.
 #[derive(Debug, PartialEq)]
 pub enum Refused {
@@ -202,6 +214,26 @@ mod tests {
 
     fn file(name: &str) -> LocalFile {
         LocalFile { name: name.into(), mime: "text/plain", bytes: Arc::new(vec![1; 64]) }
+    }
+
+    #[test]
+    fn two_views_of_a_chat_keep_the_files() {
+        let mut whole = Outgoing::text("보고서야".into(), Mode::Now);
+        whole.files = vec![file("report.pdf")];
+        let copy = Kept::new(None, &[whole.clone()]).outbox();
+        let other = Outgoing::text("다음".into(), Mode::Queue);
+        let sending = |outbox: &[Outgoing]| outbox[0].failed.is_none();
+
+        let mut outbox = vec![whole.clone()];
+        merge(&mut outbox, [copy.clone(), vec![other]].concat());
+        assert_eq!((outbox.len(), outbox[0].files.len(), sending(&outbox)), (2, 1, true));
+        whole.failed = Some("not sent".into());
+        let mut outbox = vec![whole.clone()];
+        merge(&mut outbox, copy.clone());
+        assert_eq!(outbox[0].files.len(), 1, "a copy without the file does not replace it");
+        let mut outbox = copy;
+        merge(&mut outbox, vec![whole]);
+        assert_eq!((outbox.len(), outbox[0].files.len()), (1, 1));
     }
 
     #[test]

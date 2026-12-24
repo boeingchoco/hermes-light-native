@@ -141,7 +141,51 @@ impl Workspace {
                 this.give_unsent(unsent, window, cx);
             }
         }
+        // Later: the first window takes notes only once it is complete.
+        cx.defer_in(window, Self::tell_unsent);
         this
+    }
+
+    /// Nobody would miss a message that is still unsent in a chat that is not on the screen.
+    fn tell_unsent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.chats.iter().filter(|chat| **chat != self.active && chat.read(cx).has_unsent());
+        let (mut new, mut made) = (Vec::new(), crate::chat::with_unsent(&self.connection.id, cx));
+        for chat in hidden {
+            match &chat.read(cx).key {
+                Some(key) if made.contains(key) => {}
+                Some(key) => made.push(key.clone()),
+                None => new.push(chat.clone()),
+            }
+        }
+        made.retain(|key| self.active.read(cx).key.as_ref() != Some(key));
+        for key in made {
+            self.note_unsent(key.id.clone(), window, cx, move |this, window, cx| {
+                this.use_profile(key.profile.clone(), window, cx);
+                this.open(key.clone(), false, window, cx);
+            });
+        }
+        for chat in new {
+            self.note_unsent(chat.read(cx).request().to_owned(), window, cx, move |this, window, cx| {
+                this.use_profile(chat.read(cx).profile.clone(), window, cx);
+                this.show(chat.clone(), window, cx);
+            });
+        }
+    }
+
+    fn note_unsent(
+        &self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let this = cx.entity().downgrade();
+        let note = Notification::warning(t("thread.unsent_elsewhere"));
+        let note = note.id1::<Unsent>(SharedString::from(id)).autohide(false);
+        let note = note.on_click(move |_, window, cx| {
+            let _ = this.update(cx, |this, cx| open(this, window, cx));
+        });
+        window.push_notification(note, cx);
     }
 
     pub fn take_unsent(&mut self, cx: &mut Context<Self>) -> Vec<Unsent> {
@@ -428,7 +472,7 @@ impl Workspace {
         let (unsent, typed) = goes.update(cx, |chat, cx| {
             let unsent = chat.take_unsent(cx);
             chat.release(window, cx);
-            (unsent, chat.composer.read(cx).text(cx))
+            (unsent, chat.words(cx))
         });
         stays.update(cx, |chat, cx| {
             if !typed.trim().is_empty() {
@@ -454,7 +498,9 @@ impl Workspace {
                     composer.update(cx, |composer, cx| composer.restore(draft, Vec::new(), window, cx));
                 }
                 if *chat == self.active {
-                    self.remember(Some(key.clone()), cx);
+                    if !self.is_read_only(chat, cx) {
+                        self.remember(Some(key.clone()), cx);
+                    }
                     self.sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(key.clone()), cx));
                 }
                 self.sidebar.update(cx, |sidebar, cx| sidebar.reload(true, Duration::from_millis(400), cx));

@@ -1219,6 +1219,10 @@
   "Not confirmed. It may have arrived already.",
   "확인을 받지 못했어요. 이미 전달됐을 수 있어요."
  ],
+ "thread.unsent_elsewhere": [
+  "A message in another chat may not have been sent. Click to open that chat.",
+  "다른 채팅에 전송이 확인되지 않은 메시지가 있어요. 여기를 누르면 그 채팅이 열려요."
+ ],
  "thread.closed_before": [
   "Not sent before the app closed",
   "앱이 닫히기 전에 보내지 못했어요"
