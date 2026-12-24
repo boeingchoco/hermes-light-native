@@ -487,19 +487,19 @@ impl Client {
 
     // ---- prompts ----
 
-    pub async fn answer_approval(&self, key: &SessionKey, prompt: &Prompt, choice: ApprovalChoice) -> Result<()> {
-        let mut params = json!({"choice": match choice {
-            ApprovalChoice::Once => "once",
-            ApprovalChoice::Session => "session",
-            ApprovalChoice::Always => "always",
-            ApprovalChoice::Deny => "deny",
-        }});
-        // A card that lists several jobs wants to know which ones are allowed.
-        let jobs: Vec<&Value> = list(&prompt.raw["jobs"]).iter().map(|job| &job["index"]).collect();
-        if !jobs.is_empty() && choice != ApprovalChoice::Deny {
-            params["include"] = json!(jobs);
+    /// `kept` holds the numbers of the jobs that are allowed, for a card that lists several.
+    pub async fn answer_approval(
+        &self,
+        key: &SessionKey,
+        prompt: &Prompt,
+        choice: ApprovalChoice,
+        kept: &[i64],
+    ) -> Result<()> {
+        let answer = approval_answer(prompt, choice, kept);
+        if is_request(prompt) {
+            return self.answer_server_request(&prompt.id, answer).await;
         }
-        self.answer_event("approval.respond", key, prompt, params).await
+        self.answer_event("approval.respond", key, prompt, answer).await
     }
 
     /// `answers` holds the picked labels or the typed text per question, in order. A question without one
@@ -823,6 +823,21 @@ impl ListWatch {
     }
 }
 
+fn approval_answer(prompt: &Prompt, choice: ApprovalChoice, kept: &[i64]) -> Value {
+    let mut answer = json!({"choice": match choice {
+        ApprovalChoice::Once => "once",
+        ApprovalChoice::Session => "session",
+        ApprovalChoice::Always => "always",
+        ApprovalChoice::Deny => "deny",
+    }});
+    // The server takes the numbers only with a yes to a card that lists jobs, and then it wants them.
+    let lists_jobs = matches!(&prompt.kind, PromptKind::Approval { jobs, .. } if !jobs.is_empty());
+    if lists_jobs && choice != ApprovalChoice::Deny {
+        answer["include"] = json!(kept);
+    }
+    answer
+}
+
 /// The answers by question. What the user left alone is not in it: an empty answer would take the place of
 /// one that another device gave meanwhile, and nobody tells this client about those.
 fn given_answers(questions: &[Question], answers: Vec<Vec<String>>) -> Map<String, Value> {
@@ -838,6 +853,7 @@ fn given_answers(questions: &[Question], answers: Vec<Vec<String>>) -> Map<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Job;
 
     fn key(id: &str) -> SessionKey {
         SessionKey { profile: "work".into(), id: id.into() }
@@ -858,6 +874,21 @@ mod tests {
         assert!(watch.digest(&notice(1, "p2:1")).refresh_all, "another process");
         assert!(!watch.digest(&notice(2, "p2:2")).refresh_all);
         assert!(watch.digest(&json!({})).refresh_all);
+    }
+
+    #[test]
+    fn only_the_ticked_jobs_are_allowed() {
+        let job = |index| Job { index, name: String::new(), summary: String::new() };
+        let card = |jobs| Prompt {
+            id: "p1".into(),
+            kind: PromptKind::Approval { command: String::new(), description: String::new(), choices: vec![], jobs },
+            raw: Value::Null,
+        };
+        let several = card(vec![job(1), job(2), job(3)]);
+        let answer = approval_answer(&several, ApprovalChoice::Once, &[1, 3]);
+        assert_eq!(answer, json!({"choice": "once", "include": [1, 3]}));
+        assert_eq!(approval_answer(&several, ApprovalChoice::Deny, &[1, 3]), json!({"choice": "deny"}));
+        assert_eq!(approval_answer(&card(vec![]), ApprovalChoice::Always, &[]), json!({"choice": "always"}));
     }
 
     #[test]

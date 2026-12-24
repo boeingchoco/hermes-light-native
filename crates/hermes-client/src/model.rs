@@ -221,6 +221,8 @@ pub enum PromptKind {
         command: String,
         description: String,
         choices: Vec<ApprovalChoice>,
+        /// The jobs of a card that asks for several at once.
+        jobs: Vec<Job>,
     },
     Clarify {
         questions: Vec<Question>,
@@ -242,6 +244,15 @@ pub enum ApprovalChoice {
     Session,
     Always,
     Deny,
+}
+
+/// A scheduled job that waits for approval.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Job {
+    /// Its number in the answer.
+    pub index: i64,
+    pub name: String,
+    pub summary: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]

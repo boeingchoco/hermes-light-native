@@ -262,7 +262,12 @@ fn approvals_survive_a_reconnect() {
         let request = events.until(20, &mut collect).await["payload"].take();
         let prompt = Prompt {
             id: request["prompt_id"].as_str().unwrap().to_owned(),
-            kind: PromptKind::Approval { command: String::new(), description: String::new(), choices: vec![] },
+            kind: PromptKind::Approval {
+                command: String::new(),
+                description: String::new(),
+                choices: vec![],
+                jobs: vec![],
+            },
             raw: request,
         };
         let waiting = client.active_list("default").await.unwrap();
@@ -270,8 +275,8 @@ fn approvals_survive_a_reconnect() {
 
         // Answering while the connection is down works too.
         proxy.cut();
-        client.answer_approval(&key, &prompt, ApprovalChoice::Deny).await.unwrap();
-        client.answer_approval(&key, &prompt, ApprovalChoice::Deny).await.unwrap();
+        client.answer_approval(&key, &prompt, ApprovalChoice::Deny, &[]).await.unwrap();
+        client.answer_approval(&key, &prompt, ApprovalChoice::Deny, &[]).await.unwrap();
         assert!(is_end(&events.until(20, &mut collect).await));
         assert_continuous(&turn, opened.last_seq);
         assert!(turn.iter().any(|e| e["type"] == "approval.settled"));

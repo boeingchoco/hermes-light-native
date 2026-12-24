@@ -777,7 +777,23 @@ fn an_approval_without_a_command_shows_its_description() {
         "choices": ["once", "deny"], "execution_generation": 1}),
     ));
     assert!(matches!(&s.transcript.prompts()[0].kind,
-        PromptKind::Approval { command, description, choices } if command.is_empty() && description == "Read ~/Documents" && choices.len() == 2));
+        PromptKind::Approval { command, description, choices, .. } if command.is_empty() && description == "Read ~/Documents" && choices.len() == 2));
+}
+
+#[test]
+fn an_approval_for_several_jobs_lists_them() {
+    let mut s = Shadow::default();
+    let jobs = json!([{"index": 1, "name": "아침 브리핑", "summary": "\"아침 브리핑\" (every day at 08:00): 뉴스 요약"},
+        {"index": 2, "name": "백업", "summary": "\"백업\" (every Monday): 폴더 백업"}]);
+    let card = json!({"kind": "approval", "approval_kind": "schedule", "prompt_id": "p1", "command": "<cronjob_manage>",
+        "description": "Schedule these 2 jobs:", "jobs": jobs, "choices": ["once", "deny"], "execution_generation": 1});
+    s.apply(&e("approval.request", card));
+    let PromptKind::Approval { jobs, .. } = &s.transcript.prompts()[0].kind else { panic!() };
+    assert_eq!(
+        jobs.iter().map(|job| (job.index, job.name.as_str())).collect::<Vec<_>>(),
+        [(1, "아침 브리핑"), (2, "백업")]
+    );
+    assert!(jobs[1].summary.ends_with("폴더 백업"));
 }
 
 #[test]

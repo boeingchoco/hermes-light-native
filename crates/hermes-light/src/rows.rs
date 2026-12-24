@@ -649,7 +649,7 @@ fn render_todos(todos: &[Todo], tk: &Tokens) -> impl IntoElement + use<> {
     }))
 }
 
-fn diff_colors(text: &str, tk: &Tokens) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+pub(crate) fn diff_colors(text: &str, tk: &Tokens) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
     let mut at = 0;
     let mut out = Vec::new();
     for line in text.split_inclusive('\n') {
@@ -669,7 +669,7 @@ fn diff_colors(text: &str, tk: &Tokens) -> Vec<(std::ops::Range<usize>, Highligh
 }
 
 /// At most `max` bytes, cut at a line end when one is near.
-fn clip(text: &str, max: usize) -> &str {
+pub(crate) fn clip(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }

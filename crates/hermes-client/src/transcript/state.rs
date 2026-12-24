@@ -189,7 +189,7 @@ fn parse_prompt(kind: &str, v: &Value) -> Option<Prompt> {
         "approval" | "approval.request" => PromptKind::Approval {
             // Folder, website and schedule approvals have no command, only a description.
             command: field(p, "command").unwrap_or_default().into(),
-            description: field(p, "description").or_else(|| field(p, "why")).unwrap_or_default().into(),
+            description: field(p, "description").unwrap_or_default().into(),
             choices: array(&p["choices"])
                 .iter()
                 .filter_map(|v| match v.as_str()? {
@@ -198,6 +198,13 @@ fn parse_prompt(kind: &str, v: &Value) -> Option<Prompt> {
                     "always" => Some(ApprovalChoice::Always),
                     "deny" => Some(ApprovalChoice::Deny),
                     _ => None,
+                })
+                .collect(),
+            jobs: array(&p["jobs"])
+                .iter()
+                .filter_map(|job| {
+                    let text = |key| field(job, key).unwrap_or_default().to_owned();
+                    Some(Job { index: job["index"].as_i64()?, name: text("name"), summary: text("summary") })
                 })
                 .collect(),
         },
