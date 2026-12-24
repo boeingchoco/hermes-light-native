@@ -1,0 +1,79 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Libraries of the Linux window
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig-dev libfreetype-dev libwayland-dev \
+            libx11-xcb-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev shellcheck
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all --check
+      - run: shellcheck packaging/*.sh tools/*.sh tools/test-server/*.sh
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  # The same tests where they matter: DPAPI, registry, Windows sockets and files.
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test -p hermes-client --locked
+
+  # The client against an unmodified Hermes gateway with a mock model.
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      HERMES_VERSION: v1.1.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: NousResearch/hermes-agent
+          ref: ${{ env.HERMES_VERSION }}
+          path: hermes-agent
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the gateway
+        run: |
+          pipx install uv==0.12.2
+          cd hermes-agent
+          uv sync --locked --no-dev --extra web --python 3.14
+      - run: cargo test -p hermes-client --locked --no-run
+      - run: tools/live-tests.sh
+        env:
+          HERMES_AGENT: ${{ github.workspace }}/hermes-agent
+      - name: Server log
+        if: failure()
+        run: tail -n 60 /tmp/hermes-light-test/*/serve.log || true
+
+  installer:
+    uses: ./.github/workflows/installer.yml

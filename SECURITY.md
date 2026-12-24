@@ -1,0 +1,14 @@
+# Security
+
+Please report a security problem privately:
+[Report a vulnerability](https://github.com/boeingchoco/hermes-light-native/security/advisories/new). Do not open a
+public issue. Only the latest release gets fixes.
+
+What the program promises:
+
+- Tokens and secret headers go only to the server they belong to. Redirects are not followed.
+- On Windows they are stored encrypted with DPAPI for the current user. They are never written to the log.
+- Only `http` and `https` links open, and only after a click. Remote pictures in answers are not loaded.
+- An approval names what it allows, and an answer reaches only the request it was given for.
+
+Problems in the agent or the server belong to [Hermes Agent](https://github.com/NousResearch/hermes-agent).

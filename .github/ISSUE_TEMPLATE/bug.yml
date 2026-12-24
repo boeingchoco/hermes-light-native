@@ -1,0 +1,27 @@
+name: Bug
+description: Something does not work / 문제가 있어요
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect? / 무슨 일이 있었나요?
+      description: Steps help most. Remove server names, tokens and private messages.
+    validations: { required: true }
+  - type: input
+    id: app
+    attributes: { label: App version / 앱 버전, placeholder: "1.1.1" }
+    validations: { required: true }
+  - type: input
+    id: server
+    attributes: { label: Hermes Agent version on the server / 서버의 Hermes 버전, placeholder: "v1.1.0" }
+  - type: input
+    id: windows
+    attributes: { label: Windows version / 윈도우 버전, placeholder: "Windows 11 26H2" }
+    validations: { required: true }
+  - type: textarea
+    id: log
+    attributes:
+      label: Log / 로그
+      description: From %APPDATA%\HermesLightNative\logs\app.log. Read it before you paste it.
+      render: text

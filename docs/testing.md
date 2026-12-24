@@ -1,0 +1,43 @@
+# Testing
+
+## Without a server
+
+    cargo test --workspace
+
+`crates/hermes-client/tests/transcript_replay.rs` feeds recorded gateway traffic (`tests/fixtures/*.jsonl`) through the
+transcript. The names in the recordings are made up. Tests named `live_*` skip themselves without a server.
+
+## Against a real gateway
+
+A checkout of Hermes Agent v1.1.0 or later and [uv](https://docs.astral.sh/uv/) are enough. A mock model answers, so
+no account and no key is needed, and `~/.hermes` is not touched.
+
+    git clone --depth 1 --branch v1.1.0 https://github.com/NousResearch/hermes-agent ~/hermes-agent
+    (cd ~/hermes-agent && uv sync --locked --no-dev --extra web --python 3.14)
+    HERMES_AGENT=~/hermes-agent tools/live-tests.sh
+
+A single server for trying things by hand:
+
+    export HERMES_AGENT=~/hermes-agent
+    tools/test-server/server.sh start play 18800 password manual   # prints address, user and password
+    tools/test-server/server.sh restart play                        # like a crash
+    tools/test-server/server.sh stop play
+
+Words in a message steer the mock model, for example `LONG`, `SLOW`, `THINK`, `FAIL` or `CALL(tool)[{…}]`; see the top of
+`tools/test-server/mock_llm.py`.
+
+## The window
+
+    cargo build -p hermes-light --features driver
+    tools/ui.sh /tmp/window.png <<'X'
+    find label:"Connect"
+    X
+
+`tools/ui.sh` runs the Linux window on a virtual screen, sends it clicks and keys, and takes pictures.
+
+## Windows
+
+CI builds the installer on Linux and runs `tools/try-installer.ps1` with it on Windows Server: install, start, second
+start, install over it, remove. It keeps a picture of the window as an artifact.
+
+What a server cannot show is in [windows-checklist.md](windows-checklist.md).

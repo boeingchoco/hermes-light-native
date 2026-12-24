@@ -1,45 +1,73 @@
 # Hermes Light Native
 
-A remote-only Hermes desktop client for Windows, written in Rust. It does the job of Hermes Light (the
-Electron client in `apps/desktop`) without a browser engine: [GPUI](https://crates.io/crates/gpui) draws the
-window on the GPU. It needs a running Hermes gateway, v1.1.0 or later, on another machine or on this one.
+English | [한국어](README.ko.md)
 
-It installs beside the Electron app and shares nothing with it. Connections saved there can be imported.
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) is an AI agent that lives on your own server. Hermes
+Light Native is a small Windows program to talk to it from your PC. It is written in Rust and draws its window on the
+GPU with [GPUI](https://crates.io/crates/gpui), without a browser engine inside. The agent itself stays on the server:
+nothing runs on the PC but the window.
+
+This is a community project. It is not made or supported by Nous Research.
+
+![A chat in Hermes Light Native](docs/images/chat.png)
+
+## What it does
+
+- Chats with search, pinning, archive, profiles, and the chats of other channels such as Telegram and cron to read
+- Streaming answers with thoughts, tool calls, tables, code and diffs
+- Approvals, questions and password prompts, also as Windows notifications
+- Messages while an answer runs: correct it, steer it, or queue for later
+- Files and pictures by picker, drag and drop, or paste
+- Slash commands, model and effort choice, undo, edit, branch, compress
+- Sign-in by password, browser, or token, and extra headers for a proxy in front of the server
+- Goes on where it was after sleep, a change of network or a restart of the server
+- English and Korean, light and dark
+
+It does not start or install Hermes on the PC, and it has no voice, file browser or scheduler. For those use the
+official desktop app or the web dashboard.
+
+## Install
+
+1. Download `Hermes-Light-Native-Setup-<version>-x64.exe` from the
+   [latest release](https://github.com/boeingchoco/hermes-light-native/releases/latest) and run it. It needs no
+   administrator rights. Windows 10 1903 or later, 64-bit.
+2. The file is not code-signed, so SmartScreen may warn at the first start: choose *More info*, then *Run anyway*.
+   `SHA256SUMS` in the release lets you check the download first:
+   `Get-FileHash .\Hermes-Light-Native-Setup-<version>-x64.exe`.
+3. Enter the address of your Hermes server and sign in. Connections saved in the official desktop app can be imported.
+
+The server needs Hermes Agent v1.1.0 or later, with `hermes serve` (or the dashboard) reachable from the PC. Put HTTPS
+or a private network such as Tailscale between the two.
+
+There is no automatic update. To update, run the new setup over the old one; settings stay.
 
 | | |
 |---|---|
 | Program | `%LOCALAPPDATA%\Programs\HermesLightNative` |
 | Settings, saved connections, log | `%APPDATA%\HermesLightNative` (`HERMES_LIGHT_DATA` changes it) |
-| Needs | Windows 10 1903 or later, x64, Direct3D 11 |
+| Secrets | encrypted with DPAPI for your Windows account |
 
-## Layout
+It installs beside the official desktop app and shares nothing with it.
 
-- `crates/hermes-client`: sign-in, HTTP and WebSocket transport, reconnect and replay, saved connections,
-  and the transcript (server events in, drawable rows out). It knows nothing about the UI.
-- `crates/hermes-light`: the window.
-- `assets`: icon, fonts, and `strings.json` with every text in English and Korean.
-- `packaging`: installer script, licence collector, and the Windows build.
+## Known limits
 
-## Develop on Linux
+- Not code-signed, no automatic update, no support for PAC proxy scripts.
+- Built and tested on Linux and on Windows Server in CI. Input methods, notifications and mixed monitor scaling are
+  checked by hand, see [the Windows checklist](docs/windows-checklist.md).
 
-    cargo run -p hermes-light
-    cargo test -p hermes-client
+## Build
 
-Needs the usual X11/Wayland, fontconfig and Vulkan development packages. The tests named `live_*` need a
-running test gateway and skip themselves without one; `crates/hermes-client/tests/live/mod.rs` says which.
+    cargo run -p hermes-light            # Linux window, for development
+    cargo test --workspace
 
-## Build the Windows installer on Linux
+    eval "$(packaging/get-tools.sh ~/.cache/hermes-light-tools)"
+    packaging/build-windows.sh dist      # Windows exe and installer, built on Linux
 
-    export LLVM_MINGW=/path/to/llvm-mingw/bin
-    export MAKENSIS=/path/to/makensis
-    packaging/build-windows.sh dist
+More in [CONTRIBUTING.md](CONTRIBUTING.md), [docs/architecture.md](docs/architecture.md) and
+[docs/testing.md](docs/testing.md). Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
-- `LLVM_MINGW`: a [llvm-mingw](https://github.com/mstorsjo/llvm-mingw) release (x86_64, ucrt).
-- `MAKENSIS`: NSIS 3 with the WinShell plugin. electron-builder's NSIS bundle has both.
+## License
 
-`packaging/shaders` holds GPUI's HLSL shaders in compiled form, because the build of GPUI calls `fxc.exe`,
-which only runs on Windows. They belong to the pinned GPUI version. After an update, compile them again with
-`shaderc.c` (built by llvm-mingw, run under Wine beside Microsoft's `d3dcompiler_47.dll`).
-
-The script refuses an exe that imports a DLL Windows does not ship. The result is not code-signed, so
-SmartScreen warns on the first start.
+[MIT](LICENSE). Icon and interface texts come from Hermes Agent, © Nous Research, under the same licence. The fonts
+Pretendard, JetBrains Mono and Oswald are under the SIL Open Font License, see `assets/fonts`. The licences of all
+Rust packages inside the program are installed with it.
