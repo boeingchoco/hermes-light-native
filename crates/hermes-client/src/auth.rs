@@ -506,14 +506,23 @@ impl Keeper {
         }
     }
 
-    /// The path of the live socket. A bearer login needs a fresh single-use ticket for every dial.
+    /// The path of the live socket. Every dial needs a fresh single-use ticket: the address ends up in the logs of
+    /// proxies, where a lasting secret has no place.
     pub async fn socket_path(self: &Arc<Self>) -> Result<String> {
         let encode = |secret: &str| utf8_percent_encode(secret, NON_ALPHANUMERIC).to_string();
-        match self.current(None).await? {
-            Credential::None => Ok("/api/ws".into()),
-            Credential::Token(token) => Ok(format!("/api/ws?token={}", encode(&token))),
-            Credential::Bearer { .. } => Ok(format!("/api/ws?ticket={}", encode(&self.ticket().await?))),
-        }
+        let ticket = match self.current(None).await? {
+            Credential::None => return Ok("/api/ws".into()),
+            Credential::Bearer { .. } => self.ticket().await?,
+            Credential::Token(token) => match self.ticket().await {
+                // A gateway without a sign-in gives no tickets, not even for its own token.
+                Err(Error::SignInRequired) => {
+                    self.check().await?;
+                    return Ok(format!("/api/ws?token={}", encode(&token)));
+                }
+                ticket => ticket?,
+            },
+        };
+        Ok(format!("/api/ws?ticket={}", encode(&ticket)))
     }
 
     async fn ticket(self: &Arc<Self>) -> Result<String> {
@@ -628,6 +637,21 @@ mod tests {
         assert_eq!(keeper.current(None).await.unwrap(), login, "it works to its end");
         assert_eq!(keeper.check().await.unwrap_err().reason(), "sign_in_required");
         assert_eq!(requests.lock().len(), 1, "there is nothing to renew it with");
+    }
+
+    #[tokio::test]
+    async fn a_session_token_stays_out_of_the_address_where_tickets_exist() {
+        let path = async |ticket: u16, me: u16| {
+            let answer = move |path: &str| match path {
+                "/api/auth/ws-ticket" => (ticket, json!({"ticket": "once"})),
+                _ => (me, Value::Null),
+            };
+            let keeper = Keeper::new(gateway(answer).await.0, Credential::Token("a b".into()), |_| {});
+            keeper.socket_path().await.map_err(|error| error.reason().to_owned())
+        };
+        assert_eq!(path(200, 200).await.unwrap(), "/api/ws?ticket=once");
+        assert_eq!(path(401, 200).await.unwrap(), "/api/ws?token=a%20b", "a gateway without a sign-in");
+        assert_eq!(path(401, 401).await.unwrap_err(), "sign_in_required", "a wrong token goes nowhere");
     }
 
     #[tokio::test]
