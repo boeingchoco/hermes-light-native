@@ -629,6 +629,17 @@ fn a_queued_message_moves_below_the_turn_it_waited_for() {
         matches!(&s.rows.last().unwrap().kind, RowKind::User(u) if u.text == "next" && u.delivery == Delivery::Sent)
     );
     assert_eq!(s.rows.len(), 3);
+
+    // The turn went on before the server said that the message waits.
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "t1"})));
+    let changes = s.transcript.local_send("s2", "next", vec![]);
+    s.check(&changes);
+    s.apply(&e("tool.start", json!({"tool_id": "c1", "name": "terminal", "args": {"command": "ls"}})));
+    s.apply(&info(true, "queued"));
+    assert!(matches!(&s.rows[0].kind, RowKind::User(_)));
+    s.apply(&info(true, "started"));
+    assert!(matches!(&s.rows[1].kind, RowKind::User(u) if u.delivery == Delivery::Sent));
 }
 
 #[test]
@@ -659,6 +670,21 @@ fn waiting_messages_stay_below_the_turn_that_runs() {
     s.apply(&e("message.start", json!({"turn_id": "u"})));
     s.apply(&e("message.delta", json!({"text": "둘째 답"})));
     assert_eq!(words(&s), ["(답)", "방향", "(이어서)", "one", "(둘째 답)", "two"]);
+
+    // Another device steers the turn while a message waits here.
+    let row = |id: &str, steer: bool| json!({"admission_id": id, "input_id": id, "status": "queued", "steering": steer, "text": id});
+    s.apply(&e("session.info", json!({"pending": [row("two", false), row("steer", true)]})));
+    s.apply(&e("tool.start", json!({"tool_id": "c", "name": "terminal"})));
+    s.apply(&e("message.delta", json!({"text": "셋째 답"})));
+    assert_eq!(words(&s)[5..], ["steer", &words(&s)[6], "(셋째 답)", "two"]);
+
+    // The title of the running turn is stored and drawn. A message that waits below it does not hide that.
+    let notice = json!({"id": 1, "role": "user", "display_kind": "process_complete", "content": "", "display_metadata": {"display_text": "빌드 끝"}});
+    let snapshot = json!({"running": true, "last_sequence": 1, "info": {"pending": [row("two", false)]}});
+    let start = json!({"type": "message.start", "seq": 1, "payload": {"turn_id": "v", "display_text": "빌드 끝"}});
+    let mut s = Shadow::default();
+    s.load(vec![notice], &snapshot, &[start]);
+    assert_eq!(s.rows.len(), 2, "{:?}", s.rows);
 }
 
 #[test]

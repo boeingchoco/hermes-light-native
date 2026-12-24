@@ -101,8 +101,9 @@ impl Transcript {
                 }
             } else if let Some(body) = r["text"].as_str() {
                 let mut user = text::user(body, Some(id), vec![], steer);
+                let index = if delivery == Delivery::Queued { self.rows.len() } else { self.turn_end() };
                 user.delivery = delivery;
-                self.insert(self.rows.len(), RowKind::User(user), out);
+                self.insert(index, RowKind::User(user), out);
             }
         }
     }

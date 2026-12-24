@@ -224,11 +224,12 @@ impl Transcript {
         }
         self.status = None;
         self.info.execution_generation = generation;
+        let end = self.turn_end();
         if let Some(title) = field(p, "display_text")
             && p["display_kind"] != "hidden"
-            && !matches!(self.rows.last().map(|r|&r.kind),Some(RowKind::Notice{title:t,..}) if t==title)
+            && !matches!(self.rows[..end].last().map(|r|&r.kind),Some(RowKind::Notice{title:t,..}) if t==title)
         {
-            self.insert(self.turn_end(), RowKind::Notice { title: title.into(), body: None }, out);
+            self.insert(end, RowKind::Notice { title: title.into(), body: None }, out);
         }
     }
 
