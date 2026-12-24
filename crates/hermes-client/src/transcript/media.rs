@@ -203,7 +203,8 @@ fn tag(line: &str, from: usize, start: usize) -> Option<Tag<'_>> {
     Some(Tag { range, path })
 }
 
-/// The path at the start of `value`. It can hold spaces when it has a known ending, and else ends at the first one.
+/// The path at the start of `value`. It can hold spaces when it has a known ending or the rest of the line for itself,
+/// and else ends at the first one.
 fn bare_path(value: &str, before: Option<char>) -> &str {
     let whole = &value[..value.find(TAG).unwrap_or(value.len())];
     for (at, _) in whole.match_indices('.') {
@@ -213,6 +214,9 @@ fn bare_path(value: &str, before: Option<char>) -> &str {
         if (PICTURES.contains(&ending.as_str()) || FILES.contains(&ending.as_str())) && ends(&whole[end..]) {
             return &whole[..end];
         }
+    }
+    if whole.len() == value.len() && is_name_with_spaces(value) {
+        return value.trim_end();
     }
     let mut path = whole.split(|c: char| c.is_whitespace() || "`\"<".contains(c)).next().unwrap_or_default();
     // Punctuation and brackets of the sentence around it.
@@ -234,12 +238,35 @@ fn bare_path(value: &str, before: Option<char>) -> &str {
     path
 }
 
+/// Whether the rest of a line looks like one name, such as `/tmp/report 1.parquet`, and not like a path in a sentence.
+fn is_name_with_spaces(rest: &str) -> bool {
+    let rest = rest.trim_end();
+    let Some((first, more)) = rest.split_once(' ') else { return false };
+    let ends_with_name = |words: &str| {
+        words.rsplit_once('.').is_some_and(|(name, ending)| {
+            name.ends_with(|c: char| !c.is_whitespace() && c != '/')
+                && (1..=10).contains(&ending.len())
+                && ending.bytes().all(|b| b.is_ascii_alphanumeric())
+                && ending.bytes().any(|b| b.is_ascii_alphabetic())
+        })
+    };
+    ends_with_name(rest)
+        && !ends_with_name(first)
+        && !first.ends_with(['.', ',', ';', ':', '!', '?'])
+        && !more.contains("://")
+        && !more.split(' ').any(|word| word.starts_with('/'))
+        && !rest.contains(|c: char| c.is_control() || "`\"<".contains(c))
+}
+
 /// A path can end before `rest`. A Korean particle can follow it without a space.
 fn ends(rest: &str) -> bool {
-    match rest.trim_start_matches(['.', '!', '?']).chars().next() {
+    let mut rest = rest.trim_start_matches(['.', '!', '?']).chars();
+    match rest.next() {
         None => true,
+        // Emphasis around the tag, or a name that goes on.
+        Some('_') => !rest.next().is_some_and(char::is_alphanumeric),
         Some(c) if c.is_whitespace() || !c.is_ascii() => true,
-        Some(c) => "`\"'*_,;:)]}|<>~".contains(c),
+        Some(c) => "`\"'*,;:)]}|<>~".contains(c),
     }
 }
 
@@ -347,6 +374,40 @@ mod tests {
         assert_eq!(path("**MEDIA:/tmp/LICENSE**"), file("/tmp/LICENSE"));
         assert_eq!(path("MEDIA:/tmp/f(x)"), file("/tmp/f(x)"));
         assert_eq!(path("MEDIA:/tmp/a MEDIA:/tmp/b.png").unwrap().0, "/tmp/a");
+    }
+
+    #[test]
+    fn a_name_with_spaces_and_an_unknown_ending_takes_the_rest_of_the_line() {
+        assert_eq!(path("MEDIA:/tmp/보고서 1.parquet"), file("/tmp/보고서 1.parquet"));
+        assert_eq!(path("- 표: MEDIA:/tmp/v1.2 b.parquet  "), file("/tmp/v1.2 b.parquet"));
+        assert_eq!(whole("a\nMEDIA:/tmp/a b.7zz\nc"), "a~\n<MEDIA:/tmp/a b.7zz>~\nc");
+        assert_eq!(path("| MEDIA:/tmp/a b.xyz | c |\n|---|---|"), file("/tmp/a b.xyz"));
+        for (text, path_there) in [
+            // A known ending came first.
+            ("MEDIA:/tmp/a b.pdf and main.rs", "/tmp/a b.pdf"),
+            // The first word is a whole name already.
+            ("MEDIA:/tmp/data.parquet and main.rs", "/tmp/data.parquet"),
+            ("MEDIA:/tmp/Makefile and more.", "/tmp/Makefile"),
+            ("MEDIA:/tmp/Makefile costs 1.50", "/tmp/Makefile"),
+            ("MEDIA:/tmp/LICENSE. See main.rs", "/tmp/LICENSE"),
+            ("MEDIA:/tmp/LICENSE, main.rs", "/tmp/LICENSE"),
+            ("MEDIA:/tmp/Makefile and /tmp/main.rs", "/tmp/Makefile"),
+            ("MEDIA:/tmp/Makefile from https://example.com", "/tmp/Makefile"),
+            ("MEDIA:/tmp/Makefile and `main.rs", "/tmp/Makefile"),
+            ("MEDIA:/tmp/Makefile and .env", "/tmp/Makefile"),
+            ("MEDIA:/tmp/Makefile and a.muchtoolong", "/tmp/Makefile"),
+        ] {
+            assert_eq!(path(text), file(path_there), "{text}");
+        }
+        assert_eq!(whole("MEDIA:/tmp/a MEDIA:/tmp/b c.xyz"), "<MEDIA:/tmp/a> <MEDIA:/tmp/b c.xyz>");
+    }
+
+    #[test]
+    fn an_underscore_can_go_on_with_the_name() {
+        assert_eq!(path("MEDIA:/tmp/report.pdf_final.pdf"), file("/tmp/report.pdf_final.pdf"));
+        assert_eq!(path("MEDIA:/tmp/차트.png_최종 2.png"), picture("/tmp/차트.png_최종 2.png"));
+        assert_eq!(path("_MEDIA:/tmp/a.png_"), picture("/tmp/a.png"));
+        assert_eq!(path("__MEDIA:/tmp/a.png__ b"), picture("/tmp/a.png"));
     }
 
     #[test]
