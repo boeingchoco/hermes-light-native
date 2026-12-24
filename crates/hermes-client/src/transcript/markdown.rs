@@ -171,6 +171,7 @@ impl Scan<'_> {
             }
             _ => false,
         };
+        let table = matches!(self.leaf, Leaf::Table);
         let mut fresh = false;
         loop {
             let mut next = cursor.clone();
@@ -189,11 +190,9 @@ impl Scan<'_> {
                 break;
             };
             if !fresh {
-                // With some texts the parser gives up, and the window shows the whole answer letter by letter: code in a
-                // list item that the next list cuts off, and a list or a quote with HTML right behind a table.
-                let cut =
-                    matches!(self.leaf, Leaf::Fence(..) | Leaf::Html(_)) && matches!(container, Container::Item { .. });
-                if cut || matches!(self.leaf, Leaf::Table) && next.rest().trim_start().starts_with('<') {
+                // With some texts the parser gives up, and the window shows the whole answer letter by letter. One is code
+                // in a list item that the next list cuts off.
+                if matches!(self.leaf, Leaf::Fence(..) | Leaf::Html(_)) && matches!(container, Container::Item { .. }) {
                     self.out.clear();
                     self.lost = true;
                     return;
@@ -203,6 +202,14 @@ impl Scan<'_> {
             }
             self.containers.push(container);
             cursor = next;
+        }
+        // Another is a list or a quote with HTML or an indented mark right behind a table.
+        let inner = cursor.rest().trim_start();
+        let mark = inner.len() < cursor.rest().len() && inner.starts_with(['`', '~', '$', '*', '_', '{', '#']);
+        if fresh && table && (mark || inner.starts_with('<')) {
+            self.out.clear();
+            self.lost = true;
+            return;
         }
         let interrupts = paragraph && forgot != Some(true);
         if paragraph
@@ -303,6 +310,7 @@ impl Scan<'_> {
         self.leave(inside, open);
         self.leaf = Leaf::Paragraph(vec![line]);
         self.forgot = (!inside).then(|| after_table || !self.head || rest.trim_end() == "|");
+        self.head &= inside || !after_table;
     }
 
     /// Whether these lines can begin with `[name]: address`.

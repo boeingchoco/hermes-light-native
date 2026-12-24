@@ -502,6 +502,8 @@ mod tests {
             let shown = format!("{table}<MEDIA:/a.png>\n    - MEDIA:/b.png");
             assert_eq!(whole(&text), shown, "code after a table that a line without its marks ended");
         }
+        let table_no_more = "> a\n> |-|\n.`- a|b\n  -|-\nMEDIA:/b.png`";
+        assert_eq!(with_media(table_no_more, false), table_no_more);
         let over_lines = "a `b\nMEDIA:/a.png\nc` d";
         assert_eq!(with_media(over_lines, false), over_lines);
         assert_eq!(whole("```\na\n```\nMEDIA:/a.png"), "```\na\n```\n<MEDIA:/a.png>");
@@ -514,7 +516,12 @@ mod tests {
     #[test]
     fn a_text_that_the_parser_gives_up_on_stays_as_it_is() {
         // The window shows the source of such a text, with all addresses in it.
-        for text in ["MEDIA:/a.png\n===\n---\nb\n===", "[a]:.\n-\nMEDIA:/a.png\n-"] {
+        for text in [
+            "MEDIA:/a.png\n===\n---\nb\n===",
+            "[a]:.\n-\nMEDIA:/a.png\n-",
+            "MEDIA:/a.png\n\n- a\n  |-|\n>   `",
+            "MEDIA:/a.png\n\n|a|\n|-|\n>  $",
+        ] {
             assert_eq!(with_media(text, false), text);
         }
         assert_eq!(whole("MEDIA:/a.png\n===\nb"), "<MEDIA:/a.png>\n===\nb");
