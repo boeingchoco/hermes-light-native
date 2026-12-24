@@ -38,7 +38,7 @@ fn footer(ok: SharedString, danger: bool, run: Run, cx: &App) -> impl IntoElemen
         }))
 }
 
-/// Asks before `run`. Enter confirms, Escape cancels.
+/// Asks before `run`. Escape cancels, and so does Enter: the focus starts on Cancel.
 pub fn confirm(
     title: impl Into<SharedString>,
     text: impl Into<SharedString>,

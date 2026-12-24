@@ -1,13 +1,19 @@
 # Changelog
 
-All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), the
-versions follow [Semantic Versioning](https://semver.org/).
+All notable changes, newest first. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+The app has the version of the Hermes Agent release it is made for.
 
 ## [Unreleased]
 
-## [1.1.1] - 2026-12-24
+## [1.1.0] - not released yet
 
-The first release from this repository. It fixes what two reviews of 1.1.0 found.
+The first version, for Hermes Agent 1.1.0.
+
+- Remote client for Hermes gateways from v1.1.0 on: sign-in, chats, approvals, attachments, notifications, settings
+- English and Korean
+- Windows installer without administrator rights
+
+Two reviews of the first build led to the changes below. "Before" means that build.
 
 ### Security
 
@@ -37,33 +43,24 @@ The first release from this repository. It fixes what two reviews of 1.1.0 found
 - `/steer` steers and no longer cuts the answer short.
 - A chat is not read-only for ever after one failed attempt to open it.
 - Several fixes for lost, doubled or misplaced lines after a reconnect.
+- An answer that repeated itself and was stopped keeps its "stopped" mark.
 
 ### Windows
 
 - Korean input: a syllable that is still being composed no longer turns up in the next message or another field, and
   Shift+Enter and Ctrl+Enter keep it.
 - Escape in a menu closes the menu and does not stop the answer. Arrow keys work in menus.
-- A second notification of the same chat appears. Notifications have the app icon.
+- A second notification of the same chat appears. Notifications have the app icon. Questions in chats of other apps
+  raise one too.
 - A picture that comes with its file is attached once. BMP, TIFF and SVG pictures from the clipboard become PNG.
 - When no window can be opened, the app says why and ends instead of staying in the background.
 - Settings and drafts are saved at log-off. A file that another program holds for a moment is written a little later.
 - The window comes back on the right screen with mixed scaling.
+- Starting the app again right after closing it opens one window, with the last drafts.
 - The installer speaks English where Windows is neither Korean nor English.
 
 ### Changed
 
 - The project moved from a branch of a Hermes Agent fork to a repository of its own.
-- Changing the language changes every text at once.
+- Changing the language changes every text at once. Problems with a typed address are told in Korean too.
 - Long tool output draws faster, and the log stays below 4 MB.
-
-## [1.1.0] - 2026-12-24
-
-First version, built from `apps/light-native` in a fork of Hermes Agent. Not published as a release.
-
-- Remote client for Hermes gateways from v1.1.0 on: sign-in, chats, approvals, attachments, notifications, settings
-- English and Korean
-- Windows installer without administrator rights
-
-[Unreleased]: https://github.com/boeingchoco/hermes-light-native/compare/v1.1.1...main
-[1.1.1]: https://github.com/boeingchoco/hermes-light-native/releases/tag/v1.1.1
-[1.1.0]: https://github.com/boeingchoco/hermes-light-native/commit/1d11f184dac40fd8436b57fff68dd6cad78d41e7

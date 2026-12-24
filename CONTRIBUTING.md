@@ -39,8 +39,10 @@ window from a script, and what to try on Windows is in [docs/testing.md](docs/te
 
 ## Releases
 
-1. Set the version in `Cargo.toml` (`cargo check` updates `Cargo.lock`) and turn *Unreleased* in `CHANGELOG.md` into
-   the new version.
+The app has the version of the Hermes Agent release it is made for. Fixes alone do not raise it.
+
+1. After a new release of Hermes Agent, set its version in `Cargo.toml` (`cargo check` updates `Cargo.lock`) and turn
+   *Unreleased* in `CHANGELOG.md` into that version, with the date.
 2. Go through [docs/windows-checklist.md](docs/windows-checklist.md) with the installer that CI built.
 3. Tag the commit `vX.Y.Z` and push the tag. The `release` workflow builds the installer again, tries it on Windows
-   and publishes it. A version with a hyphen, such as `1.2.0-rc.1`, becomes a pre-release.
+   and publishes it.
