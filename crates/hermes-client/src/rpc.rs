@@ -454,9 +454,15 @@ impl Driver {
         let beat = up.heartbeat.tick(now);
         let late: Vec<u64> =
             up.pending.iter().filter(|(_, p)| p.until.is_some_and(|until| now >= until)).map(|(id, _)| *id).collect();
-        let late: Vec<Pending> = late.iter().filter_map(|id| up.pending.remove(id)).collect();
-        for pending in late {
-            self.answered(pending.waiter, Err(Error::Timeout));
+        for id in late {
+            let Link::Up(up) = &mut self.link else { return };
+            let Some(Pending { waiter, .. }) = up.pending.remove(&id) else { continue };
+            // The server may subscribe this connection yet. Its answer tells what there is to end then.
+            if let Waiter::Resume { key, round } = &waiter {
+                let waiter = Waiter::Resume { key: key.clone(), round: *round };
+                up.pending.insert(id, Pending { waiter, until: None });
+            }
+            self.answered(waiter, Err(Error::Timeout));
         }
         self.beat(beat);
     }

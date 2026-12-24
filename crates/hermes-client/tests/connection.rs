@@ -41,6 +41,14 @@ async fn settle() {
     tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
+/// So much time goes by at once.
+async fn pass(time: Duration) {
+    settle().await;
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
 /// Cuts the connection and waits until the client knows it.
 async fn cut(socket: Socket, events: &mut Events) {
     drop(socket);
@@ -360,6 +368,23 @@ async fn a_failed_open_leaves_nothing_behind() {
     assert_eq!(reason(done(opened).await), "storage_unavailable");
     socket.request("session.detach").await;
     events.silent().await;
+}
+
+#[tokio::test]
+async fn a_chat_that_was_opened_too_slowly_is_left_again() {
+    let mut gateway = Gateway::start().await;
+    let (client, _events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    let opened = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    pass(Duration::from_secs(31)).await;
+    assert_eq!(reason(done(opened).await), "timeout");
+    // It was quiet for a long time, so the client asks whether anybody is there.
+    let ping = socket.request("gateway.ping").await;
+    socket.answer(&ping, json!({})).await;
+    socket.answer(&resume, snapshot("chat", 5)).await;
+    let detach = socket.request("session.detach").await;
+    assert_eq!(detach["params"]["subscription_id"], "sub-chat");
 }
 
 #[tokio::test]
