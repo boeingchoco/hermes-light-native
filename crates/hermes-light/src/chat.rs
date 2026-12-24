@@ -439,6 +439,7 @@ impl Chat {
             // One after the other: a page read before the snapshot can miss the end of a turn that the
             // snapshot no longer mentions.
             let opened = client.open(&key).await;
+            let key = opened.as_ref().map_or(key, |opened| opened.key.clone());
             let before = this.update(cx, |this, _| this.held.len()).unwrap_or_default();
             let page = client.messages(&key, None).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -686,7 +687,8 @@ impl Chat {
         &self.creating.request_id
     }
 
-    fn adopt(&mut self, key: SessionKey, cx: &mut Context<Self>) {
+    /// The chat has this id from now on: it is made, or the server goes on with it under another one.
+    pub fn adopt(&mut self, key: SessionKey, cx: &mut Context<Self>) {
         let there = slot(&self.server.read(cx).id, &self.profile, &key.id);
         let kept = Env::get(cx).prefs.unsent.get(&there).cloned().unwrap_or_default().outbox();
         let ours = std::mem::replace(&mut self.outbox, kept);
@@ -694,16 +696,6 @@ impl Chat {
         self.key = Some(key.clone());
         self.keep(cx);
         cx.emit(ChatEvent::Adopted(key));
-    }
-
-    /// The cursor was lost: read everything again. `id` differs from ours after a compression.
-    pub fn resync(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        if let (Some(key), Some(id)) = (&self.key, id.filter(|id| !id.is_empty()))
-            && key.id != id
-        {
-            self.adopt(SessionKey { id: id.to_owned(), ..key.clone() }, cx);
-        }
-        self.load(window, cx);
     }
 
     fn load_older(&mut self, cx: &mut Context<Self>) {

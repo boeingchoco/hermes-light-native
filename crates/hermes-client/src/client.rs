@@ -51,6 +51,11 @@ pub enum ClientEvent {
         snapshot: Value,
         replay: Vec<Value>,
     },
+    /// The server goes on with this chat under another id. All events that follow have the new one.
+    Renamed {
+        key: SessionKey,
+        id: String,
+    },
     /// The payload of `sessions.changed`; see [`crate::api::ListWatch`].
     SessionsChanged(Value),
     /// `clarify`, `sudo` or `secret`: answer it with the `answer_*` calls.
