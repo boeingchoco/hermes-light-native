@@ -100,6 +100,24 @@ pub(super) fn all_visible(text: &str) -> bool {
     true
 }
 
+/// A surface of a plugin in the centre or in the sheet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Open {
+    pub row: usize,
+    pub node: u32,
+}
+/// Who has such a place after a frame of `row`, and who must hear that it is not (or no longer) there. A plugin gets a
+/// place only when the user `asked`, by a click or a key. While it has one, it may change what it shows there.
+pub(super) fn place(now: Option<Open>, row: usize, wants: Option<u32>, asked: bool) -> (Option<Open>, Option<Open>) {
+    let own = now.is_some_and(|open| open.row == row);
+    match wants {
+        None if own => (None, None),
+        None => (now, None),
+        Some(node) if own || asked => (Some(Open { row, node }), now.filter(|_| !own)),
+        Some(node) => (now, Some(Open { row, node })),
+    }
+}
+
 pub(super) fn event_allowed(kind: &str) -> bool {
     matches!(
         kind,
@@ -189,6 +207,20 @@ mod tests {
         ] {
             assert!(!all_visible(text), "{text:?}");
         }
+    }
+
+    #[test]
+    fn only_the_user_lets_a_plugin_take_the_centre_or_the_sheet() {
+        let open = |row, node| Some(Open { row, node });
+        for now in [None, open(2, 7)] {
+            assert_eq!(place(now, 1, Some(5), false), (now, open(1, 5)), "a timer opens nothing and is told so");
+            assert_eq!(place(now, 1, Some(5), true), (open(1, 5), now), "a click does, and the other one hears of it");
+            assert_eq!(place(now, 1, None, true), (now, None));
+        }
+        let own = open(1, 5);
+        assert_eq!(place(own, 1, Some(5), false), (own, None));
+        assert_eq!(place(own, 1, Some(6), false), (open(1, 6), None), "within its own place");
+        assert_eq!(place(own, 1, None, false), (None, None));
     }
 
     #[test]

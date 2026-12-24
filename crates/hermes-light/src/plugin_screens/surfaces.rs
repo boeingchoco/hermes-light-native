@@ -1,65 +1,70 @@
 use super::draw::{flag, prop};
 use super::*;
 use gpui_kit::component::input::{Input, InputEvent};
+use policy::Open;
+use std::time::{Duration, Instant};
+
+const SECOND: Duration = Duration::from_secs(1);
 
 fn popover(n: &Node) -> Option<&Node> {
     if n.tag == "popover" { Some(n) } else { n.children.iter().find_map(popover) }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) struct Open {
-    row: usize,
-    node: u32,
-}
 impl Screens {
-    pub(super) fn update_selection(&mut self, i: usize) {
+    /// Looks for the page and the sheet that a plugin wants on the screen. `asked`: this answers the user.
+    pub(super) fn update_selection(&mut self, i: usize, asked: bool, cx: &mut Context<Self>) {
         let mut route = None;
         let mut sheet = None;
         for n in self.rows[i].surfaces() {
-            let item = Some(Open { row: i, node: n.id });
             match prop(n, "area") {
-                "routes" if flag(n, "selected") => route = item,
-                "panes" | "workspace" if flag(n, "selected") => sheet = item,
-                _ => {
-                    if let Some(pop) = popover(n) {
-                        sheet = Some(Open { row: i, node: pop.id })
-                    }
-                }
+                "routes" if flag(n, "selected") => route = Some(n.id),
+                "panes" | "workspace" if flag(n, "selected") => sheet = Some(n.id),
+                _ => sheet = popover(n).map(|pop| pop.id).or(sheet),
             }
         }
-        if let Some(new) = route {
-            if self.route.is_some_and(|old| old.row != i) {
-                self.back()
-            }
-            self.route = Some(new);
-        } else if self.route.is_some_and(|old| old.row == i) {
-            self.route = None
+        let before = (self.route, self.sheet);
+        let (route, no_route) = policy::place(self.route, i, route, asked);
+        let (sheet, no_sheet) = policy::place(self.sheet, i, sheet, asked);
+        (self.route, self.sheet) = (route, sheet);
+        // A plugin that opens its page again whenever it hears of its end must not keep the window busy with it.
+        let row = &mut self.rows[i];
+        let refused = no_route.or(no_sheet).is_some_and(|open| open.row == i);
+        let quiet = refused && row.refused.is_some_and(|at| at.elapsed() < SECOND);
+        if refused && !quiet {
+            row.refused = Some(Instant::now());
         }
-        if let Some(new) = sheet {
-            if self.sheet.is_some_and(|old| old.row != i) {
-                self.dismiss()
+        for (open, area) in [(no_route, "routes"), (no_sheet, "panes")] {
+            if let Some(open) = open.filter(|open| open.row != i || !quiet) {
+                self.tell_closed(open, area)
             }
-            self.sheet = Some(new);
-        } else if self.sheet.is_some_and(|old| old.row == i) {
-            self.sheet = None
+        }
+        if before != (self.route, self.sheet) && asked {
+            self.rows[i].key = None;
+            if self.route != before.0 && self.route.is_some() {
+                cx.emit(Opened)
+            }
+        }
+    }
+    /// A page of a plugin covers the chat.
+    pub(crate) fn covers(&self) -> bool {
+        self.route.is_some()
+    }
+    fn tell_closed(&mut self, open: Open, area: &str) {
+        let Some(row) = self.rows.get_mut(open.row) else { return };
+        if row.surfaces().any(|n| popover(n).is_some_and(|pop| pop.id == open.node)) {
+            row.send(Event::Activate { id: open.node });
+        } else {
+            row.send(Event::Close { value: area.into() })
         }
     }
     pub(crate) fn back(&mut self) {
-        if let Some(open) = self.route.take()
-            && let Some(row) = self.rows.get_mut(open.row)
-        {
-            row.send(Event::Close { value: "routes".into() })
+        if let Some(open) = self.route.take() {
+            self.tell_closed(open, "routes")
         }
     }
     fn dismiss(&mut self) {
-        if let Some(open) = self.sheet.take()
-            && let Some(row) = self.rows.get_mut(open.row)
-        {
-            if row.surfaces().any(|n| popover(n).is_some_and(|pop| pop.id == open.node)) {
-                row.send(Event::Activate { id: open.node });
-            } else {
-                row.send(Event::Close { value: "panes".into() })
-            }
+        if let Some(open) = self.sheet.take() {
+            self.tell_closed(open, "panes")
         }
     }
     pub(crate) fn commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -162,6 +167,7 @@ impl Screens {
                 })
                 .map(|n| n.id);
             if let Some(id) = hit {
+                row.key = Some(Instant::now());
                 row.send(Event::Activate { id });
                 cx.stop_propagation();
                 return;

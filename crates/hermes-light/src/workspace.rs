@@ -3,7 +3,7 @@
 use crate::actions::*;
 use crate::chat::{Chat, ChatEvent, Unsent};
 use crate::i18n::{t, ta, tab};
-use crate::plugin_screens::Screens;
+use crate::plugin_screens::{Opened, Screens};
 use crate::plugins::{PluginPage, PluginStore};
 use crate::prefs::{Env, Notify, Prefs};
 use crate::server::Server;
@@ -54,6 +54,8 @@ pub struct Workspace {
     plugins: Entity<PluginStore>,
     /// Covers the active chat while it is open.
     page: Option<Entity<PluginPage>>,
+    /// A page of a plugin covers the active chat.
+    covered: bool,
     connection: Connection,
     store: Arc<Store>,
     quiet_until: Instant,
@@ -121,7 +123,8 @@ impl Workspace {
         sidebar.update(cx, |sidebar, cx| sidebar.set_active(key, cx));
         let subscriptions = vec![
             cx.subscribe_in(&screens, window, Self::on_plugin),
-            cx.observe(&screens, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&screens, window, Self::on_plugin_page),
+            cx.observe_in(&screens, window, Self::on_screens),
             cx.subscribe_in(&sidebar, window, Self::on_sidebar),
             cx.observe_in(&server, window, |this, _, window, cx| {
                 this.leave_lost_profile(window, cx);
@@ -146,6 +149,7 @@ impl Workspace {
             active,
             plugins,
             page: None,
+            covered: false,
             connection,
             store,
             quiet_until: Instant::now() + QUIET,
@@ -345,11 +349,15 @@ impl Workspace {
             }
             // The server marks a chat unread after each turn, also one that was watched to its end.
             let ended = events.iter().any(|e| e["type"] == "message.complete" && !e["payload"]["status"].is_null());
-            if ended && self.is_open(&chat) && window.is_window_active() {
+            if ended && self.is_seen(&chat, cx) && window.is_window_active() {
                 self.mark_read(key, cx);
             }
             chat.update(cx, |chat, cx| chat.on_events(events, window, cx));
             self.sync_activity(&chat, cx);
+        }
+        if self.covered {
+            // The chat itself is not drawn, but what it waits for is shown above the page.
+            cx.notify();
         }
     }
 
@@ -424,9 +432,14 @@ impl Workspace {
         self.chats.iter().find(|c| c.read(cx).key.as_ref() == Some(key)).cloned()
     }
 
-    /// Whether the user sees this chat.
+    /// Whether this chat has the centre, maybe under a page of a plugin.
     fn is_open(&self, chat: &Entity<Chat>) -> bool {
         self.page.is_none() && *chat == self.active
+    }
+
+    /// Whether the user sees this chat.
+    fn is_seen(&self, chat: &Entity<Chat>, cx: &App) -> bool {
+        self.is_open(chat) && !self.screens.read(cx).covers()
     }
 
     fn sync_activity(&self, chat: &Entity<Chat>, cx: &mut Context<Self>) {
@@ -441,10 +454,7 @@ impl Workspace {
     }
 
     fn show(&mut self, chat: Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page.take().is_some() {
-            self.plugins.update(cx, |plugins, cx| plugins.show(false, cx));
-            self.sidebar.update(cx, |sidebar, _| sidebar.plugins = false);
-        }
+        self.close_page(cx);
         self.screens.update(cx, |s, _| s.back());
         self.chats.retain(|c| *c != chat);
         self.chats.push(chat.clone());
@@ -466,6 +476,40 @@ impl Workspace {
             self.mark_read(key, cx);
         }
         chat.update(cx, |chat, cx| chat.focus(window, cx));
+        cx.notify();
+    }
+
+    /// `false` when it was not open.
+    fn close_page(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.page.take().is_some();
+        if open {
+            self.plugins.update(cx, |plugins, cx| plugins.show(false, cx));
+            self.sidebar.update(cx, |sidebar, _| sidebar.plugins = false);
+        }
+        open
+    }
+
+    /// The user has opened a page of a plugin, maybe from the page about plugins, which lies above it.
+    fn on_plugin_page(&mut self, _: &Entity<Screens>, _: &Opened, window: &mut Window, cx: &mut Context<Self>) {
+        if self.close_page(cx) {
+            self.active.update(cx, |chat, cx| chat.set_visible(true, window, cx));
+            let key = self.active.read(cx).key.clone();
+            self.sidebar.update(cx, |sidebar, cx| sidebar.set_active(key, cx));
+            cx.notify();
+        }
+    }
+
+    fn on_screens(&mut self, screens: Entity<Screens>, window: &mut Window, cx: &mut Context<Self>) {
+        let covered = screens.read(cx).covers();
+        let back = std::mem::replace(&mut self.covered, covered) && !covered;
+        // A turn may have ended below the page.
+        if back
+            && self.is_open(&self.active)
+            && window.is_window_active()
+            && let Some(key) = self.active.read(cx).key.clone()
+        {
+            self.mark_read(key, cx);
+        }
         cx.notify();
     }
 
@@ -848,7 +892,7 @@ impl Workspace {
             _ => return,
         };
         let read_only = self.is_read_only(chat, cx);
-        let (focused, open) = (window.is_window_active(), self.is_open(chat));
+        let (focused, open) = (window.is_window_active(), self.is_seen(chat, cx));
         let now = Instant::now();
         if !calls(kind, &Env::get(cx).prefs.notify, read_only, focused, open) || now < self.quiet_until {
             return;
@@ -1014,6 +1058,40 @@ impl Workspace {
         )
     }
 
+    // ---- centre ----
+
+    /// The page about plugins is above everything a plugin draws: there it is switched off.
+    fn render_centre(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(page) = &self.page {
+            return page.clone().into_any_element();
+        }
+        let Some(route) = self.screens.update(cx, |s, cx| s.center(window, cx)) else {
+            return self.active.clone().into_any_element();
+        };
+        if self.active.read(cx).transcript.prompts().is_empty() {
+            return route;
+        }
+        let tk = Tokens::get(cx);
+        let waiting = h_flex()
+            .flex_none()
+            .gap_2()
+            .px_4()
+            .py_2()
+            .border_b_1()
+            .border_color(tk.line)
+            .bg(tk.panel)
+            .text_size(rems(0.8438))
+            .child(ui::icon(IconName::ShieldAlert, 16.).text_color(tk.warn))
+            .child(div().flex_1().min_w_0().child(t("screen.waiting")))
+            .child(crate::dialogs::main_button("to-chat", t("screen.to_chat"), false).on_click(cx.listener(
+                |this, _, window, cx| {
+                    let chat = this.active.clone();
+                    this.show(chat, window, cx);
+                },
+            )));
+        v_flex().size_full().child(waiting).child(div().flex_1().min_h_0().child(route)).into_any_element()
+    }
+
     // ---- shortcuts ----
 
     fn toggle_sidebar(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -1113,12 +1191,7 @@ impl Render for Workspace {
                             .border_t_1()
                             .border_color(tk.line)
                             .bg(tk.chat)
-                            .child(self.screens.update(cx, |s, cx| s.center(window, cx)).unwrap_or_else(|| {
-                                self.page
-                                    .as_ref()
-                                    .map(|page| page.clone().into_any_element())
-                                    .unwrap_or_else(|| self.active.clone().into_any_element())
-                            })),
+                            .child(self.render_centre(window, cx)),
                     )
                     .children(self.screens.update(cx, |s, cx| s.side(window, cx))),
             )

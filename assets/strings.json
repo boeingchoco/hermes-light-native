@@ -2459,6 +2459,14 @@
   "Characters: {A} · Lines: {B}",
   "글자 {A}개 · {B}줄"
  ],
+ "screen.waiting": [
+  "The chat behind this page waits for your answer.",
+  "이 화면 뒤의 채팅이 답을 기다리고 있어요."
+ ],
+ "screen.to_chat": [
+  "Show chat",
+  "채팅 보기"
+ ],
  "screen.open_link": [
   "Open a link from {A}?",
   "{A}에서 보낸 링크를 열까요?"

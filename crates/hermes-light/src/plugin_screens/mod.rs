@@ -29,7 +29,11 @@ use hermes_client::{
 };
 use hermes_plugin_host::{Event, Frame, Node, Worker};
 use serde_json::json;
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use tokio::sync::mpsc;
 
 struct Row {
@@ -47,6 +51,10 @@ struct Row {
     missing: Vec<String>,
     page: Option<u32>,
     fields: HashMap<u32, (Entity<InputState>, Subscription)>,
+    /// When the user last pressed one of its key bindings.
+    key: Option<Instant>,
+    /// When it last wanted a place on the screen that nobody asked for.
+    refused: Option<Instant>,
 }
 
 impl Row {
@@ -66,6 +74,8 @@ impl Row {
             missing: Vec::new(),
             page: None,
             fields: HashMap::new(),
+            key: None,
+            refused: None,
         }
     }
     fn stop(&mut self) {
@@ -89,10 +99,14 @@ impl Row {
     }
 }
 
+/// The user has opened a page of a plugin.
+pub(crate) struct Opened;
+impl EventEmitter<Opened> for Screens {}
+
 pub struct Screens {
     next: u64,
-    route: Option<surfaces::Open>,
-    sheet: Option<surfaces::Open>,
+    route: Option<policy::Open>,
+    sheet: Option<policy::Open>,
     palette: Option<(Entity<InputState>, Subscription)>,
     rows: Vec<Row>,
     server: Entity<Server>,
@@ -122,7 +136,7 @@ fn hand_over(to: mpsc::Sender<Frame>) -> impl FnMut(Frame) -> bool {
 impl Screens {
     pub(crate) fn new(server: Entity<Server>, profile: String, cx: &mut Context<Self>) -> Self {
         let subs = vec![
-            cx.on_release(|s, cx| s.clear_themes(cx)),
+            cx.on_release(|s, cx| s.clear(cx)),
             cx.observe(&server, |this, server, cx| {
                 let next = gateway(server.read(cx));
                 if this.gateway != next {
@@ -160,14 +174,24 @@ impl Screens {
         self.profile = profile;
         self.reload(cx);
     }
-    fn clear_themes(&self, cx: &mut App) {
-        for row in self.rows.iter().filter(|r| !r.duplicate) {
-            crate::theme::contribute(&row.item.name, vec![], cx)
+    fn clear(&mut self, cx: &mut App) {
+        for row in self.rows.drain(..) {
+            if !row.duplicate {
+                crate::theme::contribute(&row.item.name, vec![], cx)
+            }
         }
     }
+    /// The plugin has ended. Nothing of it stays on the screen.
+    fn halt(&mut self, i: usize, cx: &mut Context<Self>) {
+        let row = &mut self.rows[i];
+        row.stop();
+        crate::theme::contribute(&row.item.name, vec![], cx);
+        self.route.take_if(|open| open.row == i);
+        self.sheet.take_if(|open| open.row == i);
+        cx.notify()
+    }
     pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
-        self.clear_themes(cx);
-        self.rows.clear();
+        self.clear(cx);
         self.route = None;
         self.sheet = None;
         self.palette = None;
@@ -242,11 +266,7 @@ impl Screens {
                     }
                 }
             }
-            let _ = this.update(cx, |s, cx| {
-                s.rows[i].stop();
-                crate::theme::contribute(&s.rows[i].item.name, vec![], cx);
-                cx.notify()
-            });
+            let _ = this.update(cx, |s, cx| s.halt(i, cx));
         }));
         cx.notify();
     }
@@ -260,6 +280,8 @@ impl Screens {
             row.missing = frame.missing;
             cx.notify()
         }
+        let asked = frame.click.is_some() || row.key.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        let drawn = frame.tree.is_some();
         if let Some(mut root) = frame.tree {
             media::trim(&mut root, &mut 12);
             row.fields.retain(|id, _| draw::contains(&root, *id));
@@ -275,8 +297,10 @@ impl Screens {
                 .collect();
             crate::theme::contribute(&row.item.name, themes, cx);
             row.root = Some(Rc::new(root));
-            self.update_selection(i);
             cx.notify();
+        }
+        if drawn || asked {
+            self.update_selection(i, asked, cx);
         }
         let mut click = frame.click;
         for call in frame.calls {
@@ -284,12 +308,11 @@ impl Screens {
         }
     }
     fn choose(&mut self, i: usize, on: bool, cx: &mut Context<Self>) {
-        let row = &mut self.rows[i];
         if !on {
-            row.stop();
-            crate::theme::contribute(&row.item.name, vec![], cx);
-            row.task = None;
+            self.halt(i, cx);
+            self.rows[i].task = None;
         }
+        let row = &mut self.rows[i];
         if row.item.choose(on).is_err() {
             self.failed = true;
             cx.notify();
@@ -453,7 +476,6 @@ impl Render for Screens {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
-    use std::time::Duration;
 
     fn frame(value: serde_json::Value) -> Frame {
         serde_json::from_value(value).unwrap()
