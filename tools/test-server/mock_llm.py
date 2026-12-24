@@ -5,6 +5,8 @@ Markers in the last user message (or its history):
   SLOW                -> reply streamed at ~20 tokens/s for ~20 s (for interrupt/steer tests)
   THINK               -> reasoning_content first, then the reply
   FAIL                -> HTTP 401
+  ECHO                -> the reply is the text after the word ECHO and a line break, for answers with chosen markdown.
+                         Other words count only before it: "SLOW ECHO" streams that text slowly.
 """
 import json, re, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,12 +48,13 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
         msgs = body.get("messages", []); ui = max([i for i, m in enumerate(msgs) if m.get("role") == "user"], default=-1)
         user = text_of(msgs[ui].get("content")) if ui >= 0 else ""; done = [m for m in msgs[ui + 1:] if m.get("role") == "tool"]
+        user, echo, words = user.partition("ECHO\n")
         if "FAIL" in user: return self._json({"error": {"message": "mock refused on purpose", "type": "invalid_api_key"}}, 401)
         call = None; m = re.findall(r"CALL\((\w+)\)\[(\{.*?\})\](?=\s|$)", user, re.S)
         if len(done) < len(m):
             try: call = (m[len(done)][0], json.dumps(json.loads(m[len(done)][1])))
             except ValueError: pass
-        reply = "도구를 실행할게." if call else LONG if "LONG" in user else ("천천히 나오는 답변이야. " * 60 if "SLOW" in user else ("도구 실행이 끝났어." if done else SHORT))
+        reply = "도구를 실행할게." if call else words if echo else LONG if "LONG" in user else ("천천히 나오는 답변이야. " * 60 if "SLOW" in user else ("도구 실행이 끝났어." if done else SHORT))
         delay = 0.05 if "SLOW" in user else 0.004
         base = {"id": "cmpl-mock", "object": "chat.completion.chunk", "created": int(time.time()), "model": body.get("model", "mock-model")}
         usage = {"prompt_tokens": 1200, "completion_tokens": 300, "total_tokens": 1500}
