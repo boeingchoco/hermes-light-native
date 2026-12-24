@@ -205,7 +205,8 @@ fn parse_prompt(kind: &str, v: &Value) -> Option<Prompt> {
             PromptKind::Clarify { questions }
         }
         "sudo" | "sudo.request" => {
-            PromptKind::Secret { title: "Sudo password".into(), detail: field(p, "command")?.into() }
+            // The server does not always know the command. Without a card it would wait until its time is up.
+            PromptKind::Secret { title: "Sudo password".into(), detail: field(p, "command").unwrap_or_default().into() }
         }
         "secret" | "secret.request" => PromptKind::Secret {
             title: field(p, "prompt").or_else(|| field(p, "env_var"))?.into(),

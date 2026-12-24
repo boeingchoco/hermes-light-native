@@ -291,6 +291,17 @@ fn remote_answers_and_restore() {
 }
 
 #[test]
+fn a_password_request_without_a_command_has_a_card() {
+    let mut s = Shadow::default();
+    s.apply(&json!({"id": "srq-1", "method": "sudo", "params": {"session_id": "s", "command": ""}}));
+    let detail = s.transcript.prompts().iter().map(|p| match &p.kind {
+        PromptKind::Secret { detail, .. } => detail.as_str(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(detail.collect::<Vec<_>>(), [""]);
+}
+
+#[test]
 fn attach_midturn_and_replayed_overlap() {
     let lines = fixture("session-attach-midturn");
     let snapshot = lines.iter().map(|v| &v["frame"]["result"]).find(|r| r["running"] == true).unwrap();
