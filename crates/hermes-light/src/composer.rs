@@ -134,7 +134,10 @@ impl Composer {
     }
 
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        ime::cancel(window);
+        // Only its own composition. The user may be typing somewhere else when this text arrives.
+        if self.input.read(cx).is_composing() {
+            ime::cancel(window);
+        }
         self.input.update(cx, |input, cx| {
             input.set_value(text.to_owned(), window, cx);
             input.set_selected_range(text.len()..text.len(), cx);
