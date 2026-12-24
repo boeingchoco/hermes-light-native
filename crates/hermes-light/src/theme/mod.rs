@@ -7,6 +7,7 @@ mod accent;
 mod code;
 mod color;
 mod command;
+mod font;
 mod model;
 mod registry;
 mod saved;
@@ -21,6 +22,7 @@ mod tests;
 pub use accent::SWATCHES;
 pub use color::Rgb;
 pub use command::command;
+pub use font::{suggest as suggest_fonts, with_fallback};
 pub use model::Theme;
 pub use saved::Saved;
 pub use tokens::Tokens;
@@ -28,7 +30,7 @@ pub use vscode::{from_package, from_text};
 
 use crate::prefs::Env;
 use gpui_kit::component::{self, ThemeMode};
-use gpui_kit::{App, Global, WindowAppearance, px};
+use gpui_kit::{App, Global, SharedString, WindowAppearance, px};
 use registry::Themes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -87,6 +89,10 @@ pub fn go(place: Option<Place>, cx: &mut App) {
     }
 }
 
+pub fn place(cx: &App) -> Option<Place> {
+    cx.global::<State>().place.clone()
+}
+
 fn themes(cx: &App) -> Themes<'_> {
     let state = cx.global::<State>();
     Themes::new(&Env::get(cx).prefs.themes, &state.contributed, state.place.as_ref())
@@ -127,7 +133,7 @@ pub fn is_installed(name: &str, cx: &App) -> bool {
 }
 
 pub fn pick(name: &str, cx: &mut App) {
-    let place = cx.global::<State>().place.clone();
+    let place = place(cx);
     let contributed = cx.global::<State>().contributed.clone();
     cx.global_mut::<State>().preview = None;
     Env::edit(cx, |prefs| {
@@ -139,7 +145,7 @@ pub fn pick(name: &str, cx: &mut App) {
 }
 
 pub fn set_mode(mode: Appearance, cx: &mut App) {
-    let place = cx.global::<State>().place.clone();
+    let place = place(cx);
     cx.global_mut::<State>().preview = None;
     Env::edit(cx, |prefs| prefs.set_mode(place.as_ref(), mode));
     paint(cx);
@@ -237,13 +243,37 @@ fn hear(place: Place, skin: &Value, changed: bool, cx: &mut App) {
     }
 }
 
+/// The font that the user chose for the profile on the screen, as it was written.
+pub fn font(cx: &App) -> &str {
+    let place = cx.global::<State>().place.as_ref();
+    place.and_then(|place| Env::get(cx).prefs.themes.fonts.get(&place.key())).map_or("", String::as_str)
+}
+
+pub fn has_font(name: &str, cx: &App) -> bool {
+    font::installed(name, cx).is_some()
+}
+
+/// The server told which font a profile has. An empty one is the font of the app.
+pub fn set_font(place: &Place, font: String, cx: &mut App) {
+    let key = place.key();
+    if Env::get(cx).prefs.themes.fonts.get(&key).map_or("", String::as_str) == font {
+        return;
+    }
+    Env::edit(cx, |prefs| match font.is_empty() {
+        true => drop(prefs.themes.fonts.remove(&key)),
+        false => drop(prefs.themes.fonts.insert(key, font)),
+    });
+    paint(cx);
+}
+
 /// Puts the look of the current profile on the screen, in one frame.
 pub fn paint(cx: &mut App) {
     let dark = wants_dark(cx);
     let preview = cx.global::<State>().preview.as_ref();
     let theme = preview.unwrap_or_else(|| themes(cx).chosen());
     let (tokens, drawn) = (Tokens::of(theme, dark), Tokens::is_drawn(theme));
-    apply(&tokens, Env::get(cx).prefs.text_size, cx);
+    let family = font::installed(self::font(cx), cx).unwrap_or(FONT.into());
+    apply(&tokens, family, Env::get(cx).prefs.text_size, cx);
     if !drawn {
         let theme = component::Theme::global_mut(cx);
         theme.highlight_theme = code::readable(theme.highlight_theme.clone(), &tokens);
@@ -254,12 +284,12 @@ pub fn paint(cx: &mut App) {
 }
 
 /// Hands the colours to gpui-component. `percent` scales every text size and rem-based length.
-fn apply(t: &Tokens, percent: u32, cx: &mut App) {
+fn apply(t: &Tokens, family: SharedString, percent: u32, cx: &mut App) {
     cx.set_global(*t);
     component::Theme::change(if t.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
     let scale = percent as f32 / 100.;
     let theme = component::Theme::global_mut(cx);
-    theme.font_family = FONT.into();
+    theme.font_family = family;
     theme.mono_font_family = FONT_MONO.into();
     theme.font_size = px(16. * scale);
     theme.mono_font_size = px(12. * scale);

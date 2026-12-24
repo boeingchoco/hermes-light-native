@@ -65,7 +65,7 @@ impl Settings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let appearance = cx.new(|cx| AppearancePage::new(window, cx));
+        let appearance = cx.new(|cx| AppearancePage::new(server.clone(), window, cx));
         let (page, connections) = (Page::Appearance, store.list());
         Self { page, appearance, connections, store, current, server, switch: Rc::new(switch) }
     }

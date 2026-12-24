@@ -21,6 +21,8 @@ pub struct Saved {
     pub skins: BTreeMap<String, Skins>,
     /// The themes of plugins that are in use, by plugin, for the same reason.
     pub contributed: BTreeMap<String, Vec<Theme>>,
+    /// What the servers have as the font of a profile, by connection and profile.
+    pub fonts: HashMap<String, String>,
 }
 
 impl Place {
@@ -91,6 +93,7 @@ impl Saved {
         self.picks.retain(|key, _| keep(key));
         self.modes.retain(|key, _| keep(key));
         self.skins.retain(|key, _| keep(key));
+        self.fonts.retain(|key, _| keep(key));
     }
 }
 

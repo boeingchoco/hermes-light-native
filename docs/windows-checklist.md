@@ -26,6 +26,7 @@ To go through by hand on a real PC before a release. CI covers installing, start
       bar goes along. After a restart the window has these colours from its first moment on.
 - [ ] Color mode Auto: switch Windows between light and dark while the app is open.
 - [ ] Search the Marketplace for `dracula` and install a theme. Open a theme file with the file dialog.
+- [ ] Chat font: `Malgun Gothic` and `맑은 고딕` are the same font. The default brings Pretendard back.
 
 ## Windows itself
 

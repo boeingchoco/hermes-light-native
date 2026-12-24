@@ -1167,6 +1167,14 @@
   "Orange",
   "주황"
  ],
+ "font.reset": [
+  "Default",
+  "기본값"
+ ],
+ "font.missing": [
+  "This computer has no font with that name.",
+  "이 컴퓨터에 없는 글꼴이에요."
+ ],
  "skin.changed": [
   "Theme switched to {A}.",
   "{A} 테마로 바꿨어요."

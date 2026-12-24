@@ -1,6 +1,7 @@
 //! The connected gateway as the views see it: the client handle plus what is cached per profile.
 
 use crate::i18n::t;
+use crate::theme::{self, Place};
 use gpui_kit::*;
 use hermes_client::api::{Models, Profile, SlashCommand};
 use hermes_client::client::{Client, ConnState};
@@ -99,13 +100,17 @@ impl Server {
     pub fn load_profile(&mut self, profile: &str, refresh_models: bool, cx: &mut Context<Self>) {
         let (client, profile) = (self.client.clone(), profile.to_owned());
         cx.spawn(async move |this, cx| {
-            let (models, commands, effort, fast) = futures::join!(
+            let (models, commands, effort, fast, font) = futures::join!(
                 client.models(&profile, refresh_models),
                 client.slash_catalog(&profile),
                 client.config(&profile, None, "reasoning"),
                 client.config(&profile, None, "fast"),
+                client.font(&profile),
             );
             let _ = this.update(cx, |this, cx| {
+                if let Ok(font) = font {
+                    theme::set_font(&Place { connection: this.id.clone(), profile: profile.clone() }, font, cx);
+                }
                 let defaults = this.defaults.entry(profile.clone()).or_default();
                 if let Ok(effort) = effort {
                     defaults.effort = text(&effort["value"]);

@@ -58,6 +58,7 @@ Views read their colours from `Tokens`. `theme/` decides what is in there:
 | `saved` | the choice per connection and profile, installed themes, known skins |
 | `accent`, `vscode`, `skin` | make a theme from another accent, a VS Code theme, a skin of the server |
 | `sync` | when a skin of the server is taken over |
+| `font` | the chat font, which the server keeps as `desktop.font_family` of a profile |
 | `tokens`, `code` | the colours to draw with, and their contrast |
 
 The default theme is drawn by hand: its `Tokens` are written down in `tokens.rs`. For every other theme they follow from

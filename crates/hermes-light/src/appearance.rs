@@ -2,7 +2,7 @@
 
 use crate::i18n::{self, Language, t, ta, tab};
 use crate::prefs::Env;
-use crate::server::explain;
+use crate::server::{Server, explain};
 use crate::settings::{SIZES, choices, row, set_text_size, toggle};
 use crate::theme::{self, Appearance, Rgb, SWATCHES, Theme, Tokens};
 use crate::ui::{Spinner, dot, follow_language, framed_button, icon, icon_button};
@@ -36,9 +36,12 @@ enum Market {
 }
 
 pub struct AppearancePage {
+    server: Entity<Server>,
     /// Filters the themes that are here, and is what the Marketplace is asked for.
     search: Entity<InputState>,
     accent: Entity<InputState>,
+    font: Entity<InputState>,
+    font_problem: Option<String>,
     cards: Vec<Card>,
     /// The mode the cards were made for.
     dark: bool,
@@ -53,11 +56,13 @@ pub struct AppearancePage {
 }
 
 impl AppearancePage {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(server: Entity<Server>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("theme.search")));
         let own = theme::current(cx).picked_accent().filter(|accent| !is_swatch(*accent));
         let own = own.map(|accent| accent.to_string()).unwrap_or_default();
         let accent = cx.new(|cx| InputState::new(window, cx).placeholder("#RRGGBB").default_value(own));
+        let font = theme::font(cx).to_owned();
+        let font = cx.new(|cx| InputState::new(window, cx).placeholder(theme::FONT).default_value(font));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event, window, cx| match event {
                 InputEvent::PressEnter { .. } => this.ask_marketplace(window, cx),
@@ -74,13 +79,24 @@ impl AppearancePage {
                     this.set_custom_accent(window, cx);
                 }
             }),
+            cx.subscribe_in(&font, window, |this, field, event, _, cx| match event {
+                InputEvent::PressEnter { .. } => this.set_font(field.read(cx).value().trim().to_owned(), cx),
+                InputEvent::Change => {
+                    this.font_problem = None;
+                    cx.notify();
+                }
+                _ => {}
+            }),
             follow_language(&search, "theme.search", window, cx),
             // The dialog can close with the pointer on a theme.
             cx.on_release(|_, cx| theme::preview(None, cx)),
         ];
         Self {
+            server,
             search,
             accent,
+            font,
+            font_problem: None,
             cards: Vec::new(),
             dark: false,
             market: Market::Idle,
@@ -236,7 +252,64 @@ impl AppearancePage {
         self.accent.update(cx, |field, cx| field.set_value("", window, cx));
     }
 
+    // ---- font ----
+
+    /// The server keeps the font, so it is only used once the server has it.
+    fn set_font(&mut self, name: String, cx: &mut Context<Self>) {
+        if !name.is_empty() && !theme::has_font(&name, cx) {
+            self.font_problem = Some(t("font.missing").into());
+            return cx.notify();
+        }
+        let Some(place) = theme::place(cx) else { return };
+        let client = self.server.read(cx).client.clone();
+        cx.spawn(async move |this, cx| {
+            let saved = client.set_font(&place.profile, &name).await;
+            let _ = this.update(cx, |this, cx| {
+                match saved {
+                    Ok(()) => theme::set_font(&place, name, cx),
+                    Err(error) => this.font_problem = Some(explain(&error)),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn choose_font(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.font.update(cx, |field, cx| field.set_value(name.to_owned(), window, cx));
+        self.set_font(name.to_owned(), cx);
+    }
+
     // ---- drawing ----
+
+    fn render_font(&self, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (used, typed) = (theme::font(cx).to_owned(), self.font.read(cx).value().trim().to_owned());
+        let names = if typed.is_empty() || typed == used { Vec::new() } else { theme::suggest_fonts(&typed, cx) };
+        v_flex()
+            .items_end()
+            .gap_1p5()
+            .child(h_flex().gap_2().child(div().w(rems(14.)).child(Input::new(&self.font).small())).when(
+                !used.is_empty(),
+                |d| {
+                    d.child(
+                        framed_button("font-reset", cx)
+                            .label(t("font.reset"))
+                            .on_click(cx.listener(|this, _, window, cx| this.choose_font("", window, cx))),
+                    )
+                },
+            ))
+            .when(!names.is_empty(), |d| {
+                d.child(h_flex().flex_wrap().justify_end().gap_1().children(names.into_iter().enumerate().map(
+                    |(ix, name)| {
+                        framed_button(("font", ix), cx)
+                            .xsmall()
+                            .label(name.clone())
+                            .on_click(cx.listener(move |this, _, window, cx| this.choose_font(&name, window, cx)))
+                    },
+                )))
+            })
+            .children(self.font_problem.clone().map(|text| div().text_size(rems(0.78)).text_color(tk.bad).child(text)))
+    }
 
     fn render_accent(&self, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (picked, own) = (theme::current(cx).picked_accent(), theme::plain(cx).palette(self.dark).primary);
@@ -443,6 +516,7 @@ impl Render for AppearancePage {
             .child(self.render_themes(room, &tk, cx))
             .child(div().h_3())
             .child(row(t("set.text_size"), choices("size", sizes, size, &tk, |size, _, cx| set_text_size(size, cx))))
+            .child(row(t("set.font"), self.render_font(&tk, cx)))
             .child(row(
                 t("set.language"),
                 choices("language", languages, language, &tk, |language, _, cx| {

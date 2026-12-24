@@ -187,7 +187,7 @@ impl Render for Root {
         self.focus.check(window, cx);
         div()
             .size_full()
-            .font_family(theme::FONT)
+            .font(theme::with_fallback(gpui_kit::component::Theme::global(cx).font_family.clone()))
             .bg(theme::Tokens::get(cx).canvas)
             .on_action(|_: &actions::Larger, _, cx| settings::step_text_size(true, cx))
             .on_action(|_: &actions::Smaller, _, cx| settings::step_text_size(false, cx))

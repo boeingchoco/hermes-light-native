@@ -71,6 +71,26 @@ fn wrong_token() {
 }
 
 #[test]
+fn skin_and_font_of_a_profile() {
+    let Some(backend) = backend(TOKEN) else {
+        return;
+    };
+    test(async |rt| {
+        let (client, mut events) = connect(&rt, backend.endpoint(), backend.credential());
+        let ready = |event| if let ClientEvent::Ready(greeting) = event { Some(greeting) } else { None };
+        assert!(events.until(20, ready).await["skin"].is_object());
+        events.online().await;
+
+        let before = client.config("default", None, "reasoning").await.unwrap();
+        for font in ["'IBM Plex Sans', Inter", ""] {
+            client.set_font("default", font).await.unwrap();
+            assert_eq!(client.font("default").await.unwrap(), font);
+        }
+        assert_eq!(client.config("default", None, "reasoning").await.unwrap(), before, "nothing else changes");
+    });
+}
+
+#[test]
 fn a_turn_from_submit_to_history() {
     let Some(backend) = backend(TOKEN) else {
         return;
