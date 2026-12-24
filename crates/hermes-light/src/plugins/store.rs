@@ -596,7 +596,7 @@ impl PluginStore {
                 this.updating_all = false;
                 match answer {
                     Ok(all) => {
-                        let troubled = all.results.iter().any(|(_, outcome, _)| *outcome == Outcome::Failed);
+                        let troubled = is_troubled(&all);
                         let text = summary(&all);
                         let note = if troubled { Notification::warning(text) } else { Notification::success(text) };
                         window.push_notification(note.title(t("plug.update_all")).autohide(!troubled), cx);
@@ -734,6 +734,11 @@ fn findings_text(findings: &[Finding]) -> String {
 }
 
 /// What became of each plugin, without those that had nothing to do.
+/// Something is left for the user to do.
+fn is_troubled(all: &UpdatedAll) -> bool {
+    all.results.iter().any(|(_, outcome, _)| matches!(outcome, Outcome::Failed | Outcome::NeedsReview))
+}
+
 fn summary(all: &UpdatedAll) -> String {
     let with = |wanted: Outcome| {
         let names = all.results.iter().filter(move |(_, outcome, _)| *outcome == wanted);
@@ -779,6 +784,16 @@ mod tests {
         };
         assert_eq!(summary(&all), "Updated: a, b\nWaiting for your answer: c\nd was not updated: no network");
         assert_eq!(summary(&UpdatedAll::default()), "All plugins are up to date.");
+    }
+
+    #[test]
+    fn a_plugin_that_waits_for_an_answer_is_not_a_success() {
+        let all = |outcome| UpdatedAll {
+            results: vec![("a".into(), Outcome::Updated, String::new()), ("b".into(), outcome, String::new())],
+            ..UpdatedAll::default()
+        };
+        assert!(is_troubled(&all(Outcome::NeedsReview)) && is_troubled(&all(Outcome::Failed)));
+        assert!(!is_troubled(&all(Outcome::Current)));
     }
 
     #[test]
