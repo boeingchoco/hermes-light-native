@@ -25,7 +25,8 @@ A single server for trying things by hand:
     tools/test-server/server.sh stop play
 
 Words in a message steer the mock model, for example `LONG`, `SLOW`, `THINK`, `FAIL` or `CALL(tool)[{…}]`; see the top of
-`tools/test-server/mock_llm.py`.
+`tools/test-server/mock_llm.py`. After `ECHO` and a line break (Shift+Enter) it repeats the rest of the message as its
+answer, so any markdown can be tried.
 
 ## The window
 
