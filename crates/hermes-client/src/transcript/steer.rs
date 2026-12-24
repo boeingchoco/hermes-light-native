@@ -20,10 +20,15 @@ fn times(body: &str, words: &str) -> usize {
     body.windows(words.len().max(1)).filter(|lines| *lines == words).count()
 }
 
+/// The words as they are stored, without the space around them.
+fn stored(words: &str) -> String {
+    text::user(words.trim(), None, vec![], true).text
+}
+
 impl Transcript {
     /// Ask before [`Self::local_steer`].
     pub fn mark(&self, words: &str) -> Mark {
-        let words = text::user(words, None, vec![], true).text;
+        let words = stored(words);
         let live = self.rows.iter().skip(self.keys.len());
         let same = live.filter(|row| matches!(&row.kind, RowKind::User(u) if u.steer && times(&u.text, &words) > 0));
         let after = self.raw.iter().filter_map(|row| row["id"].as_i64()).max();
@@ -32,7 +37,7 @@ impl Transcript {
 
     /// The server stored these words after `mark`, whatever became of its answer.
     pub fn has_steer(&self, words: &str, mark: Mark) -> bool {
-        let words = text::user(words, None, vec![], true).text;
+        let words = stored(words);
         let found = |row: &Row| match &row.kind {
             // A prompt has an id. A redirect is stored like one, but without.
             RowKind::User(u) if u.submission_id.is_none() && self.stored_id(row.id) > Some(mark.after) => {

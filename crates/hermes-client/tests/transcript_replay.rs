@@ -601,6 +601,7 @@ fn words_for_the_running_turn_are_found_again_among_the_stored_rows() {
     assert_eq!(delivery(&s), Delivery::Failed("maybe".into()));
     s.load(stored.clone(), &Value::Null, &[]);
     assert!(s.transcript.has_steer(words, mark));
+    assert!(s.transcript.has_steer(&format!(" \n  {words} "), mark), "the server drops the space around the words");
     assert!(!s.transcript.has_steer("바꿔줘", mark), "part of a line is not the same message");
     assert!(!s.transcript.has_steer(words, s.transcript.mark(words)), "an older remark is not this one");
 }
