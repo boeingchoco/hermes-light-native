@@ -45,6 +45,8 @@ pub struct Workspace {
     server: Entity<Server>,
     sidebar: Entity<Sidebar>,
     chats: Vec<Entity<Chat>>,
+    /// What this view hears of its `chats`.
+    heard: HashMap<EntityId, Subscription>,
     active: Entity<Chat>,
     connection: Connection,
     store: Arc<Store>,
@@ -98,7 +100,6 @@ impl Workspace {
         sidebar.update(cx, |sidebar, cx| sidebar.set_active(key, cx));
         let subscriptions = vec![
             cx.subscribe_in(&sidebar, window, Self::on_sidebar),
-            cx.subscribe_in(&active, window, Self::on_chat),
             cx.observe_in(&server, window, |this, _, window, cx| {
                 this.leave_lost_profile(window, cx);
                 cx.notify();
@@ -116,6 +117,7 @@ impl Workspace {
         let mut this = Self {
             server,
             sidebar,
+            heard: HashMap::from([(active.entity_id(), cx.subscribe_in(&active, window, Self::on_chat))]),
             chats: vec![active.clone()],
             active,
             connection,
@@ -169,7 +171,7 @@ impl Workspace {
     ) -> Entity<Chat> {
         let server = self.server.clone();
         let chat = cx.new(|cx| Chat::new(server, profile, key, read_only, window, cx));
-        self._subscriptions.push(cx.subscribe_in(&chat, window, Self::on_chat));
+        self.heard.insert(chat.entity_id(), cx.subscribe_in(&chat, window, Self::on_chat));
         chat
     }
 
@@ -353,6 +355,7 @@ impl Workspace {
             self.server.read(cx).client.close(&key);
         }
         chat.update(cx, |chat, cx| chat.release(window, cx));
+        self.heard.remove(&chat.entity_id());
     }
 
     /// Chats of Telegram and similar apps and of scheduled runs.
