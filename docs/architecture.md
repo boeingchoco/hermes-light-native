@@ -145,3 +145,9 @@ The two composer strips share the same worker. Draft reads always return null. A
 a matching visible editor and no active input composition. Submit returns a promise for the native decision.
 The window rechecks the worker and chat before sending exactly the displayed text. It takes no local attachments,
 never interprets a slash command and queues behind a running turn.
+
+The chat offers a contribution for an empty transcript (the fresh draft uses the address `new`).
+Only finished assistant text can offer a directive. The original markdown stays visible. A named button
+sends the chosen directive, its parsed attributes and this session ID to the first registered renderer.
+There is one open card per worker. A ticket binds its result to that source, session and row.
+Parsing skips fenced blocks and lines containing backticks, and caps bodies at 2048 bytes.

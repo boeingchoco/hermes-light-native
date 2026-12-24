@@ -250,7 +250,7 @@ struct Span {
 }
 
 pub struct Chat {
-    screens: Entity<crate::plugin_screens::Screens>,
+    pub(crate) screens: Entity<crate::plugin_screens::Screens>,
     pub key: Option<SessionKey>,
     pub profile: String,
     pub(crate) read_only: bool,
@@ -2525,6 +2525,9 @@ impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tk = Tokens::get(cx);
         let landing = self.phase == Phase::New && self.transcript.rows().is_empty();
+        let session = self.key.as_ref().map_or("new", |k| k.id.as_str());
+        let empty = landing || (self.phase == Phase::Ready && self.transcript.rows().is_empty());
+        let cards = self.screens.update(cx, |s, cx| s.transcript(session, empty, window, cx));
         let body = match &self.phase {
             Phase::Loading => v_flex()
                 .flex_1()
@@ -2569,7 +2572,19 @@ impl Render for Chat {
             .min_h_0()
             .bg(tk.chat)
             .when(landing, |d| d.justify_center())
-            .when(landing, |d| d.child(self.render_landing(&tk)))
+            .when(landing && cards.is_empty(), |d| d.child(self.render_landing(&tk)))
+            .when(!cards.is_empty(), |d| {
+                d.child(
+                    v_flex()
+                        .id("empty-cards")
+                        .max_h(rems(12.))
+                        .overflow_y_scroll()
+                        .items_center()
+                        .gap_2()
+                        .pb_4()
+                        .children(cards),
+                )
+            })
             .child(body)
             .child(
                 h_flex().flex_none().w_full().justify_center().child(

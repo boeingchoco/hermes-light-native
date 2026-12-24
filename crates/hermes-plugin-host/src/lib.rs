@@ -35,6 +35,7 @@ pub fn hash(bytes: &[u8]) -> String {
 pub enum Event {
     Tick,
     Signal { value: String },
+    Slot { value: Value },
     Activate { id: u32 },
     Close { value: String },
     Reply { id: u32, ok: bool, value: Value },

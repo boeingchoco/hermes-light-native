@@ -45,7 +45,7 @@ function tree(n,d=0,form=null,select=null){
  if(d>32||handles.size>=2048)throw Error('tree budget')
  handles.set(n.id,n)
  const p=n.props, out={id:n.id,tag:n.tag,children:[]}
- for(const k of ["theme","defaults","keywords","path","area","name","order","checked","text",'value','className','placeholder','type','disabled','title','aria-label','aria-pressed','style','selected'])
+ for(const k of ["ticket","theme","defaults","keywords","path","area","name","order","checked","text",'value','className','placeholder','type','disabled','title','aria-label','aria-pressed','style','selected'])
   if(p[k]!=null)out[k]=p[k]
  out.style=resolveStyle(p)
  n.action=p.onClick
@@ -119,7 +119,7 @@ function context(id){
    os:guarded(api.os,'ctx.os')
  },'ctx')
 }
-let route=null,sheet=null,workspace=null,paintNeeded=false
+let slot=null,route=null,sheet=null,workspace=null,paintNeeded=false
 const paneAtoms=new Map(),localeListeners=new Set()
 function paneVisibility(id) {
  if(!paneAtoms.has(id)) paneAtoms.set(id,atom(false))
@@ -163,6 +163,15 @@ function paint() {
    if(c.enabled===false || (c.when&&!c.when())) continue
    const data=c.data??{},area=c.area
    let view=null,onClick=data.run??data.onSelect,selected=false
+   if(area==='chat.empty'||area==='transcript.directives'){
+     const render=data.render??c.render
+     const name=data.name??c.id
+     const active=slot?.area===area && (area==='chat.empty'||slot.name===name)
+     if(render) items.push(h('surface',{key,area,name,ticket:active?slot.ticket:null},
+        active?h(render,{...slot.props,key:slot.ticket}):null))
+     else missing(area)
+     continue
+   }
    if(area==="themes"){items.push(h("surface",{key,area,theme:data}));continue}
    if(area==="routes"){
      selected=route!==null && route===data.path
@@ -203,6 +212,7 @@ function step(event) {
  const {kind,id,value,ok}=JSON.parse(event)
  if(kind==='reply') api.reply({id,ok,value})
  if(kind==='signal') api.signal(value)
+ if(kind==='slot'){slot=value;paintNeeded=true}
  if(kind==='close') close(value)
  if(kind==='stop') {
    ready=false
@@ -257,6 +267,7 @@ function createBudgetedLoop(fn,{fps=10,idleWhen=no}={}){
  return {wake,dispose:()=>clearTimeout(token)}
 }
 const sdk={host,
+ CHAT_EMPTY_AREA:'chat.empty',TRANSCRIPT_DIRECTIVE_AREA:'transcript.directives',
  COMPOSER_AREAS:{top:'composer.top',bottom:'composer.bottom'},
  THEMES_AREA:"themes",ROUTES_AREA:'routes',SIDEBAR_NAV_AREA:'sidebar.nav',PALETTE_AREA:'palette',KEYBINDS_AREA:'keybinds',PANES_AREA:'panes',
  writeClipboardText:api.os.writeClipboard,openExternalLink:api.os.openExternal,

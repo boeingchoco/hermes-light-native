@@ -241,3 +241,20 @@ fn composer_calls_are_explicit_and_have_no_read_channel() {
         assert_eq!(next.calls[0].args["verb"], verb);
     }
 }
+
+#[test]
+fn transcript_renderers_only_mount_on_request() {
+    let engine = Engine::new(include_str!("../fixtures/reader.js"), r#"{"id":"reader"}"#).unwrap();
+    let tree = |value: Value| Frame::parse(engine.step(&value.to_string()).unwrap().as_bytes()).unwrap().tree.unwrap();
+    let root = tree(json!({}));
+    assert!(find(&root, "strong", "Note").is_none());
+    let empty = tree(json!({"kind":"slot","value":{"area":"chat.empty","ticket":"a","props":{"sessionId":"new"}}}));
+    assert!(find(&empty, "strong", "New notebook").is_some());
+    let shown = tree(
+        json!({"kind":"slot","value":{"area":"transcript.directives","ticket":"b","name":"note","props":{"attrs":{"title":"Example"}}}}),
+    );
+    assert!(find(&shown, "strong", "New notebook").is_none());
+    assert!(find(&shown, "p", "Example").is_some());
+    let hidden = tree(json!({"kind":"slot","value":null}));
+    assert!(find(&hidden, "p", "Example").is_none());
+}

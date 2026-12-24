@@ -4,6 +4,7 @@ mod bridge;
 mod composer;
 mod policy;
 mod surfaces;
+mod transcript;
 pub(crate) use bridge::{Action, Kind};
 mod draw;
 mod install;
@@ -30,6 +31,7 @@ use tokio::sync::mpsc;
 
 struct Row {
     generation: u64,
+    slot: Option<(String, String)>,
     calls: HashMap<u32, Task<()>>,
     rate: policy::Rate,
     listens: Vec<String>,
@@ -52,6 +54,7 @@ impl Row {
             rate: policy::Rate::default(),
             listens: Vec::new(),
             generation: 0,
+            slot: None,
             duplicate,
             stopped: false,
             worker: None,
@@ -65,6 +68,7 @@ impl Row {
     fn stop(&mut self) {
         self.stopped = true;
         self.calls.clear();
+        self.slot = None;
         self.listens.clear();
         self.worker = None;
         self.root = None;

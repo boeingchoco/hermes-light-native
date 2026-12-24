@@ -62,7 +62,7 @@ impl Chat {
         let row = &row.clone();
         match &row.kind {
             RowKind::User(user) => self.render_user(row, user, tk, window, cx),
-            RowKind::Text { streaming, .. } => self.render_text(ix, row, *streaming, tk, cx),
+            RowKind::Text { streaming, .. } => self.render_text(ix, row, *streaming, tk, window, cx),
             RowKind::Reasoning { text, streaming } => self.render_reasoning(row, text, *streaming, tk, cx),
             RowKind::Tool(_) => Empty.into_any_element(),
             RowKind::Notice { title, body } => self.render_notice(row, title, body.as_deref(), tk, cx),
@@ -213,6 +213,7 @@ impl Chat {
         row: &Row,
         streaming: bool,
         tk: &Tokens,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let RowKind::Text { markdown, .. } = &row.kind else { return Empty.into_any_element() };
@@ -236,6 +237,10 @@ impl Chat {
                     .icon(icon(IconName::Copy, 14.).text_color(code_color.text_soft2))
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
             }))
+            .when(!streaming && self.key.is_some(), |d| {
+                let session = &self.key.as_ref().unwrap().id;
+                d.children(self.screens.update(cx, |s, cx| s.cards_for_answer(session, row.id.0, markdown, window, cx)))
+            })
             .when(last, |d| {
                 d.child(
                     h_flex()

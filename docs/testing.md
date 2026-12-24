@@ -63,3 +63,7 @@ Choose Board Ocean in Settings. Turn off Board and check that its theme, sidebar
 
 Enable the Writer fixture. Click Draft, then Insert. Check the two paragraphs. Request send must show only
 “Only this text”. Cancel and check the editor again. Neither paragraph should be lost or sent.
+
+With Reader enabled, a fresh draft should show New notebook. For a directive test use a throwaway mock
+reply containing `::note{title="Check the charts"}`. The text stays in the answer. Click the Reader
+button to see the note below it. A user message containing the same text must have no such button.
