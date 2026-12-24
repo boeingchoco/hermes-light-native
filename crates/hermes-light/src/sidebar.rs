@@ -31,8 +31,10 @@ const HIT: f32 = 48.;
 
 pub enum SidebarEvent {
     Open(SessionSummary),
-    /// This chat was deleted, here or elsewhere.
+    /// The user deleted this chat here.
     Gone(SessionKey),
+    /// It was deleted elsewhere.
+    Lost(SessionKey),
     Archived(SessionKey),
     New,
     Profile(String),
@@ -218,7 +220,7 @@ impl Sidebar {
         let change = self.watch.digest(payload);
         for key in change.deleted {
             self.remove(&key, cx);
-            cx.emit(SidebarEvent::Gone(key));
+            cx.emit(SidebarEvent::Lost(key));
         }
         if change.refresh_all || !change.changed.is_empty() {
             self.reload(false, Duration::from_millis(250), cx);
@@ -424,12 +426,11 @@ impl Sidebar {
                     cx.spawn_in(window, async move |this, cx| {
                         let result = client.delete(&key).await;
                         let _ = this.update_in(cx, |this, window, cx| match result {
-                            Err(error) if error.reason() != "not_found" => toast(&error, t("error.title"), window, cx),
-                            // Or it was deleted elsewhere before.
-                            _ => {
+                            Ok(_) => {
                                 this.remove(&key, cx);
                                 cx.emit(SidebarEvent::Gone(key));
                             }
+                            Err(error) => toast(&error, t("error.title"), window, cx),
                         });
                     })
                     .detach();

@@ -39,6 +39,7 @@ Two reviews of the first build led to the changes below. "Before" means that bui
 - After a start the window tells about unsent messages in chats that are not on the screen.
 - An edited message that does not get through is given back, also after closing the window. Before, the new words were
   gone.
+- Text and files for a chat that is deleted on another device stay on the screen.
 - Text sent while an answer runs is on the screen at once. If the reply of the server gets lost, the message says that it
   may have arrived.
 - The window asks before it closes when an unsent file would be lost.

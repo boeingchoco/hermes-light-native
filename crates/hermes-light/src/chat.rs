@@ -512,7 +512,7 @@ impl Chat {
                 let line = explain(opened.as_ref().err().unwrap_or(&error));
                 if !self.transcript.rows().is_empty() {
                     self.phase = Phase::Ready;
-                } else if self.outbox.is_empty() || error.is_transient() {
+                } else if error.is_transient() || !self.holds_words(cx) {
                     self.phase = Phase::Failed(line);
                 } else {
                     // The chat was deleted elsewhere. What it did not get can still be taken back.
@@ -662,6 +662,11 @@ impl Chat {
 
     pub fn has_unsent(&self) -> bool {
         !self.outbox.is_empty()
+    }
+
+    /// Something of the user is in here that the server does not have.
+    pub fn holds_words(&self, cx: &App) -> bool {
+        self.has_unsent() || !self.words(cx).trim().is_empty() || self.composer.read(cx).has_files()
     }
 
     /// Closing the window now would lose files. Words are in the settings.
@@ -832,11 +837,7 @@ impl Chat {
                         self.fast = fast;
                     }
                 }
-                // Deleted, or no longer ours: what is on the screen can still be read.
-                "session.gone" => {
-                    self.read_only = true;
-                    window.push_notification(Notification::warning(t("fail.not_found")), cx);
-                }
+                "session.gone" => self.gone(window, cx),
                 "session.updated" if payload["status"] == "confirmation_required" => {
                     self.confirm_from_event(payload, window, cx);
                 }
@@ -844,6 +845,15 @@ impl Chat {
             }
         }
         self.after_events(ended, window, cx);
+    }
+
+    /// Deleted, or no longer ours: what is on the screen can still be read.
+    pub fn gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !std::mem::replace(&mut self.read_only, true) {
+            window.push_notification(Notification::warning(t("fail.not_found")), cx);
+            self.sync_composer(cx);
+            cx.notify();
+        }
     }
 
     fn after_events(&mut self, ended: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2535,7 +2545,10 @@ impl Render for Chat {
                                     .child(t("thread.read_only")),
                             )
                         })
-                        .when(!self.read_only, |d| d.child(self.composer.clone()))
+                        // A chat that ended under the user's hands still gives the words back.
+                        .when(!self.read_only || !self.foreign && self.holds_words(cx), |d| {
+                            d.child(self.composer.clone())
+                        })
                         .when_some(self.menu.as_ref().map(|m| m.0.clone()), |d, menu| {
                             d.child(
                                 deferred(div().absolute().right_4().bottom(px(76.)).occlude().child(menu))

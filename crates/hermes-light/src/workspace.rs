@@ -435,6 +435,17 @@ impl Workspace {
         self.heard.remove(&chat.entity_id());
     }
 
+    /// Closes a deleted chat, with all that was written for it.
+    fn forget(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chat(key, cx) {
+            if chat == self.active {
+                self.new_chat(window, cx);
+            }
+            self.drop_chat(&chat, window, cx);
+        }
+        crate::chat::forget(&self.connection.id, key, cx);
+    }
+
     /// Chats of Telegram and similar apps and of scheduled runs.
     fn is_read_only(&self, chat: &Entity<Chat>, cx: &App) -> bool {
         let chat = chat.read(cx);
@@ -538,15 +549,13 @@ impl Workspace {
         match event {
             SidebarEvent::Open(row) => self.open(key_of(row), row.slice != Slice::Recent, window, cx),
             SidebarEvent::New => self.new_chat(window, cx),
-            SidebarEvent::Gone(key) => {
-                if let Some(chat) = self.chat(key, cx) {
-                    if chat == self.active {
-                        self.new_chat(window, cx);
-                    }
-                    self.drop_chat(&chat, window, cx);
-                }
-                crate::chat::forget(&self.connection.id, key, cx);
-            }
+            SidebarEvent::Gone(key) => self.forget(key, window, cx),
+            SidebarEvent::Lost(key) => match self.chat(key, cx) {
+                // The user did not ask for it and gets the chance to take the words elsewhere.
+                Some(chat) if chat.read(cx).holds_words(cx) => chat.update(cx, |chat, cx| chat.gone(window, cx)),
+                None if crate::chat::with_unsent(&self.connection.id, cx).contains(key) => {}
+                _ => self.forget(key, window, cx),
+            },
             // Its unsent words stay until the chat has to make room, in case it comes back.
             SidebarEvent::Archived(key) => {
                 if self.chat(key, cx).is_some_and(|chat| chat == self.active) {

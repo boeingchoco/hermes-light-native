@@ -627,6 +627,19 @@ async fn an_edit_is_repeated_while_the_gateway_is_away() {
 }
 
 #[tokio::test]
+async fn only_a_chat_that_is_gone_counts_as_deleted() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        _ if request.contains("/api/auth/") => (404, Value::Null),
+        _ if request.starts_with("DELETE ") => (404, json!({"detail": "not_found"})),
+        _ => (200, json!({"exists": !request.contains("gone"), "runtime_revision": 1, "runtime_generation": 1})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    client.delete(&key("gone")).await.unwrap();
+    assert_eq!(reason(client.delete(&key("cannot-load")).await), "not_found");
+}
+
+#[tokio::test]
 async fn a_message_is_repeated_while_the_gateway_restarts() {
     let mut gateway = Gateway::start().await;
     let (client, _events, mut socket) = chat_open(&mut gateway).await;

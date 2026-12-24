@@ -592,7 +592,14 @@ impl Client {
 
     /// Fails with `session_busy` while a turn runs.
     pub async fn delete(&self, key: &SessionKey) -> Result<()> {
-        self.edit(key, Edit::Delete).await.map(drop)
+        match self.edit(key, Edit::Delete).await {
+            // It may be gone already. The server says the same about a chat that it has but cannot load.
+            Err(error) if error.reason() == "not_found" => match self.fences(key).await {
+                Err(now) if now.reason() == "not_found" => Ok(()),
+                _ => Err(error),
+            },
+            done => done.map(drop),
+        }
     }
 
     async fn patch_row(&self, key: &SessionKey, fields: Value) -> Result<()> {
