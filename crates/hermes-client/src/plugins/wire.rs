@@ -1,12 +1,13 @@
 //! Between the JSON of the gateway and the types of `plugins.rs`. Pure functions only.
 
 use super::{
-    Activation, Capabilities, DesktopEntry, Entry, Field, FieldKind, Finding, Inspection, Install, Installed, Link,
-    Lookup, Origin, Outcome, Plugin, PluginServer, Source, Status, Switched, Tier, Updated, UpdatedAll,
+    Activation, Capabilities, Checked, DesktopEntry, Entry, Field, FieldKind, Finding, Inspection, Install, Installed,
+    Link, Lookup, Origin, Outcome, Plugin, PluginServer, Source, Status, Switched, Tier, Updated, UpdatedAll,
 };
 use crate::error::{Error, Result};
 use crate::wire::{integer, list, merge, optional, required, strings, text};
 use serde_json::{Value, json};
+use std::ops::ControlFlow;
 use url::form_urlencoded::Serializer;
 
 const REFUSED: &str = "refused";
@@ -99,6 +100,29 @@ pub(super) fn plugin(row: &Value) -> Option<Plugin> {
         pinned_sha: optional(&row["pinned_sha"]).filter(|_| row["catalog_name"].is_null()),
         update,
     })
+}
+
+pub(super) fn checked(answer: &Value) -> Checked {
+    let unknown = |row: &Value| {
+        // A folder that was put there by hand has no source to look at.
+        let by_hand = matches!(row["class"].as_str(), Some("manual" | "self-cloned"));
+        let broken = optional(&row["needs_fixing"]);
+        let silent = (row["update_available"].is_null() && !by_hand).then(|| text(&row["reason"]));
+        Some((optional(&row["name"])?, broken.or(silent)?))
+    };
+    Checked { plugins: plugins(answer), unknown: list(&answer["check_results"]).iter().filter_map(unknown).collect() }
+}
+
+/// What one look at a restart means: how it went, or what to say if this was the last look.
+pub(super) fn restarted(answer: Result<Value>) -> ControlFlow<Result<()>, Result<()>> {
+    match answer.map(|answer| answer["exit_code"].as_i64()) {
+        Ok(Some(0)) => ControlFlow::Break(Ok(())),
+        Ok(Some(_)) => ControlFlow::Break(Err(error("restart_failed", "The gateway did not restart."))),
+        // It still runs, or a new process answers that does not know of the restart. An earlier answer proves
+        // nothing: it can come from the old process, before it went away.
+        Ok(None) => ControlFlow::Continue(Ok(())),
+        Err(error) => ControlFlow::Continue(Err(error)),
+    }
 }
 
 /// A commit as people write it. A version stays as it is.
@@ -510,5 +534,46 @@ mod tests {
         let missing = |detail: &str| offered(Err(Error::http(404, &json!({"detail": detail}))));
         assert_eq!(missing("Not Found").unwrap(), None);
         assert!(missing("Not a desktop plugin file").is_err());
+    }
+
+    #[test]
+    fn a_source_out_of_reach_is_not_up_to_date() {
+        let row = |name: &str, class: &str, update: Value, reason: &str| json!({"name": name, "class": class, "update_available": update, "needs_fixing": null, "reason": reason});
+        let mut answer = json!({"plugins": [{"name": "a"}], "check_results": [
+            row("a", "git", Value::Null, "ls-remote failed: no route"),
+            row("b", "git", json!(false), "pinned @ 0123"),
+            row("c", "git", json!(true), ""),
+            // Nobody expects updates of a folder that was copied there by hand.
+            row("d", "manual", Value::Null, "no provenance; not auto-updatable"),
+            row("e", "catalog", json!(false), ""),
+        ]});
+        answer["check_results"][4]["needs_fixing"] = "the tag points elsewhere".into();
+        let checked = checked(&answer);
+        assert_eq!(checked.plugins.len(), 1);
+        let unknown = [("a", "ls-remote failed: no route"), ("e", "the tag points elsewhere")];
+        assert_eq!(checked.unknown, unknown.map(|(name, reason)| (name.into(), reason.into())));
+    }
+
+    #[test]
+    fn only_the_last_look_proves_a_restart() {
+        let look = |answers: Vec<Result<Value>>| {
+            let mut last = Err(Error::Offline);
+            for answer in answers {
+                match restarted(answer) {
+                    ControlFlow::Break(outcome) => return outcome,
+                    ControlFlow::Continue(so_far) => last = so_far,
+                }
+            }
+            last
+        };
+        let away = || Err(Error::Offline);
+        let answer = |running: bool, code: Value| Ok(json!({"running": running, "exit_code": code}));
+        assert!(look(vec![answer(true, Value::Null), away(), away()]).is_err());
+        assert!(look(vec![away(), answer(false, Value::Null)]).is_ok());
+        assert!(look(vec![away(), answer(false, json!(0)), away()]).is_ok());
+        assert_eq!(
+            look(vec![answer(true, Value::Null), answer(false, json!(1))]).unwrap_err().reason(),
+            "restart_failed"
+        );
     }
 }

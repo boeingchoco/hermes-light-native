@@ -112,7 +112,7 @@ fn a_plugin_from_review_to_removal() {
 
         repository.commit(&MANIFEST.replace("1.0.0", "1.2.0"));
         let checked = client.check_plugins("").await.unwrap();
-        assert!(checked.iter().any(|plugin| plugin.name == "weather-notes" && plugin.update.is_some()));
+        assert!(checked.plugins.iter().any(|plugin| plugin.name == "weather-notes" && plugin.update.is_some()));
         let updated = client.update_plugin("", plugin.id(), Accepted::default()).await.unwrap();
         assert!(matches!(updated, Updated::Done { unchanged: false, .. }), "{updated:?}");
         let plugin = row(&client, "weather-notes").await.unwrap();
@@ -162,7 +162,7 @@ fn the_catalogue_and_the_routes_for_windows() {
         let on = client.plugin_auto_update("").await.unwrap();
         assert_eq!(client.set_plugin_auto_update("", !on).await.unwrap(), !on);
         assert_eq!(client.set_plugin_auto_update("", on).await.unwrap(), on);
-        assert!(client.gateway_shared_with().await.unwrap().is_empty());
+        assert!(client.gateway_shared_with("").await.unwrap().is_empty());
         // `hermes serve` has no plugins for a window.
         assert_eq!(client.desktop_plugins_root().await.unwrap(), None);
     });

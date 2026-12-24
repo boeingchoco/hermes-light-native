@@ -11,6 +11,7 @@ use crate::client::{Client, ConnState, USUAL};
 use crate::error::{Error, Result};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 /// Where the code of a plugin comes from.
@@ -271,6 +272,14 @@ pub struct UpdatedAll {
     pub current: i64,
 }
 
+/// The answer to a look for updates.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Checked {
+    pub plugins: Vec<Plugin>,
+    /// Plugins that may have an update nobody could look for, and why.
+    pub unknown: Vec<(String, String)>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
     pub name: String,
@@ -334,9 +343,8 @@ impl Client {
     }
 
     /// Looks for updates of every installed plugin and answers with the list as it is then.
-    pub async fn check_plugins(&self, profile: &str) -> Result<Vec<Plugin>> {
-        let answer = self.manage("check", profile, json!({}), LONG).await?;
-        Ok(wire::plugins(&answer))
+    pub async fn check_plugins(&self, profile: &str) -> Result<Checked> {
+        Ok(wire::checked(&self.manage("check", profile, json!({}), LONG).await?))
     }
 
     /// Not to be repeated: a second time it says that nothing changed, and not that a restart is due.
@@ -352,8 +360,9 @@ impl Client {
     }
 
     /// Installs exactly the commit of the review. When the source moved on since, or its capabilities are
-    /// others, the gateway refuses with the reason `source_moved` and nothing changes; a plugin of the same
-    /// name is `exists`.
+    /// others, the gateway refuses with the reason `source_moved` and nothing changes. Every other refusal is
+    /// `refused` with a sentence, and not each of them left nothing behind: a plugin that cannot be switched
+    /// on stays installed.
     pub async fn install_plugin(&self, profile: &str, install: &Install) -> Result<Installed> {
         let answer = self.change("install", profile, wire::install(install)?, LONG).await?;
         Ok(wire::installed(&answer))
@@ -411,10 +420,11 @@ impl Client {
         self.rest(Method::PUT, &path, Some(json!({"key": key, "value": value})), USUAL).await.map(drop)
     }
 
-    /// The agents that run in this gateway process. A restart stops the running turns of them all. Empty
+    /// The agents that share the gateway of `profile`. A restart stops the running turns of them all. Empty
     /// when it is not shared.
-    pub async fn gateway_shared_with(&self) -> Result<Vec<String>> {
-        Ok(crate::wire::strings(&self.get("/api/status").await?["gateway_shared_with"]))
+    pub async fn gateway_shared_with(&self, profile: &str) -> Result<Vec<String>> {
+        let status = self.get(&wire::with_profile("/api/status", profile, &[])).await?;
+        Ok(crate::wire::strings(&status["gateway_shared_with"]))
     }
 
     /// Stops the running turns, starts the gateway anew and waits until it is back. Only for a wish of the
@@ -422,22 +432,15 @@ impl Client {
     pub async fn restart_gateway(&self, profile: &str) -> Result<()> {
         self.rest(Method::POST, &wire::with_profile("/api/gateway/restart", profile, &[]), None, USUAL).await?;
         let status = wire::with_profile("/api/actions/gateway-restart/status", profile, &[("lines", "1")]);
-        let mut outcome = Err(Error::Offline);
+        let mut last = Err(Error::Offline);
         for _ in 0..RESTART_POLLS {
             self.pause(RESTART_PAUSE).await;
-            match self.get(&status).await {
-                Ok(answer) => match answer["exit_code"].as_i64() {
-                    Some(0) => return Ok(()),
-                    Some(_) => return Err(wire::error("restart_failed", "The gateway did not restart.")),
-                    // It still runs, or a new process answers that does not know of the restart.
-                    None => outcome = Ok(()),
-                },
-                // It is away, as it should be. Only an answer proves that it came back.
-                Err(error) if outcome.is_err() => outcome = Err(error),
-                Err(_) => {}
-            }
+            last = match wire::restarted(self.get(&status).await) {
+                ControlFlow::Break(outcome) => return outcome,
+                ControlFlow::Continue(so_far) => so_far,
+            };
         }
-        outcome
+        last
     }
 
     // ---- The half of a plugin that belongs to a window ----

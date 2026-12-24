@@ -115,7 +115,8 @@ async fn secrets_go_to_the_profile_and_old_gateways_have_no_desktop_half() {
     let mut gateway = Gateway::with_rest(|target, body| match target {
         "PUT /api/env?profile=work" if body == json!({"key": "GARDEN_KEY", "value": "s"}) => (200, json!({"ok": true})),
         "PUT /api/env" => (409, json!({"detail": "This setting is managed."})),
-        "GET /api/status" => (200, json!({"gateway_shared_with": ["default", "work"]})),
+        "GET /api/status?profile=work" => (200, json!({"gateway_shared_with": ["default", "work"]})),
+        "GET /api/status" => (200, json!({"gateway_shared_with": null})),
         "GET /api/desktop-plugins/read?path=%2Fsrv%2Fa%2Fplugin.js" => (200, json!({"text": "export default 1"})),
         "GET /api/desktop-plugins/list?path=%2Fsrv" => (404, json!({"detail": "Not a desktop plugin folder"})),
         _ => (404, json!({"detail": "Not Found"})),
@@ -125,7 +126,9 @@ async fn secrets_go_to_the_profile_and_old_gateways_have_no_desktop_half() {
     let _socket = gateway.connected().await;
     client.set_env("work", "GARDEN_KEY", "s").await.unwrap();
     assert_eq!(client.set_env("", "GARDEN_KEY", "s").await.unwrap_err().to_string(), "This setting is managed.");
-    assert_eq!(client.gateway_shared_with().await.unwrap(), ["default", "work"]);
+    // Each agent can have a gateway of its own.
+    assert_eq!(client.gateway_shared_with("work").await.unwrap(), ["default", "work"]);
+    assert!(client.gateway_shared_with("").await.unwrap().is_empty());
     assert_eq!(client.read_desktop_plugin("/srv/a/plugin.js").await.unwrap().unwrap(), "export default 1");
     assert_eq!(client.desktop_plugins_root().await.unwrap(), None);
     assert_eq!(reason(client.desktop_plugins_in("/srv").await), "http_404");

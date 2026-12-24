@@ -41,7 +41,7 @@ never repeated by themselves: when their answer is lost, the user decides.
 
 The same goes for every call that changes a plugin. It fails at once while the connection is away, and when its answer is
 lost the window says so and reads the list again. Only reading calls (`list`, `inspect`, `check`, the catalogue) may be
-repeated. An install names the commit that `inspect` read; when the source has moved since, the client refuses and the
+repeated. An install names the commit that `inspect` read; when the source has moved since, the gateway refuses and the
 window asks again.
 
 Answers to approvals carry the `prompt_id` and the generation of the turn that asked. An answer that comes too late

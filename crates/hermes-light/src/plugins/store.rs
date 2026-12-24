@@ -14,7 +14,9 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use hermes_client::Error;
 use hermes_client::client::Client;
-use hermes_client::plugins::{Accepted, Activation, Finding, Install, Installed, Outcome, Plugin, Updated, UpdatedAll};
+use hermes_client::plugins::{
+    Accepted, Activation, Checked, Finding, Install, Installed, Outcome, Plugin, Updated, UpdatedAll,
+};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
@@ -107,9 +109,17 @@ impl PluginStore {
         self.server.read(cx).client.clone()
     }
 
-    /// The name of the agent, when there are several.
-    pub fn agent(&self, cx: &App) -> Option<String> {
-        (self.server.read(cx).profiles.len() > 1).then(|| self.name_of(&self.profile, cx))
+    /// The name of an agent, when there are several.
+    pub fn agent(&self, profile: &str, cx: &App) -> Option<String> {
+        (self.server.read(cx).profiles.len() > 1).then(|| self.name_of(profile, cx))
+    }
+
+    /// A question whose yes changes something for one of several agents names it.
+    pub fn for_agent(&self, profile: &str, text: &str, cx: &App) -> String {
+        match self.agent(profile, cx) {
+            Some(agent) => format!("{}\n\n{text}", ta("plug.for_agent", agent)),
+            None => text.to_owned(),
+        }
     }
 
     /// As the menu with the agents has it.
@@ -336,6 +346,7 @@ impl PluginStore {
             [] => t("plug.restart_needed").to_owned(),
             missing => ta("plug.restart_packages", missing.join(", ")),
         };
+        let profile = slot.0.clone();
         self.due.insert(slot, Due { name: name.to_owned(), missing });
         // The page has a card about it.
         if self.shown {
@@ -344,9 +355,9 @@ impl PluginStore {
         let this = cx.entity().downgrade();
         let note = Notification::warning(text).title(name.to_owned()).id1::<DueNote>(note).autohide(false);
         let note = note.action(move |_, _, cx| {
-            let this = this.clone();
+            let (this, profile) = (this.clone(), profile.clone());
             quiet_button("restart", cx).label(t("plug.restart")).on_click(cx.listener(move |note, _, window, cx| {
-                let _ = this.update(cx, |this, cx| this.ask_restart(window, cx));
+                let _ = this.update(cx, |this, cx| this.ask_restart(profile.clone(), window, cx));
                 note.dismiss(window, cx);
             }))
         });
@@ -568,12 +579,11 @@ impl PluginStore {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.checking = false;
                 match answer {
-                    Ok(plugins) if this.profile == profile => {
-                        let none = plugins.iter().filter(|plugin| plugin.is_listed()).all(|p| p.update.is_none());
-                        this.set_plugins(plugins);
-                        if none && this.shown {
-                            window.push_notification(Notification::info(t("plug.all_current")), cx);
+                    Ok(checked) if this.profile == profile => {
+                        if let Some(note) = found(&checked).filter(|_| this.shown) {
+                            window.push_notification(note.into_notification(t("plug.check")), cx);
                         }
+                        this.set_plugins(checked.plugins);
                     }
                     Ok(_) => {}
                     Err(error) => fail(&error, t("plug.fail_check"), window, cx),
@@ -596,10 +606,7 @@ impl PluginStore {
                 this.updating_all = false;
                 match answer {
                     Ok(all) => {
-                        let troubled = is_troubled(&all);
-                        let text = summary(&all);
-                        let note = if troubled { Notification::warning(text) } else { Notification::success(text) };
-                        window.push_notification(note.title(t("plug.update_all")).autohide(!troubled), cx);
+                        window.push_notification(all_done(&all).into_notification(t("plug.update_all")), cx);
                     }
                     Err(error) => fail(&error, t("plug.update_all"), window, cx),
                 }
@@ -630,20 +637,20 @@ impl PluginStore {
     }
 
     /// Asks first, and names everyone whose turns would stop.
-    pub fn ask_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn ask_restart(&mut self, profile: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.restarting {
             return;
         }
-        let (client, profile) = (self.client(cx), self.profile.clone());
+        let client = self.client(cx);
         cx.spawn_in(window, async move |this, cx| {
-            let answer = client.gateway_shared_with().await;
+            let answer = client.gateway_shared_with(&profile).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let shared = match answer {
                     Ok(shared) => shared,
                     Err(error) => return fail(&error, t("plug.restart"), window, cx),
                 };
                 let (title, text) = if shared.len() < 2 {
-                    (t("plug.restart_title"), t("plug.restart_text").to_owned())
+                    (t("plug.restart_title"), this.for_agent(&profile, t("plug.restart_text"), cx))
                 } else {
                     let names: Vec<_> = shared.iter().map(|name| this.name_of(name, cx)).collect();
                     (t("plug.restart_shared_title"), ta("plug.restart_shared_text", names.join(", ")))
@@ -734,9 +741,44 @@ fn findings_text(findings: &[Finding]) -> String {
 }
 
 /// What became of each plugin, without those that had nothing to do.
-/// Something is left for the user to do.
-fn is_troubled(all: &UpdatedAll) -> bool {
-    all.results.iter().any(|(_, outcome, _)| matches!(outcome, Outcome::Failed | Outcome::NeedsReview))
+/// What to tell about several plugins at once.
+#[derive(Debug, PartialEq)]
+enum Told {
+    Fine(String),
+    /// Nothing went wrong, but not all of them took part. It stays until the user has seen it.
+    Partly(String),
+    /// Something is left for the user to do.
+    Trouble(String),
+}
+
+impl Told {
+    fn into_notification(self, title: &'static str) -> Notification {
+        let (note, stays) = match self {
+            Told::Fine(text) => (Notification::success(text), false),
+            Told::Partly(text) => (Notification::info(text), true),
+            Told::Trouble(text) => (Notification::warning(text), true),
+        };
+        note.title(title).autohide(!stays)
+    }
+}
+
+fn all_done(all: &UpdatedAll) -> Told {
+    let left = |(_, outcome, _): &(String, Outcome, String)| matches!(outcome, Outcome::Failed | Outcome::NeedsReview);
+    match summary(all) {
+        text if all.results.iter().any(left) => Told::Trouble(text),
+        text if !all.skipped.is_empty() => Told::Partly(text),
+        text => Told::Fine(text),
+    }
+}
+
+/// What a look for updates has to say. Nothing when the list shows it.
+fn found(checked: &Checked) -> Option<Told> {
+    if !checked.unknown.is_empty() {
+        let each = checked.unknown.iter().map(|(name, reason)| tab("plug.not_checked", name, brief(reason)));
+        return Some(Told::Trouble(lines(each)));
+    }
+    let current = checked.plugins.iter().filter(|plugin| plugin.is_listed()).all(|plugin| plugin.update.is_none());
+    current.then(|| Told::Fine(t("plug.all_current").into()))
 }
 
 fn summary(all: &UpdatedAll) -> String {
@@ -792,8 +834,23 @@ mod tests {
             results: vec![("a".into(), Outcome::Updated, String::new()), ("b".into(), outcome, String::new())],
             ..UpdatedAll::default()
         };
-        assert!(is_troubled(&all(Outcome::NeedsReview)) && is_troubled(&all(Outcome::Failed)));
-        assert!(!is_troubled(&all(Outcome::Current)));
+        assert!(matches!(all_done(&all(Outcome::NeedsReview)), Told::Trouble(_)));
+        assert!(matches!(all_done(&all(Outcome::Failed)), Told::Trouble(_)));
+        assert!(matches!(all_done(&all(Outcome::Current)), Told::Fine(_)));
+        let skipped = UpdatedAll { skipped: vec![("c".into(), "ls-remote failed".into())], ..all(Outcome::Current) };
+        assert!(matches!(all_done(&skipped), Told::Partly(text) if text.contains("ls-remote failed")));
+    }
+
+    #[test]
+    fn plugins_nobody_could_look_at_are_not_up_to_date() {
+        crate::i18n::set_language(crate::i18n::Language::English);
+        let mut checked = Checked { plugins: vec![Plugin { name: "a".into(), ..Plugin::default() }], unknown: vec![] };
+        assert_eq!(found(&checked), Some(Told::Fine("All plugins are up to date.".into())));
+        checked.unknown.push(("a".into(), "ls-remote failed: no route".into()));
+        assert_eq!(found(&checked), Some(Told::Trouble("a could not be checked: ls-remote failed: no route".into())));
+        // The list shows the button.
+        checked = Checked { plugins: vec![Plugin { update: Some("2".into()), ..Plugin::default() }], unknown: vec![] };
+        assert_eq!(found(&checked), None);
     }
 
     #[test]

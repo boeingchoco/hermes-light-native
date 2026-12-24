@@ -220,7 +220,7 @@ impl Review {
     // ---- drawing ----
 
     fn render_source(&self, tk: &Tokens, cx: &mut Context<Self>) -> Div {
-        let agent = self.store.read(cx).agent(cx).map(|agent| note(ta("plug.for_agent", agent), tk));
+        let agent = self.store.read(cx).agent(&self.profile, cx).map(|agent| note(ta("plug.for_agent", agent), tk));
         let Some(entry) = &self.entry else {
             let fixed = matches!(self.step, Step::Installing(_));
             return v_flex()

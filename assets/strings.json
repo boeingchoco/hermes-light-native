@@ -199,6 +199,10 @@
   "All plugins are up to date.",
   "모든 플러그인이 최신 버전이에요."
  ],
+ "plug.not_checked": [
+  "{A} could not be checked: {B}",
+  "{A} 확인 실패: {B}"
+ ],
  "plug.update": [
   "Update",
   "업데이트"
@@ -311,6 +315,30 @@
   "{A} was not installed",
   "{A} 플러그인을 설치하지 못했어요"
  ],
+ "plug.fail_replace": [
+  "The installation of {A} did not finish",
+  "{A} 플러그인 설치를 끝내지 못했어요"
+ ],
+ "plug.placed_off": [
+  "{A} is installed, but could not be switched on",
+  "{A} 플러그인을 설치했지만 켜지 못했어요"
+ ],
+ "plug.entry_changed": [
+  "The catalogue changed just now. Try again.",
+  "카탈로그가 방금 바뀌었어요. 다시 시도하세요."
+ ],
+ "plug.left_done": [
+  "Done on {A}.",
+  "{A} 서버에서 작업을 마쳤어요."
+ ],
+ "plug.left_waits": [
+  "Nothing was changed on {A}. Connect to it again to decide.",
+  "{A} 서버에서 바뀐 것은 없어요. 다시 연결해서 확인하세요."
+ ],
+ "plug.left_failed": [
+  "On {A}: {B}",
+  "{A} 서버: {B}"
+ ],
  "plug.fail_check": [
   "Updates could not be checked",
   "업데이트를 확인하지 못했어요"
@@ -318,6 +346,10 @@
  "plug.uncertain": [
   "The answer got lost, and the server may still be at work. Look at the list before you try again.",
   "응답을 받지 못했어요. 서버에서 작업이 계속되고 있을 수 있으니, 다시 시도하기 전에 목록을 확인하세요."
+ ],
+ "plug.busy": [
+  "Another change to this plugin is still running. Try again when it is done.",
+  "이 플러그인의 다른 작업이 아직 진행 중이에요. 끝난 뒤에 다시 시도하세요."
  ],
  "plug.source_moved": [
   "The source changed after you looked at it, and nothing was installed. This is what it holds now.",
@@ -335,9 +367,17 @@
   "Works only after a restart of Hermes on the server, which then loads: {A}",
   "서버의 Hermes를 재시작해야 작동해요. 재시작하면 다음 패키지를 불러와요: {A}"
  ],
+ "plug.still_runs": [
+  "What is already loaded runs on until Hermes is restarted on the server.",
+  "이미 불러온 코드는 서버의 Hermes를 재시작할 때까지 계속 실행돼요."
+ ],
  "plug.due": [
   "Waiting for a restart of Hermes: {A}",
   "Hermes를 재시작해야 작동하는 플러그인: {A}"
+ ],
+ "plug.due_off": [
+  "Switched off, but running until a restart of Hermes: {A}",
+  "껐지만 Hermes를 재시작할 때까지 실행되는 플러그인: {A}"
  ],
  "plug.restarting": [
   "Hermes is restarting on the server…",
@@ -710,6 +750,14 @@
  "plug.installed": [
   "Installed and ready.",
   "설치했어요. 바로 쓸 수 있어요."
+ ],
+ "plug.installed_plain": [
+  "Installed.",
+  "설치했어요."
+ ],
+ "plug.installed_broken": [
+  "Installed, but it could not be loaded.",
+  "설치했지만 불러오지 못했어요."
  ],
  "plug.installed_next_chat": [
   "Installed. New chats have all of it.",

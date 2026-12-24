@@ -310,7 +310,7 @@ impl PluginPage {
                 .when(!restarting, |d| {
                     d.child(soft_button("restart-gateway", cx).label(t("plug.restart")).on_click(cx.listener(
                         |this, _, window, cx| {
-                            this.store.update(cx, |store, cx| store.ask_restart(window, cx));
+                            this.store.update(cx, |store, cx| store.ask_restart(store.profile.clone(), window, cx));
                         },
                     )))
                 }),
