@@ -73,6 +73,7 @@ enum Waiter {
     Caller(Reply<Value>),
     Create {
         profile: String,
+        request_id: Value,
         reply: Reply<Opened>,
     },
     Hello,
@@ -101,9 +102,25 @@ struct Pending {
 
 struct Session {
     key: SessionKey,
+    /// Empty until the server answered on this connection.
     subscription: String,
+    /// Where the UI is.
     cursor: Cursor,
+    /// Somebody was given this chat and has not closed it.
+    known: bool,
     sync: Option<Sync>,
+}
+
+impl Session {
+    fn new(key: SessionKey) -> Session {
+        Session { key, subscription: String::new(), cursor: Cursor::default(), known: false, sync: None }
+    }
+
+    /// Nobody was given this chat, and whoever wanted something from it gave up.
+    fn is_abandoned(&self) -> bool {
+        let given_up = |sync: &Sync| sync.openers.iter().all(Reply::is_closed) && sync.waiting.iter().all(is_abandoned);
+        !self.known && self.sync.as_ref().is_none_or(given_up)
+    }
 }
 
 #[derive(Default)]
@@ -113,6 +130,8 @@ struct Sync {
     /// The cursor is useless: the UI gets a snapshot instead of the missing events.
     rebuild: bool,
     snapshot: Value,
+    /// Where the UI will be after it took the snapshot. `None` while it only needs the missing events.
+    fresh: Option<Cursor>,
     /// The id the UI knows, when the server answered with another one.
     old_id: Option<String>,
     openers: Vec<Reply<Opened>>,
@@ -372,6 +391,7 @@ impl Driver {
             }
         }
         for session in self.sessions.values_mut() {
+            session.subscription.clear();
             let sync = session.sync.get_or_insert_default();
             sync.held.clear();
             sync.round = 0;
@@ -554,7 +574,8 @@ impl Driver {
             command if is_abandoned(&command) => {}
             Command::Call { method, params, reply } => self.request(&method, params, Waiter::Caller(reply), None),
             Command::Create { profile, params, reply } => {
-                self.request("session.create", params, Waiter::Create { profile, reply }, None);
+                let request_id = params["request_id"].clone();
+                self.request("session.create", params, Waiter::Create { profile, request_id, reply }, None);
             }
             Command::Answer { id, result, reply } => {
                 let Some(chat) = self.shown.get(&id).cloned() else {
@@ -646,9 +667,10 @@ impl Driver {
     fn answered(&mut self, waiter: Waiter, result: Result<Value>) {
         match waiter {
             Waiter::Caller(reply) => drop(reply.send(result)),
-            Waiter::Create { profile, reply } => {
-                drop(reply.send(result.map(|snapshot| self.created(profile, snapshot))))
-            }
+            Waiter::Create { profile, request_id, reply } => match result {
+                Ok(snapshot) if reply.is_closed() => self.leave_created(profile, &request_id, &snapshot),
+                result => drop(reply.send(result.map(|snapshot| self.created(profile, snapshot)))),
+            },
             Waiter::Hello => self.greeted(result),
             Waiter::Resume { key, round } => self.resumed(&key, round, result),
             Waiter::Log { id, round, reach } => self.log_read(&id, round, reach, result),
@@ -753,9 +775,19 @@ impl Driver {
         self.shared.raise_generation(&id, opened.snapshot["execution_generation"].as_i64());
         self.shown.extend(request_ids(&opened.snapshot["open_requests"]).map(|request| (request, id.clone())));
         // A repeated request is answered with the same chat. When it is open already, its events went on.
-        let new = || Session { key, subscription: String::new(), cursor, sync: None };
-        self.sessions.entry(id).or_insert_with(new).subscription = subscription(&opened.snapshot);
+        let session = self.sessions.entry(id).or_insert_with(|| Session { cursor, ..Session::new(key) });
+        session.subscription = subscription(&opened.snapshot);
+        session.known = true;
         opened
+    }
+
+    /// The caller of a `session.create` gave up.
+    fn leave_created(&mut self, profile: String, request_id: &Value, snapshot: &Value) {
+        let same = |p: &Pending| matches!(&p.waiter, Waiter::Create { request_id: id, .. } if id == request_id);
+        // The next try gets the same chat and the same subscription.
+        if !matches!(&self.link, Link::Up(up) if up.pending.values().any(same)) {
+            self.leave(&SessionKey { profile, id: String::new() }, snapshot);
+        }
     }
 
     fn open(&mut self, key: SessionKey, reply: Reply<Opened>) {
@@ -763,17 +795,10 @@ impl Driver {
             return drop(reply.send(Err(error)));
         }
         let id = key.id.clone();
-        let session = self.sessions.entry(id.clone()).or_insert_with(|| Session {
-            key: key.clone(),
-            subscription: String::new(),
-            cursor: Cursor::default(),
-            sync: None,
-        });
+        let session = self.sessions.entry(id.clone()).or_insert_with(|| Session::new(key.clone()));
         session.key = key;
-        let sync = session.sync.get_or_insert_default();
-        sync.openers.push(reply);
-        sync.rebuild = true;
-        self.sync(&id, true);
+        session.sync.get_or_insert_default().openers.push(reply);
+        self.sync(&id, false);
     }
 
     fn close(&mut self, id: &str) {
@@ -847,38 +872,41 @@ impl Driver {
             self.rename(id, &tip);
         }
         self.shared.raise_generation(&tip, snapshot["execution_generation"].as_i64());
-        let Some(Session { cursor, subscription: held_by, sync: Some(sync), .. }) = self.sessions.get_mut(&tip) else {
+        let Some(session) = self.sessions.get_mut(&tip) else {
             return;
         };
-        *held_by = subscription(&snapshot);
+        session.subscription = subscription(&snapshot);
+        if session.is_abandoned() {
+            return self.close(&tip);
+        }
+        let Session { cursor, sync: Some(sync), .. } = session else {
+            return;
+        };
         let server = position(&snapshot);
         let running = snapshot["running"] == true;
+        let behind = server.seq > cursor.seq;
         // The snapshot is newer than what an ended log sent before it.
         sync.held.retain(|event| event["replay_epoch"].as_str().is_none_or(|epoch| epoch == server.epoch));
         sync.snapshot = snapshot;
-        if sync.rebuild || cursor.epoch != server.epoch {
-            sync.rebuild = true;
-            *cursor = server;
+        sync.rebuild |= cursor.epoch != server.epoch;
+        sync.openers.retain(|opener| !opener.is_closed());
+        sync.fresh = (sync.rebuild || !sync.openers.is_empty()).then_some(server);
+        match &sync.fresh {
             // The snapshot has no text of the running turn; only the log does.
-            if running && cursor.seq > 0 {
-                self.read_log(&tip, round, Some(LOG_REACH));
-            } else {
-                self.settle(&tip, Vec::new());
-            }
-        } else if server.seq > cursor.seq {
-            self.read_log(&tip, round, None);
-        } else {
-            self.settle(&tip, Vec::new());
+            Some(fresh) if running && fresh.seq > 0 => self.read_log(&tip, round, Some(LOG_REACH)),
+            None if behind => self.read_log(&tip, round, None),
+            _ => self.settle(&tip, Vec::new()),
         }
     }
 
     fn read_log(&mut self, id: &str, round: u64, reach: Option<u64>) {
-        let Some(session) = self.sessions.get(id) else {
+        let Some(Session { key, cursor, sync: Some(sync), .. }) = self.sessions.get(id) else {
             return;
         };
-        let last_seen = session.cursor.seq.saturating_sub(reach.unwrap_or(0));
-        let params = json!({"session_id": id, "last_seen": last_seen, "replay_epoch": session.cursor.epoch});
-        let params = with_profile(params, &session.key);
+        let from = sync.fresh.as_ref().unwrap_or(cursor);
+        let last_seen = from.seq.saturating_sub(reach.unwrap_or(0));
+        let params = json!({"session_id": id, "last_seen": last_seen, "replay_epoch": from.epoch});
+        let params = with_profile(params, key);
         let waiter = Waiter::Log { id: id.to_owned(), round, reach };
         self.request("session.events.since", params, waiter, Some(Duration::from_secs(30)));
     }
@@ -910,27 +938,24 @@ impl Driver {
                 self.caught_up(id, &mut log);
                 Vec::new()
             }
-            Some(reach) if lost => {
-                let Some(Session { cursor, .. }) = self.sessions.get(id) else {
+            Some(reach) => {
+                let sync = self.sessions.get_mut(id).and_then(|session| session.sync.as_mut());
+                let Some(Sync { fresh: Some(fresh), snapshot, .. }) = sync else {
                     return;
                 };
-                if log["replay_epoch"] != cursor.epoch.as_str() {
-                    return self.sync(id, true);
-                }
-                if let Some(shorter) = shorter_reach(reach, cursor.seq, latest(&log)) {
+                if !lost {
+                    let (mut all, snapshot_seq) = (Cursor::default(), fresh.seq);
+                    let events = all.catch_up(events(&mut log), latest(&log));
+                    fresh.seq = fresh.seq.max(all.seq);
+                    running_turn(events, snapshot["execution_generation"].as_i64(), snapshot_seq)
+                } else if log["replay_epoch"] != fresh.epoch.as_str() {
+                    return self.sync(id, false);
+                } else if let Some(shorter) = shorter_reach(reach, fresh.seq, latest(&log)) {
                     return self.read_log(id, round, Some(shorter));
+                } else {
+                    // Too little is left. What came after the snapshot was held, so that is where to go on.
+                    Vec::new()
                 }
-                // Too little is left. What came after the snapshot was held, so the cursor stays there.
-                Vec::new()
-            }
-            Some(_) => {
-                let Some(Session { cursor, sync: Some(sync), .. }) = self.sessions.get_mut(id) else {
-                    return;
-                };
-                let (mut all, snapshot_seq) = (Cursor::default(), cursor.seq);
-                let events = all.catch_up(events(&mut log), latest(&log));
-                cursor.seq = cursor.seq.max(all.seq);
-                running_turn(events, sync.snapshot["execution_generation"].as_i64(), snapshot_seq)
             }
         };
         self.settle(id, replay);
@@ -954,9 +979,18 @@ impl Driver {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
+        if session.is_abandoned() {
+            return self.close(id);
+        }
         let Some(mut sync) = session.sync.take() else {
             return;
         };
+        sync.openers.retain(|opener| !opener.is_closed());
+        if sync.fresh.is_some() && !sync.rebuild && sync.openers.is_empty() {
+            // Those who wanted the snapshot gave up. The UI has the chat and goes on where it is.
+            session.sync = Some(sync);
+            return self.sync(id, false);
+        }
         let cancels = sync.held.iter().filter(|item| item["type"] == "request.cancel");
         let cancelled: Vec<Value> = cancels.map(|event| event["payload"]["id"].clone()).collect();
         let mut requests = match sync.snapshot["open_requests"].take() {
@@ -964,7 +998,8 @@ impl Driver {
             _ => Vec::new(),
         };
         requests.retain(|request| !cancelled.contains(&request["id"]));
-        if sync.rebuild {
+        if let Some(fresh) = sync.fresh {
+            session.cursor = fresh;
             // The UI finds these in the snapshot. A request that is not among them was answered.
             let is_open = |id: &String| requests.iter().any(|request| request["id"] == id.as_str());
             for (request, (_, reply)) in self.answers.extract_if(|_, (chat, _)| chat == id) {
@@ -976,8 +1011,8 @@ impl Driver {
             self.shown.extend(ids.map(|request| (request, id.to_owned())));
             let (key, last_seq) = (session.key.clone(), session.cursor.seq);
             let opened = Opened { key, snapshot: sync.snapshot, replay, last_seq };
-            sync.openers.retain(|opener| !opener.is_closed());
-            if sync.openers.is_empty() {
+            let was_known = std::mem::replace(&mut session.known, true);
+            if sync.openers.is_empty() && was_known {
                 let Opened { mut key, snapshot, replay, .. } = opened;
                 key.id = sync.old_id.unwrap_or(key.id);
                 self.shared.emit(ClientEvent::Resync { key, snapshot, replay });
@@ -1007,12 +1042,12 @@ impl Driver {
     }
 
     fn sync_failed(&mut self, id: &str, round: u64, error: Error) {
-        let Some(Session { key, subscription, sync: Some(sync), .. }) = self.sessions.get_mut(id) else {
+        let Some(Session { key, known, sync: Some(sync), .. }) = self.sessions.get_mut(id) else {
             return;
         };
         sync.openers.drain(..).for_each(|opener| drop(opener.send(Err(error.clone()))));
-        let was_open = !subscription.is_empty();
-        if was_open && !matches!(error.reason(), "not_found" | "profile_mismatch" | "permission_denied") {
+        let was_known = *known;
+        if was_known && !matches!(error.reason(), "not_found" | "profile_mismatch" | "permission_denied") {
             self.counter += 1;
             let retry = Pending {
                 waiter: Waiter::Retry { id: id.to_owned(), round },
@@ -1024,13 +1059,11 @@ impl Driver {
             return;
         }
         let (key, waiting) = (key.clone(), std::mem::take(&mut sync.waiting));
-        self.sessions.remove(id);
-        self.shared.forget(id);
-        if was_open {
+        self.close(id);
+        if was_known {
             let event = json!({"type": "session.gone", "session_id": id, "payload": {"reason": error.reason()}});
             self.shared.emit(ClientEvent::Session { key, event });
         }
-        self.shown.retain(|_, chat| chat != id);
         for command in waiting {
             match command {
                 Command::Answer { .. } => refuse(command, &error),
@@ -1048,7 +1081,9 @@ impl Driver {
         let sync = session.sync.get_or_insert_default();
         sync.rebuild = true;
         sync.old_id = Some(id.to_owned());
-        if let Some(Session { sync: Some(other), .. }) = self.sessions.remove(tip) {
+        if let Some(other) = self.sessions.remove(tip) {
+            session.known |= other.known;
+            let other = other.sync.unwrap_or_default();
             sync.openers.extend(other.openers);
             sync.held.extend(other.held);
             sync.waiting.extend(other.waiting);

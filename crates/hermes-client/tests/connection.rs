@@ -28,6 +28,12 @@ fn say_yes(client: &Client, id: &'static str) -> JoinHandle<Result<()>> {
     tokio::spawn(async move { client.answer_server_request(id, json!({"value": "yes"})).await })
 }
 
+/// Ends a call like a view that is gone.
+async fn give_up<T>(call: JoinHandle<T>) {
+    call.abort();
+    settle().await;
+}
+
 /// Lets the client notice what was done just now.
 async fn settle() {
     tokio::time::sleep(Duration::from_millis(50)).await;
@@ -312,6 +318,123 @@ async fn a_chat_that_was_closed_too_early_is_left_under_its_new_id() {
 }
 
 // ---- callers that give up ----
+
+#[tokio::test]
+async fn a_chat_nobody_waits_for_is_left_again() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    // Before the snapshot.
+    let opened = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    give_up(opened).await;
+    socket.answer(&resume, snapshot("chat", 5)).await;
+    let detach = socket.request("session.detach").await;
+    let expected = json!({"session_id": "chat", "subscription_id": "sub-chat", "profile": "work"});
+    assert_eq!(detach["params"], expected);
+
+    // While the log is read.
+    let opened = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, with(snapshot("chat", 5), "running", json!(true))).await;
+    let since = socket.request("session.events.since").await;
+    give_up(opened).await;
+    socket.answer(&since, log(vec![event("chat", 5)], 5)).await;
+    assert_eq!(socket.request("session.detach").await["params"], expected);
+    socket.event(event("chat", 6)).await;
+    events.silent().await;
+}
+
+#[tokio::test]
+async fn a_failed_open_leaves_nothing_behind() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    let opened = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, with(snapshot("chat", 5), "running", json!(true))).await;
+    let since = socket.request("session.events.since").await;
+    socket.refuse(&since, "storage_unavailable").await;
+    assert_eq!(reason(done(opened).await), "storage_unavailable");
+    socket.request("session.detach").await;
+    events.silent().await;
+}
+
+#[tokio::test]
+async fn an_open_chat_goes_on_when_a_reload_is_given_up() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events, mut socket) = chat_open(&mut gateway).await;
+    // Before the snapshot.
+    let reload = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    give_up(reload).await;
+    socket.answer(&resume, snapshot("chat", 6)).await;
+    let since = socket.request("session.events.since").await;
+    assert_eq!(since["params"]["last_seen"], 5);
+    socket.answer(&since, log(vec![event("chat", 6)], 6)).await;
+    assert_eq!(events.chat().await, "chat 6");
+
+    // While the log is read.
+    let reload = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, with(snapshot("chat", 7), "running", json!(true))).await;
+    let since = socket.request("session.events.since").await;
+    give_up(reload).await;
+    socket.event(event("chat", 8)).await;
+    socket.answer(&since, log(vec![event("chat", 7)], 7)).await;
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, with(snapshot("chat", 8), "running", json!(true))).await;
+    let since = socket.request("session.events.since").await;
+    assert_eq!(since["params"]["last_seen"], 6);
+    socket.answer(&since, log(vec![event("chat", 7), event("chat", 8)], 8)).await;
+    assert_eq!(events.chat().await, "chat 7");
+    assert_eq!(events.chat().await, "chat 8");
+    events.silent().await;
+}
+
+#[tokio::test]
+async fn a_message_still_goes_out_when_the_open_before_it_is_given_up() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    let opened = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    let call = {
+        let client = client.clone();
+        tokio::spawn(async move { client.call("prompt.submit", json!({"session_id": "chat"})).await })
+    };
+    give_up(opened).await;
+    socket.answer(&resume, snapshot("chat", 5)).await;
+    let submit = socket.request("prompt.submit").await;
+    socket.answer(&submit, json!({})).await;
+    done(call).await.unwrap();
+    socket.event(event("chat", 6)).await;
+    assert_eq!(events.chat().await, "chat 6");
+}
+
+#[tokio::test]
+async fn a_new_chat_nobody_waits_for_is_left_again() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    let new = NewSession::new("work");
+    let created = create(&client, &new);
+    let first = socket.request("session.create").await;
+    give_up(created).await;
+    // The second try gets the same chat, and with it the same subscription.
+    let created = create(&client, &new);
+    let second = socket.request("session.create").await;
+    assert_eq!(first["params"], second["params"]);
+    socket.answer(&first, snapshot("chat", 0)).await;
+    socket.silent().await;
+    give_up(created).await;
+    socket.answer(&second, snapshot("chat", 0)).await;
+    let detach = socket.request("session.detach").await;
+    let expected = json!({"session_id": "chat", "subscription_id": "sub-chat", "profile": "work"});
+    assert_eq!(detach["params"], expected);
+    socket.event(event("chat", 1)).await;
+    events.silent().await;
+}
 
 #[tokio::test]
 async fn a_repeated_create_does_not_reset_the_chat() {
