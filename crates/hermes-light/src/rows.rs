@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::text::TextViewStyle;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -20,18 +20,19 @@ const OUTPUT_PREVIEW: usize = 6_000;
 impl Chat {
     pub(crate) fn render_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.on_row_visible(ix, window, cx);
-        let Some(row) = self.transcript.rows().get(ix).cloned() else {
-            return Empty.into_any_element();
-        };
-        // Waiting messages are listed above the message box.
-        if matches!(&row.kind, RowKind::User(user) if user.delivery == Delivery::Queued) {
-            return Empty.into_any_element();
+        match self.transcript.rows().get(ix) {
+            None => return Empty.into_any_element(),
+            // Waiting messages are listed above the message box.
+            Some(Row { kind: RowKind::User(user), .. }) if user.delivery == Delivery::Queued => {
+                return Empty.into_any_element();
+            }
+            Some(_) => {}
         }
         let tk = Tokens::get(cx);
         let group = self.group_at(ix);
         let hidden = group.as_ref().is_some_and(|g| !g.open);
         let header = group.as_ref().filter(|g| g.start == ix).map(|g| self.render_group(g, &tk, cx));
-        let body = if hidden { None } else { Some(self.render_body(ix, &row, &tk, window, cx)) };
+        let body = if hidden { None } else { Some(self.render_body(ix, &tk, window, cx)) };
         if header.is_none() && body.is_none() {
             return Empty.into_any_element();
         }
@@ -52,19 +53,18 @@ impl Chat {
             .into_any_element()
     }
 
-    fn render_body(
-        &mut self,
-        ix: usize,
-        row: &Row,
-        tk: &Tokens,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_body(&mut self, ix: usize, tk: &Tokens, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let row = &self.transcript.rows()[ix];
+        // Its output can be megabytes long, too much for a copy in each frame.
+        if let RowKind::Tool(tool) = &row.kind {
+            return self.render_tool(row.id, tool, tk, cx);
+        }
+        let row = &row.clone();
         match &row.kind {
             RowKind::User(user) => self.render_user(row, user, tk, window, cx),
             RowKind::Text { streaming, .. } => self.render_text(ix, row, *streaming, tk, cx),
             RowKind::Reasoning { text, streaming } => self.render_reasoning(row, text, *streaming, tk, cx),
-            RowKind::Tool(tool) => self.render_tool(row, tool, tk, cx),
+            RowKind::Tool(_) => Empty.into_any_element(),
             RowKind::Notice { title, body } => self.render_notice(row, title, body.as_deref(), tk, cx),
             RowKind::Error(error) => self.render_error(ix, error, tk, cx),
             RowKind::Stopped => h_flex()
@@ -88,7 +88,7 @@ impl Chat {
     ) -> AnyElement {
         let (note, failed) = match &user.delivery {
             Delivery::Sent | Delivery::Sending | Delivery::Queued => (None, false),
-            Delivery::Failed(reason) => (Some(format!("{}: {reason}", t("thread.send_failed"))), true),
+            Delivery::Failed(reason) => (Some(reason.clone()), true),
         };
         let group: SharedString = format!("user-{}", row.id.0).into();
         let text = user.text.clone();
@@ -122,16 +122,17 @@ impl Chat {
                         .when(user.delivery != Delivery::Sent, |d| d.opacity(0.7))
                         .text_size(rems(0.875))
                         .line_height(relative(1.6))
-                        .child(TextView::new(&self.plain_text(row.id, &text, cx)).selectable(true)),
+                        .child(ui::text_view(&self.plain_text(row.id, &text, cx))),
                 )
             })
+            // A line of its own: beside the buttons a narrow window would cut off its beginning.
+            .children(note.map(|note| div().max_w_full().pt_1().text_size(rems(0.7)).text_color(tk.bad).child(note)))
             .child(
                 h_flex()
                     .h(px(24.))
                     .gap_1()
                     .text_size(rems(0.7))
-                    .text_color(if failed { tk.bad } else { tk.text_soft2 })
-                    .children(note)
+                    .text_color(tk.text_soft2)
                     .when(failed, |d| {
                         d.child(quiet_button(("resend", row.id.0), cx).label(t("common.retry")).xsmall().on_click(
                             cx.listener(move |this, _, window, cx| {
@@ -154,7 +155,7 @@ impl Chat {
                         h_flex()
                             .invisible()
                             .group_hover(group, |d| d.visible())
-                            .child(self.copy_button(("copy-user", row.id.0), text.clone(), cx))
+                            .child(self.copy_button("copy-user", row.id, cx))
                             .when_some(editable, |d, stored| {
                                 d.child(
                                     icon_button(("edit", row.id.0), IconName::Pencil, t("thread.edit"), cx)
@@ -228,15 +229,13 @@ impl Chat {
             .py_1p5()
             .text_size(rems(0.9375))
             .line_height(relative(1.65))
-            .child(TextView::new(&state).selectable(true).style(text_style(tk)).code_block_actions(
-                move |block, _, cx| {
-                    let code = block.code();
-                    icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
-                        .xsmall()
-                        .icon(icon(IconName::Copy, 14.).text_color(code_color.text_soft2))
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
-                },
-            ))
+            .child(ui::text_view(&state).style(text_style(tk)).code_block_actions(move |block, _, cx| {
+                let code = block.code();
+                icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
+                    .xsmall()
+                    .icon(icon(IconName::Copy, 14.).text_color(code_color.text_soft2))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
+            }))
             .when(last, |d| {
                 d.child(
                     h_flex()
@@ -244,7 +243,7 @@ impl Chat {
                         .mt_1()
                         .gap_1()
                         .when(!latest, |d| d.invisible().group_hover(group, |d| d.visible()))
-                        .child(self.copy_button(("copy", row.id.0), self.answer_text(ix), cx))
+                        .child(self.copy_button("copy", row.id, cx))
                         .when_some(branch, |d, stored| {
                             d.child(
                                 icon_button(("branch", row.id.0), IconName::GitBranch, t("thread.branch"), cx)
@@ -318,15 +317,14 @@ impl Chat {
                         .text_size(rems(0.8125))
                         .line_height(relative(1.6))
                         .text_color(tk.text_soft2)
-                        .child(TextView::new(&state).selectable(true).style(text_style(tk))),
+                        .child(ui::text_view(&state).style(text_style(tk))),
                 )
             })
             .into_any_element()
     }
 
-    fn render_tool(&mut self, row: &Row, tool: &ToolRow, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.open_rows.contains(&row.id);
-        let id = row.id;
+    fn render_tool(&self, id: RowId, tool: &ToolRow, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.open_rows.contains(&id);
         let running = tool.status == ToolStatus::Running;
         let mark = match tool.status {
             ToolStatus::Running => ui::Spinner::new(14.).into_any_element(),
@@ -369,12 +367,11 @@ impl Chat {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(id, cx))),
             )
-            .when(open, |d| d.child(self.render_tool_detail(row, tool, tk, cx)))
+            .when(open, |d| d.child(self.render_tool_detail(id, tool, tk, cx)))
             .into_any_element()
     }
 
-    fn render_tool_detail(&mut self, row: &Row, tool: &ToolRow, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        let id = row.id;
+    fn render_tool_detail(&self, id: RowId, tool: &ToolRow, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let card = v_flex()
             .mt_2()
             .mb_2()
@@ -386,16 +383,15 @@ impl Chat {
             .overflow_hidden()
             .text_size(rems(0.8));
         let technical = crate::prefs::Env::get(cx).prefs.technical_tools;
-        let (command, body, copy) = match &tool.detail {
-            ToolDetail::None => (None, String::new(), String::new()),
-            ToolDetail::Terminal { command, output, .. } => (Some(command.clone()), output.clone(), output.clone()),
+        let command = match &tool.detail {
+            ToolDetail::Terminal { command, .. } => Some(command.clone()),
             ToolDetail::Todos(todos) => {
                 return card.p_3().child(render_todos(todos, tk)).into_any_element();
             }
-            ToolDetail::Diff(diff) => {
-                return card.child(self.output_box(id, diff, true, tool, tk, cx)).into_any_element();
+            ToolDetail::Diff(_) => {
+                return card.child(self.output_box(id, tool, tk, cx)).into_any_element();
             }
-            ToolDetail::Code { text, .. } | ToolDetail::Text(text) => (None, text.clone(), text.clone()),
+            _ => None,
         };
         let exit = match &tool.detail {
             ToolDetail::Terminal { exit_code: Some(code), .. } if *code != 0 => Some(*code),
@@ -422,7 +418,7 @@ impl Chat {
                                 .child(ta("tool.exit", code)),
                         )
                     })
-                    .child(self.copy_button(("copy-tool", id.0), copy.clone(), cx)),
+                    .child(self.copy_button("copy-tool", id, cx)),
             )
         })
         .when(technical && !tool.args.is_null(), |d| {
@@ -439,43 +435,68 @@ impl Chat {
                     .child(clip(&args, OUTPUT_PREVIEW).to_owned()),
             )
         })
-        .child(self.output_box(id, &body, false, tool, tk, cx))
+        .child(self.output_box(id, tool, tk, cx))
         .into_any_element()
     }
 
-    fn output_box(
-        &mut self,
-        id: RowId,
-        text: &str,
-        diff: bool,
-        tool: &ToolRow,
-        tk: &Tokens,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let all = self.full_rows.contains(&id);
-        let shown = if all { text } else { clip(text, OUTPUT_PREVIEW) };
-        let cut = shown.len() < text.len() || (tool.truncated_row.is_some() && !all);
-        let mut styled =
-            StyledText::new(if shown.trim().is_empty() { t("tool.empty").to_owned() } else { shown.to_owned() });
-        if diff {
-            styled = styled.with_highlights(diff_colors(shown, tk));
-        }
+    /// The output of a tool as far as it is shown.
+    fn output<'a>(&self, id: RowId, tool: &'a ToolRow) -> &'a str {
+        let text = output_of(tool);
+        if self.full_rows.contains(&id) { text } else { clip(text, OUTPUT_PREVIEW) }
+    }
+
+    /// Draws only the lines in view: an output can be megabytes long, and it is drawn again with each new word of an
+    /// answer.
+    fn output_box(&self, id: RowId, tool: &ToolRow, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let shown = self.output(id, tool);
+        let cut =
+            shown.len() < output_of(tool).len() || (tool.truncated_row.is_some() && !self.full_rows.contains(&id));
+        let widths = shown.lines().map(width).enumerate();
+        let (widest, room) = widths.max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or_default();
+        let lines = uniform_list(
+            ("output", id.0),
+            shown.lines().count(),
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let tk = Tokens::get(cx);
+                let row = this.transcript.rows().iter().find(|row| row.id == id);
+                let Some(RowKind::Tool(tool)) = row.map(|row| &row.kind) else { return Vec::new() };
+                let is_diff = matches!(tool.detail, ToolDetail::Diff(_));
+                let lines = this.output(id, tool).lines().skip(range.start).take(range.len());
+                lines
+                    .map(|line| {
+                        let color = if is_diff { diff_color(line, &tk) } else { None };
+                        div()
+                            .min_w(rems(0.7 * room))
+                            .whitespace_nowrap()
+                            .when_some(color, |d, color| d.text_color(color))
+                            .child(line.to_owned())
+                    })
+                    .collect()
+            }),
+        );
         v_flex()
             .border_t_1()
             .border_color(tk.line)
             .child(
                 div()
-                    .id(("output", id.0))
-                    .max_h(rems(22.))
-                    .overflow_scroll()
                     .px_3()
                     .py_2()
                     .font_family(FONT_MONO)
                     .text_size(rems(0.7))
                     .line_height(relative(1.6))
                     .text_color(tk.text_soft)
-                    .whitespace_nowrap()
-                    .child(styled),
+                    .map(|d| {
+                        if shown.trim().is_empty() {
+                            return d.child(t("tool.empty"));
+                        }
+                        d.child(
+                            lines
+                                .max_h(rems(21.))
+                                .with_sizing_behavior(ListSizingBehavior::Infer)
+                                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                                .with_width_from_item(Some(widest)),
+                        )
+                    }),
             )
             .when(cut, |d| {
                 d.child(
@@ -590,8 +611,20 @@ impl Chat {
             .into_any_element()
     }
 
-    pub(crate) fn copy_button(&self, id: impl Into<ElementId>, text: String, _: &App) -> Clipboard {
-        Clipboard::new(id).value(text).tooltip(t("thread.copy"))
+    fn copy_button(&self, name: &'static str, id: RowId, cx: &mut Context<Self>) -> Clipboard {
+        let this = cx.entity();
+        Clipboard::new((name, id.0)).value_fn(move |_, cx| this.read(cx).copied(id).into()).tooltip(t("thread.copy"))
+    }
+
+    /// What the copy button of a row copies.
+    fn copied(&self, id: RowId) -> String {
+        let rows = self.transcript.rows();
+        let Some(ix) = rows.iter().position(|row| row.id == id) else { return String::new() };
+        match &rows[ix].kind {
+            RowKind::User(user) => user.text.clone(),
+            RowKind::Tool(tool) => output_of(tool).to_owned(),
+            _ => self.answer_text(ix),
+        }
     }
 }
 
@@ -649,18 +682,31 @@ fn render_todos(todos: &[Todo], tk: &Tokens) -> impl IntoElement + use<> {
     }))
 }
 
-fn diff_colors(text: &str, tk: &Tokens) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+fn output_of(tool: &ToolRow) -> &str {
+    match &tool.detail {
+        ToolDetail::Terminal { output: text, .. }
+        | ToolDetail::Code { text, .. }
+        | ToolDetail::Diff(text)
+        | ToolDetail::Text(text) => text,
+        ToolDetail::None | ToolDetail::Todos(_) => "",
+    }
+}
+
+fn diff_color(line: &str, tk: &Tokens) -> Option<Hsla> {
+    match line.as_bytes() {
+        [b'+', b'+', b'+', ..] | [b'-', b'-', b'-', ..] => Some(tk.text_faint),
+        [b'@', b'@', ..] => Some(tk.accent_text),
+        [b'+', ..] => Some(tk.ok),
+        [b'-', ..] => Some(tk.bad),
+        _ => None,
+    }
+}
+
+pub(crate) fn diff_colors(text: &str, tk: &Tokens) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
     let mut at = 0;
     let mut out = Vec::new();
     for line in text.split_inclusive('\n') {
-        let color = match line.as_bytes() {
-            [b'+', b'+', b'+', ..] | [b'-', b'-', b'-', ..] => Some(tk.text_faint),
-            [b'@', b'@', ..] => Some(tk.accent_text),
-            [b'+', ..] => Some(tk.ok),
-            [b'-', ..] => Some(tk.bad),
-            _ => None,
-        };
-        if let Some(color) = color {
+        if let Some(color) = diff_color(line, tk) {
             out.push((at..at + line.len(), HighlightStyle { color: Some(color), ..Default::default() }));
         }
         at += line.len();
@@ -668,8 +714,19 @@ fn diff_colors(text: &str, tk: &Tokens) -> Vec<(std::ops::Range<usize>, Highligh
     out
 }
 
+/// Room for a line in the fixed-width font, as a multiple of the text size. The list scrolls sideways as far as its
+/// widest line, so it must not be too little. Korean and similar characters come from another, wider font.
+fn width(line: &str) -> f32 {
+    let of = |c| match c {
+        '\t' => 4.8,
+        '\u{1100}'..='\u{11ff}' | '\u{2e80}'..='\u{d7ff}' | '\u{f900}'..='\u{faff}' | '\u{ff00}'.. => 1.,
+        _ => 0.6,
+    };
+    line.chars().map(of).sum()
+}
+
 /// At most `max` bytes, cut at a line end when one is near.
-fn clip(text: &str, max: usize) -> &str {
+pub(crate) fn clip(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }
@@ -724,6 +781,14 @@ mod tests {
     use super::*;
     // GPUI has a `test` of its own.
     use std::prelude::v1::test;
+
+    #[test]
+    fn every_line_has_room() {
+        assert!(width(&"가".repeat(5)) > width(&"a".repeat(8)));
+        assert!(width(&"가".repeat(5)) < width(&"a".repeat(9)));
+        assert_eq!(width(&"─".repeat(80)), width(&"a".repeat(80)), "a line of a table is not wider than its text");
+        assert!(width("\tx") > width("       x"));
+    }
 
     #[test]
     fn clip_keeps_characters_whole() {

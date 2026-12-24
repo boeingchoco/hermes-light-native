@@ -10,7 +10,7 @@ body:
     validations: { required: true }
   - type: input
     id: app
-    attributes: { label: App version / 앱 버전, placeholder: "1.1.1" }
+    attributes: { label: App version / 앱 버전, placeholder: "1.1.0" }
     validations: { required: true }
   - type: input
     id: server

@@ -28,6 +28,23 @@ impl Turn {
         self.tools.extend(tools.iter().map(|(call, row)| (call.clone(), *row)));
     }
 
+    /// Moves past text that has its row already. The next piece goes on from there.
+    pub fn skip(&mut self, kind: &str, p: &Value) {
+        match kind {
+            "message.delta" => drop(self.chunk(p)),
+            "message.interim" => self.seal(number(p, "segment", self.segment).unwrap_or(self.segment)),
+            "reasoning.delta" => self.had_reasoning = true,
+            _ => {}
+        }
+        self.gap = false;
+    }
+
+    fn seal(&mut self, segment: u64) {
+        self.segment = segment.saturating_add(1);
+        self.end = 0;
+        self.gap = false;
+    }
+
     fn chunk(&mut self, p: &Value) -> Option<String> {
         let s = field(p, "text")?;
         let segment = number(p, "segment", self.segment)?;
@@ -150,15 +167,13 @@ impl Transcript {
             }
             "error" => {
                 if let Some(s) = field(p, "message") {
-                    let row = self.insert(self.rows.len(), text::error(s, p), &mut out);
-                    self.loose.insert(row);
+                    self.aside(event, text::error(s, p), &mut out);
                 }
             }
             "background.complete" | "btw.complete" => {
                 if let Some(s) = field(p, "text") {
                     let title = field(p, "question").unwrap_or("Background task completed").into();
-                    let row = self.insert(self.rows.len(), RowKind::Notice { title, body: Some(s.into()) }, &mut out);
-                    self.loose.insert(row);
+                    self.aside(event, RowKind::Notice { title, body: Some(s.into()) }, &mut out);
                 }
             }
             "message.start" | "message.delta" | "reasoning.delta" | "message.interim" | "message.complete"
@@ -185,6 +200,15 @@ impl Transcript {
         out
     }
 
+    /// Adds a row that the server does not store.
+    fn aside(&mut self, event: &Value, kind: RowKind, out: &mut Vec<Change>) {
+        if event["seq"].as_u64().is_some_and(|seq| !self.asides.insert((self.epoch.clone(), seq))) {
+            return;
+        }
+        let row = self.insert(self.turn_end(), kind, out);
+        self.loose.insert(row);
+    }
+
     fn start(&mut self, p: &Value, admission: Option<&str>, generation: u64, out: &mut Vec<Change>) {
         let Some(id) = field(p, "turn_id") else {
             return;
@@ -208,11 +232,12 @@ impl Transcript {
         }
         self.status = None;
         self.info.execution_generation = generation;
+        let end = self.turn_end();
         if let Some(title) = field(p, "display_text")
             && p["display_kind"] != "hidden"
-            && !matches!(self.rows.last().map(|r|&r.kind),Some(RowKind::Notice{title:t,..}) if t==title)
+            && !matches!(self.rows[..end].last().map(|r|&r.kind),Some(RowKind::Notice{title:t,..}) if t==title)
         {
-            self.insert(self.rows.len(), RowKind::Notice { title: title.into(), body: None }, out);
+            self.insert(end, RowKind::Notice { title: title.into(), body: None }, out);
         }
     }
 
@@ -241,14 +266,12 @@ impl Transcript {
                 if p["already_streamed"] == false
                     && let Some(s) = field(p, "text")
                 {
-                    self.insert(self.rows.len(), RowKind::Text { markdown: s.into(), streaming: false }, out);
+                    self.insert(self.turn_end(), RowKind::Text { markdown: s.into(), streaming: false }, out);
                 }
                 self.turn.text = None;
                 self.turn.reasoning = None;
                 self.turn.steered |= p["text"] == "";
-                self.turn.segment = segment.saturating_add(1);
-                self.turn.end = 0;
-                self.turn.gap = false;
+                self.turn.seal(segment);
             }
             "tool.start" | "tool.complete" => self.tool(p, kind == "tool.complete", out),
             _ => {}
@@ -265,7 +288,7 @@ impl Transcript {
             } else {
                 RowKind::Text { markdown: String::new(), streaming: true }
             };
-            let index = self.rows.len();
+            let index = self.turn_end();
             let id = self.insert(index, kind, out);
             if reasoning {
                 self.turn.reasoning = Some(id);
@@ -345,11 +368,32 @@ impl Transcript {
         }
     }
 
-    fn turn_end(&self) -> usize {
+    /// Where the running turn goes on: before the messages that wait for its end.
+    pub(super) fn turn_end(&self) -> usize {
         self.rows
             .iter()
             .rposition(|row| !matches!(&row.kind, RowKind::User(user) if user.delivery == Delivery::Queued))
             .map_or(0, |i| i + 1)
+    }
+
+    /// The row that shows the final answer already. The server repeats an answer that a step has closed: as
+    /// it was, or rewritten. Two rows for it would stay until the stored rows arrive.
+    fn answer_row(&self, p: &Value, answer: &str) -> Option<usize> {
+        if let Some(&index) = self.turn.text.and_then(|id| self.positions.get(&id)) {
+            return Some(index);
+        }
+        let end = self.turn_end();
+        let own = |row: &Row| matches!(&row.kind, RowKind::User(user) if !user.steer);
+        let start = self.rows[..end].iter().rposition(own).map_or(0, |i| i + 1);
+        let says_it = |i: &usize| matches!(&self.rows[*i].kind, RowKind::Text { markdown, .. } if markdown.trim() == answer.trim());
+        let [reused, previewed, transformed] =
+            ["response_reused", "response_previewed", "response_transformed"].map(|key| p[key] == true);
+        let shown = (start..end).rev().find(says_it).filter(|_| reused || previewed);
+        shown.or_else(|| {
+            let last = (start..end).next_back()?;
+            let is_text = matches!(self.rows[last].kind, RowKind::Text { .. });
+            (is_text && (previewed || transformed || says_it(&last))).then_some(last)
+        })
     }
 
     fn complete(&mut self, p: &Value, out: &mut Vec<Change>) {
@@ -365,6 +409,8 @@ impl Transcript {
             prompt.raw["execution_generation"].as_u64().is_some_and(|g| g > self.info.execution_generation)
         });
         self.set_usage(&p["usage"]);
+        let body = field(p, "text").or_else(|| field(p, "content")).unwrap_or_default();
+        let answer = self.answer_row(p, body).map(|index| self.rows[index].id);
         if let Some(reason) = field(p, "reasoning") {
             if let Some(&index) = self.turn.reasoning.and_then(|id| self.positions.get(&id)) {
                 if let RowKind::Reasoning { text, .. } = &mut self.rows[index].kind
@@ -375,9 +421,11 @@ impl Transcript {
                     out.push(Change::Update { index });
                 }
             } else if !self.turn.had_reasoning {
-                let index =
-                    self.turn.text.and_then(|id| self.positions.get(&id).copied()).unwrap_or_else(|| self.turn_end());
-                self.insert(index, RowKind::Reasoning { text: reason.into(), streaming: false }, out);
+                let index = answer.map_or_else(|| self.turn_end(), |id| self.positions[&id]);
+                // A stored answer brings its reasoning along.
+                if index == 0 || !matches!(self.rows[index - 1].kind, RowKind::Reasoning { .. }) {
+                    self.insert(index, RowKind::Reasoning { text: reason.into(), streaming: false }, out);
+                }
             }
         }
         let persisted = &p["persisted_turn"];
@@ -400,15 +448,17 @@ impl Transcript {
             }
         }
         self.close_tools(stopped, out);
-        let body = field(p, "text").or_else(|| field(p, "content")).unwrap_or_default();
         let final_id = persisted["final_assistant_row_id"].as_i64();
         if failed {
             self.insert(self.turn_end(), text::error(body, p), out);
-        } else if let Some(&index) = self.turn.text.and_then(|id| self.positions.get(&id)) {
+        } else if let Some(index) = answer.map(|id| self.positions[&id]) {
             let row = &mut self.rows[index];
+            let rewritten =
+                p["response_transformed"] == true || p["response_previewed"] == true && self.turn.text.is_none();
             if let RowKind::Text { markdown, .. } = &mut row.kind {
-                let replace =
-                    !body.is_empty() && body != markdown && (self.turn.gap || body.starts_with(markdown.as_str()));
+                let replace = !body.is_empty()
+                    && body != markdown
+                    && (self.turn.gap || rewritten || body.starts_with(markdown.as_str()));
                 if replace {
                     *markdown = body.into();
                 }
@@ -430,8 +480,9 @@ impl Transcript {
             let row = self.insert(self.turn_end(), RowKind::Notice { title: warning.into(), body: None }, out);
             self.loose.insert(row);
         }
-        // Some failed turns are not stored, and on a full disk not even the good ones.
-        if failed || p["failure_reason"] == "disk_full" {
+        // Some failed turns are not stored. `unsaved` names what kept a good answer out of the store; a
+        // full disk that is noticed only after the turn comes as `failure_reason` instead.
+        if failed || p["unsaved"].is_string() || p["failure_reason"] == "disk_full" {
             let queued = |row: &Row| matches!(&row.kind, RowKind::User(user) if user.delivery != Delivery::Sent);
             let live = self.rows.iter().skip(self.keys.len()).filter(|row| !queued(row));
             self.loose.extend(live.map(|row| row.id));

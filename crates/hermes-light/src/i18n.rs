@@ -1,5 +1,6 @@
 //! Korean and English texts from `assets/strings.json`: `{id: [english, korean]}`.
 
+use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -26,6 +27,18 @@ pub fn set_language(language: Language) {
         Language::System => sys_locale::get_locale().is_some_and(|l| l.to_ascii_lowercase().starts_with("ko")),
     };
     KOREAN.store(korean, Ordering::Relaxed);
+}
+
+/// Changes with the language. Views that keep a text, instead of asking for it in each frame, watch it.
+pub struct Spoken;
+
+impl Global for Spoken {}
+
+/// Switches everything on the screen to another language.
+pub fn change_language(language: Language, cx: &mut App) {
+    set_language(language);
+    cx.set_global(Spoken);
+    cx.refresh_windows();
 }
 
 pub fn korean() -> bool {

@@ -2,11 +2,12 @@
 
 use crate::{
     i18n::t,
+    ime,
     theme::Tokens,
     ui::{self, quiet_button},
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -37,7 +38,7 @@ fn footer(ok: SharedString, danger: bool, run: Run, cx: &App) -> impl IntoElemen
         }))
 }
 
-/// Asks before `run`. Enter confirms, Escape cancels.
+/// Asks before `run`. Escape cancels, and so does Enter: the focus starts on Cancel.
 pub fn confirm(
     title: impl Into<SharedString>,
     text: impl Into<SharedString>,
@@ -111,7 +112,11 @@ pub fn edit_text(
                     run(text, window, cx);
                 }
             });
-            frame(dialog, title, text, Textarea::new(&state).into_any_element(), px(560.), cx).footer(footer(
+            let typed = state.clone();
+            let field = div()
+                .capture_action(move |_: &Enter, window, cx| ime::settle(&typed, window, cx))
+                .child(Textarea::new(&state));
+            frame(dialog, title, text, field.into_any_element(), px(560.), cx).footer(footer(
                 t("composer.send").into(),
                 false,
                 send,

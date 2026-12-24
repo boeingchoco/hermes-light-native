@@ -274,7 +274,13 @@ fn questions_and_uploads() {
         let (other, _other_events) = connect(&rt, backend.endpoint(), backend.credential());
         assert_eq!(other.open(&key).await.unwrap().snapshot["open_requests"][0]["id"], id);
 
-        let question = |id: &str, multiple| Question { id: id.into(), text: String::new(), choices: vec![], multiple };
+        let question = |id: &str, multiple| Question {
+            id: id.into(),
+            text: String::new(),
+            choices: vec![],
+            multiple,
+            locked: None,
+        };
         let questions = vec![question("q0", false), question("q1", true), question("q2", false)];
         let prompt = Prompt { id, kind: PromptKind::Clarify { questions }, raw: params };
         let answers = vec![vec!["Rust".into()], vec!["밝게".into(), "시스템".into()], vec![]];

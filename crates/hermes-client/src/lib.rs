@@ -20,5 +20,5 @@ mod wire;
 pub use auth::{Credential, Probe, Provider};
 pub use client::{Client, ClientEvent, ConnState};
 pub use endpoint::Endpoint;
-pub use error::{Error, Result};
+pub use error::{BadAddress, Error, Result};
 pub use store::{Connection, Store};

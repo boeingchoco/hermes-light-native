@@ -2,13 +2,18 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod approval;
 mod chat;
 mod composer;
 mod connect;
 mod dialogs;
+mod fatal;
 mod i18n;
+mod ime;
 mod log_file;
 mod model_menu;
+mod outbox;
+mod place;
 mod prefs;
 mod prompts;
 mod rows;
@@ -24,12 +29,13 @@ mod workspace;
 
 use chat::Unsent;
 use connect::{Connect, ConnectEvent};
-use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use hermes_client::store::{Connection, Store};
+use i18n::{t, ta, tab};
 use prefs::Env;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use workspace::{Workspace, WorkspaceEvent};
 
@@ -44,6 +50,9 @@ struct Root {
     screen: Screen,
     /// Unsent messages and files by connection, while its workspace is closed.
     unsent: HashMap<String, Vec<Unsent>>,
+    /// Alive while the question before closing is on the screen.
+    closing: Weak<()>,
+    focus: ime::FocusWatch,
     _screen: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -62,7 +71,15 @@ impl Root {
                 theme::apply(prefs.appearance, prefs.text_size, cx);
                 cx.refresh_windows();
             }),
-            cx.observe_window_bounds(window, |_, window, cx| remember_bounds(window, cx)),
+            cx.observe_window_bounds(window, |_, window, cx| place::remember(window, cx)),
+            cx.on_app_quit(|this, cx| {
+                // Windows logs off without closing the window first.
+                if let Screen::Workspace(workspace) = &this.screen {
+                    workspace.update(cx, |workspace, cx| workspace.save_drafts(cx));
+                }
+                prefs::save_now(cx);
+                std::future::ready(())
+            }),
             cx.on_system_wake({
                 let this = cx.entity().downgrade();
                 move |cx| {
@@ -74,7 +91,40 @@ impl Root {
                 }
             }),
         ];
-        Self { store, screen, unsent: HashMap::new(), _screen: subscription, _subscriptions: subscriptions }
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true)
+        });
+        Self {
+            store,
+            screen,
+            unsent: HashMap::new(),
+            closing: Weak::new(),
+            focus: ime::FocusWatch::default(),
+            _screen: subscription,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Words outlive the window in the settings. Files that are not sent do not, so the user decides.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let here = match &self.screen {
+            Screen::Workspace(workspace) => workspace.read(cx).needs_window(cx),
+            Screen::Connect(_) => false,
+        };
+        if !here && !self.unsent.values().flatten().any(Unsent::needs_window) {
+            return true;
+        }
+        if self.closing.upgrade().is_none() {
+            let open = Rc::new(());
+            self.closing = Rc::downgrade(&open);
+            let (title, text) = (t("attach.close_title"), t("attach.close_text"));
+            dialogs::confirm(title, text, t("attach.close_yes"), true, window, cx, move |window, _| {
+                let _open = &open;
+                window.remove_window();
+            });
+        }
+        false
     }
 
     fn connect(
@@ -131,7 +181,8 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focus.check(window, cx);
         div()
             .size_full()
             .font_family(theme::FONT)
@@ -160,44 +211,6 @@ fn has_sign_in(connection: &Connection) -> bool {
     connection.credential != hermes_client::auth::Credential::None
 }
 
-fn remember_bounds(window: &mut Window, cx: &mut App) {
-    let (bounds, maximised) = match window.window_bounds() {
-        WindowBounds::Windowed(bounds) => (bounds, false),
-        WindowBounds::Maximized(bounds) => (bounds, true),
-        WindowBounds::Fullscreen(_) => return,
-    };
-    let saved = (
-        f32::from(bounds.origin.x),
-        f32::from(bounds.origin.y),
-        f32::from(bounds.size.width),
-        f32::from(bounds.size.height),
-        maximised,
-    );
-    if Env::get(cx).prefs.window != Some(saved) {
-        Env::edit(cx, |prefs| prefs.window = Some(saved));
-    }
-}
-
-/// The window where it was, if that place still is on a screen.
-fn window_options(prefs: &prefs::Prefs, cx: &App) -> WindowOptions {
-    let saved = prefs.window.and_then(|(x, y, width, height, maximised)| {
-        let bounds = Bounds::new(point(px(x), px(y)), size(px(width.max(480.)), px(height.max(360.))));
-        // Windows takes a place on a second screen only together with that screen.
-        let display = cx.displays().into_iter().find(|display| display.bounds().contains(&bounds.center()))?;
-        let bounds = if maximised { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
-        Some((bounds, Some(display.id())))
-    });
-    let (bounds, display_id) =
-        saved.unwrap_or_else(|| (WindowBounds::centered(None, size(px(1180.), px(800.)), cx), None));
-    WindowOptions {
-        window_bounds: Some(bounds),
-        display_id,
-        window_min_size: Some(size(px(480.), px(360.))),
-        app_id: Some("HermesLightNative".into()),
-        ..TitleBar::window_options()
-    }
-}
-
 fn load_fonts(cx: &App) -> Result<()> {
     macro_rules! font {
         ($name:literal) => {
@@ -217,59 +230,88 @@ fn load_fonts(cx: &App) -> Result<()> {
 
 fn main() {
     let dir = prefs::data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    log_file::start(&dir);
+    i18n::set_language(prefs::load(&dir).language);
+    // Before anything is written: a second start must not touch the files of the running copy.
     #[cfg(windows)]
-    let Some(mut show) = single::claim() else { return };
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("net")
-        .enable_all()
-        .build()
-        .expect("the network runtime starts");
+    let mut show = match single::claim(&dir) {
+        single::Claim::First(show) => show,
+        single::Claim::Shown => return,
+        single::Claim::Stuck => fatal::quit(i18n::t("start.stuck")),
+    };
+    // Read again: a copy that was about to end has saved its last drafts by now.
+    let prefs = prefs::load(&dir);
+    log_file::start(&dir);
     let store = match Store::open(&dir) {
         Ok(store) => Arc::new(store),
-        Err(error) => {
-            log::error!("cannot open the saved connections: {error}");
-            return;
-        }
+        Err(error) => fatal::quit(&tab("start.no_store", error, dir.display())),
     };
-    let handle = rt.handle().clone();
-    gpui_kit::application().with_assets(ui::AppAssets).run(move |cx| {
-        cx.set_app_identity("HermesLightNative", "Hermes Light Native");
-        if let Err(error) = load_fonts(cx) {
-            log::error!("cannot load the fonts: {error}");
-        }
-        gpui_kit::init(cx);
-        actions::bind(cx);
-        let prefs = prefs::load(&dir);
-        i18n::set_language(prefs.language);
-        theme::apply(prefs.appearance, prefs.text_size, cx);
-        let options = window_options(&prefs, cx);
-        cx.set_global(Env { rt: handle, dir, prefs });
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(store, window, cx)))
-            .detach_and_log_err(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                // Later: the closed chats still hand over their drafts.
-                cx.defer(|cx| {
-                    prefs::save_now(cx);
-                    cx.quit();
-                });
+    let start = move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("net")
+            .enable_all()
+            .build()
+            .expect("the network runtime starts");
+        let handle = rt.handle().clone();
+        gpui_kit::application().with_assets(ui::AppAssets).run(move |cx| {
+            cx.set_app_identity("HermesLightNative", "Hermes Light Native");
+            if let Err(error) = load_fonts(cx) {
+                log::error!("cannot load the fonts: {error}");
             }
-        })
-        .detach();
-        #[cfg(windows)]
-        cx.spawn(async move |cx| {
-            while show.recv().await.is_some() {
-                cx.update(|cx| {
-                    for window in cx.windows() {
-                        let _ = window.update(cx, |_, window, _| window.activate_window());
+            gpui_kit::init(cx);
+            actions::bind(cx);
+            theme::apply(prefs.appearance, prefs.text_size, cx);
+            let options = place::options(&prefs, cx);
+            #[cfg(windows)]
+            let wanted = options.window_bounds.filter(|_| prefs.window.is_some());
+            cx.set_global(Env { rt: handle, dir, prefs });
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
+                #[cfg(windows)]
+                if let Some(wanted) = wanted {
+                    place::undo_scaling(wanted, window);
+                }
+                cx.new(|cx| Root::new(store, window, cx))
+            });
+            cx.spawn(async move |_| {
+                if let Err(error) = window.await {
+                    fatal::quit(&ta("start.no_window", format!("{error:#}")));
+                }
+            })
+            .detach();
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    // Later: the closed chats still hand over their drafts.
+                    cx.defer(|cx| {
+                        prefs::save_now(cx);
+                        cx.quit();
+                    });
+                }
+            })
+            .detach();
+            #[cfg(windows)]
+            cx.spawn(async move |cx| {
+                while show.next().await {
+                    let shown = cx.update(|cx| {
+                        let mut shown = false;
+                        for window in cx.windows() {
+                            shown |= window.update(cx, |_, window, _| window.activate_window()).is_ok();
+                        }
+                        shown
+                    });
+                    if shown {
+                        show.done();
                     }
-                });
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+        // Not longer: a look-up of a server name can take many seconds, and the next start would have to wait for it.
+        rt.shutdown_timeout(std::time::Duration::from_secs(1));
+    };
+    // Without a usable graphics device GPUI panics before there is a window.
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start)) {
+        let text = panic.downcast_ref::<String>().map(String::as_str).or(panic.downcast_ref::<&str>().copied());
+        fatal::quit(&ta("start.no_window", text.unwrap_or_default()));
+    }
 }

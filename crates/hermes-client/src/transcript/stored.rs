@@ -81,6 +81,11 @@ impl Fold {
         self.rows.push(Row { id: RowId(0), kind, at: r["timestamp"].as_f64(), stored_id: r["id"].as_i64() });
     }
 
+    fn stopped(&mut self, r: &Value) {
+        self.close(true);
+        self.push(r, RowKind::Stopped);
+    }
+
     fn add(&mut self, r: &Value) {
         let meta = parse(&r["display_metadata"]);
         if meta["model_only"] == true {
@@ -91,6 +96,9 @@ impl Fold {
         if kind == "hidden" {
             if role == "user" {
                 self.close(false);
+            } else if r["finish_reason"] == "interrupted" {
+                // The server hides an answer that went round in circles until it was stopped.
+                self.stopped(r);
             }
             return;
         }
@@ -147,8 +155,7 @@ impl Fold {
                     self.push(r, RowKind::Tool(Box::new(tool)));
                 }
                 if r["finish_reason"] == "interrupted" || meta["interrupted"] == true {
-                    self.close(true);
-                    self.push(r, RowKind::Stopped);
+                    self.stopped(r);
                 }
             }
             "tool" => self.result(r, value),

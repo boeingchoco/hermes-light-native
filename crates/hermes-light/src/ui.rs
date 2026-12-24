@@ -1,12 +1,17 @@
 //! Small building blocks shared by all views.
 
+use crate::i18n::{Spoken, t, ta};
 use crate::theme::Tokens;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::input::InputState;
+use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::time::Duration;
+use url::Url;
 
 gpui_kit::assets::icon_assets!(pub ExtraIcons, [
     MessageSquare, MessageSquarePlus, SquarePen, Search, Archive, Pin, PinOff, GitBranch, Pencil, Trash, Paperclip,
@@ -112,6 +117,19 @@ impl RenderOnce for Spinner {
     }
 }
 
+/// Keeps the hint of a field in the language of the app.
+pub fn follow_language<V: 'static>(
+    field: &Entity<InputState>,
+    hint: &'static str,
+    window: &Window,
+    cx: &mut Context<V>,
+) -> Subscription {
+    let field = field.clone();
+    cx.observe_global_in::<Spoken>(window, move |_, window, cx| {
+        field.update(cx, |field, cx| field.set_placeholder(t(hint), window, cx));
+    })
+}
+
 /// Square icon button without a frame.
 pub fn icon_button(id: impl Into<ElementId>, name: gpui_kit::assets::IconName, tip: &'static str, cx: &App) -> Button {
     let t = Tokens::get(cx);
@@ -144,6 +162,66 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
 
 pub fn dot(color: Hsla) -> Div {
     div().flex_none().size(px(6.)).rounded_full().bg(color)
+}
+
+/// Text of the agent or the server. Its links open through [`open_link`] and show their address under the pointer.
+pub fn text_view(state: &Entity<TextViewState>) -> TextView {
+    TextView::new(state)
+        .selectable(true)
+        .on_link_click(|url, event, window, cx| {
+            if event.standard_click() || event.is_middle_click() {
+                open_link(url, window, cx);
+            }
+        })
+        .link_tooltip(|url, window, cx| {
+            Tooltip::new(SharedString::from(visible(url))).max_w(rems(34.)).build(window, cx)
+        })
+}
+
+/// Opens a web page in the browser. For any other link it shows the address and offers to copy it.
+pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
+    match web_address(url) {
+        Some(address) => cx.open_url(&address),
+        None => {
+            let address = url.to_owned();
+            // Later: the clicked text takes the focus once the click is over, and the dialog needs it for its keys.
+            window.defer(cx, move |window, cx| {
+                let body = ta("link.body", visible(&address));
+                crate::dialogs::confirm(t("link.title"), body, t("link.copy"), false, window, cx, move |_, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))
+                });
+            });
+        }
+    }
+}
+
+/// The address a browser would go to, or `None` for what this app does not open. Text from a web page can end up in an
+/// answer, and Windows starts a program for a link to one, or signs in to the server that a file link names. A user
+/// name in front of the host only serves to make another server look like a known one.
+fn web_address(link: &str) -> Option<String> {
+    let url = Url::parse(link).ok()?;
+    let web = matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none();
+    web.then(|| url.into())
+}
+
+/// The address letter by letter: characters without a shape, or that turn the direction of the text, are spelled out.
+fn visible(link: &str) -> String {
+    const LONGEST: usize = 600;
+    let mut out = String::new();
+    for (n, c) in link.chars().enumerate() {
+        if n == LONGEST {
+            out.push('…');
+            break;
+        }
+        match c {
+            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' => {
+                out.extend(c.escape_unicode())
+            }
+            c if c.is_control() => out.extend(c.escape_default()),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// One key of a shortcut hint.
@@ -239,7 +317,6 @@ pub fn model_name(id: &str) -> String {
 }
 
 pub fn effort_name(effort: &str) -> &'static str {
-    use crate::i18n::t;
     match effort {
         "none" => t("effort.none"),
         "minimal" => t("effort.minimal"),
@@ -267,5 +344,48 @@ mod tests {
         assert_eq!(tokens(1200), "1.2k");
         assert_eq!(tokens(64000), "64k");
         assert_eq!(tokens(1_500_000), "1.5M");
+    }
+
+    #[test]
+    fn only_web_pages_open() {
+        let opens = |link: &str| web_address(link);
+        assert_eq!(opens("https://example.com/a?b=1&c=2").as_deref(), Some("https://example.com/a?b=1&c=2"));
+        assert_eq!(opens("HTTP://Example.com").as_deref(), Some("http://example.com/"));
+        assert_eq!(opens(" \u{1}https://example.com/\n").as_deref(), Some("https://example.com/"));
+        // Nothing may reach the command line of the browser unquoted.
+        assert_eq!(opens("https://example.com/\" --x").as_deref(), Some("https://example.com/%22%20--x"));
+        for link in [
+            "",
+            "file:///C:/Windows/System32/calc.exe",
+            "FILE://server/share/x.exe",
+            " file://server/share",
+            "\tfi\nle://server/share",
+            "\\\\server\\share\\x.exe",
+            "//server/share",
+            "C:\\Windows\\System32\\calc.exe",
+            "ms-msdt:/id",
+            "search-ms:query=x",
+            "java\nscript:alert(1)",
+            "data:text/html,x",
+            "mailto:a@b.c",
+            "docs/readme.md",
+            "#part",
+            "www.example.com",
+            "https://",
+            "https://www.google.com@evil.example/login",
+            "https://user:pass@evil.example",
+            "http:\\\\www.google.com@evil.example",
+        ] {
+            assert_eq!(opens(link), None, "{link:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_hides_nothing() {
+        assert_eq!(visible("https://www.google.com@evil.example/"), "https://www.google.com@evil.example/");
+        assert_eq!(visible("https://a.b/\u{202e}gnp.exe"), "https://a.b/\\u{202e}gnp.exe");
+        assert_eq!(visible(" \tfile:x"), " \\tfile:x");
+        assert_eq!(visible("https://ko.wikipedia.org/wiki/한국"), "https://ko.wikipedia.org/wiki/한국");
+        assert_eq!(visible(&"x".repeat(5000)).chars().count(), 601);
     }
 }

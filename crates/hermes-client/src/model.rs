@@ -110,11 +110,12 @@ pub enum Delivery {
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AttachmentChip {
     pub name: String,
     pub image: bool,
-    /// Path on the server, or a `data:` URL. Never a local path.
+    /// Path of a picture on the server, or a `data:` URL. For a file what follows `@file:`, with its quotes.
+    /// Never a local path.
     pub reference: String,
 }
 
@@ -220,6 +221,8 @@ pub enum PromptKind {
         command: String,
         description: String,
         choices: Vec<ApprovalChoice>,
+        /// The jobs of a card that asks for several at once.
+        jobs: Vec<Job>,
     },
     Clarify {
         questions: Vec<Question>,
@@ -243,12 +246,23 @@ pub enum ApprovalChoice {
     Deny,
 }
 
+/// A scheduled job that waits for approval.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Job {
+    /// Its number in the answer.
+    pub index: i64,
+    pub name: String,
+    pub summary: String,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Question {
     pub id: String,
     pub text: String,
     pub choices: Vec<String>,
     pub multiple: bool,
+    /// The answer the server has already, from another device or from before a reconnect. Empty: skipped.
+    pub locked: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

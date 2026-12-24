@@ -3,17 +3,18 @@
 
 use crate::client::{Client, USUAL};
 use crate::error::{Error, Result};
-use crate::model::{Activity, ApprovalChoice, Prompt, PromptKind, SessionKey, SessionSummary};
+use crate::model::{Activity, ApprovalChoice, Prompt, PromptKind, Question, SessionKey, SessionSummary};
 use crate::rpc::{Command, with_profile};
 use crate::wire::{
-    INTERNAL, MESSAGING, applied, config_params, encode, integer, is_listed, is_request, list, merge, models, optional,
-    plain, profile, required, rows, session_path, sidebar, slash_catalog, slash_result, strings, submit_params,
-    summary, text, to_receipt, with_session,
+    INTERNAL, MESSAGING, applied, config_params, data_url, encode, integer, is_listed, is_request, list, merge, models,
+    optional, plain, profile, required, rows, session_path, sidebar, slash_catalog, slash_result, strings,
+    submit_params, summary, text, to_receipt, with_session,
 };
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use reqwest::Method;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use url::form_urlencoded::Serializer;
@@ -79,8 +80,15 @@ pub struct Opened {
     pub last_seq: u64,
 }
 
-/// Parameters of a new chat. Keep them unchanged, `request_id` included, when trying again.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The server takes these as pictures. Everything else is a file.
+pub fn is_picture(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/heic" | "image/avif")
+}
+
+/// Parameters of a new chat. Keep them unchanged, `request_id` included, when trying again, also after a
+/// restart of the app.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NewSession {
     pub request_id: String,
     pub profile: String,
@@ -316,7 +324,7 @@ impl Client {
         }
         let profile = new.profile;
         // The request id makes a repeat harmless.
-        repeat(Duration::from_secs(60), |left| {
+        self.repeat(Duration::from_secs(60), |left| {
             let (profile, params) = (profile.clone(), params.clone());
             self.ask(left, |reply| Command::Create { profile, params, reply })
         })
@@ -466,8 +474,7 @@ impl Client {
         let limit = Duration::from_secs(300);
         let mime = if mime.is_empty() { "application/octet-stream" } else { mime };
         let data_url = format!("data:{mime};base64,{}", BASE64_STANDARD.encode(bytes));
-        const IMAGES: [&str; 6] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/avif"];
-        if IMAGES.contains(&mime) {
+        if is_picture(mime) {
             let path = format!("/api/chat/image-upload?profile={}", encode(&key.profile));
             let body = json!({"data_url": data_url, "filename": name});
             let stored = self.rest(Method::POST, &path, Some(body), limit).await?;
@@ -482,44 +489,45 @@ impl Client {
 
     /// The bytes of a file on the server, such as the picture behind an `@image:` path.
     pub async fn file(&self, profile: &str, path: &str) -> Result<Vec<u8>> {
-        self.get_bytes(&format!("/api/fs/download?path={}&profile={}", encode(path), encode(profile))).await
+        let query = format!("path={}&profile={}", encode(path), encode(profile));
+        match self.get_bytes(&format!("/api/fs/download?{query}")).await {
+            // A server that only gives out files below one folder still gives out pasted pictures this way.
+            Err(Error::Http { status: 403, .. }) => {
+                let path = format!("/api/fs/read-data-url?{query}");
+                data_url(&self.rest(Method::GET, &path, None, Duration::from_secs(120)).await?)
+            }
+            done => done,
+        }
     }
 
     // ---- prompts ----
 
-    pub async fn answer_approval(&self, key: &SessionKey, prompt: &Prompt, choice: ApprovalChoice) -> Result<()> {
-        let mut params = json!({"choice": match choice {
-            ApprovalChoice::Once => "once",
-            ApprovalChoice::Session => "session",
-            ApprovalChoice::Always => "always",
-            ApprovalChoice::Deny => "deny",
-        }});
-        // A card that lists several jobs wants to know which ones are allowed.
-        let jobs: Vec<&Value> = list(&prompt.raw["jobs"]).iter().map(|job| &job["index"]).collect();
-        if !jobs.is_empty() && choice != ApprovalChoice::Deny {
-            params["include"] = json!(jobs);
+    /// `kept` holds the numbers of the jobs that are allowed, for a card that lists several.
+    pub async fn answer_approval(
+        &self,
+        key: &SessionKey,
+        prompt: &Prompt,
+        choice: ApprovalChoice,
+        kept: &[i64],
+    ) -> Result<()> {
+        let answer = approval_answer(prompt, choice, kept);
+        if is_request(prompt) {
+            return self.answer_server_request(&prompt.id, answer).await;
         }
-        self.answer_event("approval.respond", key, prompt, params).await
+        self.answer_event("approval.respond", key, prompt, answer).await
     }
 
-    /// `answers` holds the picked labels or the typed text per question, in order. Empty means skipped.
+    /// `answers` holds the picked labels or the typed text per question, in order. A question without one
+    /// counts as skipped, unless another device has answered it.
     pub async fn answer_clarify(&self, key: &SessionKey, prompt: &Prompt, answers: Vec<Vec<String>>) -> Result<()> {
         let PromptKind::Clarify { questions } = &prompt.kind else {
             return Err(Error::Invalid("This is not a question.".into()));
         };
-        let answers = questions.iter().zip(answers).map(|(question, picked)| {
-            // The server reads several picks from a JSON text. A real array would count as skipped.
-            let answer = match question.multiple && !picked.is_empty() {
-                true => json!(picked).to_string(),
-                false => picked.into_iter().next().unwrap_or_default(),
-            };
-            (question.id.clone(), Value::from(answer))
-        });
+        let answers = given_answers(questions, answers);
         if is_request(prompt) {
-            let answers: serde_json::Map<String, Value> = answers.collect();
             return self.answer_server_request(&prompt.id, json!({"answers": answers, "outcome": "submitted"})).await;
         }
-        let answer = answers.map(|(_, answer)| answer).next().unwrap_or_else(|| "".into());
+        let answer = answers.into_iter().next().map_or_else(|| "".into(), |(_, answer)| answer);
         self.answer_event("clarify.respond", key, prompt, json!({"answer": answer})).await
     }
 
@@ -697,11 +705,12 @@ impl Client {
                 (Method::DELETE, session_path(key, "", &query), None)
             }
         };
-        repeat(USUAL * 2, |left| self.rest(method.clone(), &path, body.clone(), left.min(USUAL))).await
+        self.repeat(USUAL * 2, |left| self.rest(method.clone(), &path, body.clone(), left.min(USUAL))).await
     }
 
     async fn fences(&self, key: &SessionKey) -> Result<Fences> {
-        let now = self.get(&session_path(key, "/mutation-snapshot", &[])).await?;
+        let path = session_path(key, "/mutation-snapshot", &[]);
+        let now = self.repeat(USUAL, |left| self.rest(Method::GET, &path, None, left)).await?;
         if now["exists"] == false {
             return Err(Error::http(404, &json!({"detail": "not_found"})));
         }
@@ -711,7 +720,28 @@ impl Client {
     /// A call the server recognises by the id in its parameters: after a lost connection it is sent
     /// again as it is, instead of leaving open whether it happened.
     async fn persistent(&self, method: &str, params: Value, limit: Duration) -> Result<Value> {
-        repeat(limit, |left| self.call_within(method, params.clone(), left)).await
+        self.repeat(limit, |left| self.call_within(method, params.clone(), left)).await
+    }
+
+    /// Repeats a request while only its answer is lost, or while the server cannot take it at the moment.
+    async fn repeat<T, F: Future<Output = Result<T>>>(
+        &self,
+        limit: Duration,
+        mut send: impl FnMut(Duration) -> F,
+    ) -> Result<T> {
+        let end = Instant::now() + limit;
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let error = match send(end.saturating_duration_since(Instant::now())).await {
+                Err(error) => error,
+                done => return done,
+            };
+            match pause_after(&error, tries) {
+                Some(pause) if Instant::now() + pause < end => self.pause(pause).await,
+                _ => return Err(error),
+            }
+        }
     }
 
     // ---- settings and commands ----
@@ -770,16 +800,16 @@ enum Edit {
     },
 }
 
-/// Repeats a request while only its answer is lost.
-async fn repeat<T, F: Future<Output = Result<T>>>(limit: Duration, mut send: impl FnMut(Duration) -> F) -> Result<T> {
-    let end = Instant::now() + limit;
-    let mut tries = 0;
-    loop {
-        tries += 1;
-        match send(end.saturating_duration_since(Instant::now())).await {
-            // REST has no reconnect to wait for, so its errors would repeat at once: few tries.
-            Err(Error::ConnectionLost | Error::Network(_) | Error::Timeout) if tries < 5 && Instant::now() < end => {}
-            other => return other,
+/// How long to wait before a request is sent again that failed `tries` times. `None` gives up.
+fn pause_after(error: &Error, tries: u32) -> Option<Duration> {
+    match error {
+        _ if tries >= 5 => None,
+        // The next try waits for the connection by itself.
+        Error::ConnectionLost => Some(Duration::ZERO),
+        // REST has nothing to wait for, so without a pause all tries would be over at once.
+        error => {
+            let again = matches!(error, Error::Network(_) | Error::Timeout) || error.is_for_now();
+            again.then(|| Duration::from_millis(150 << tries))
         }
     }
 }
@@ -830,9 +860,37 @@ impl ListWatch {
     }
 }
 
+fn approval_answer(prompt: &Prompt, choice: ApprovalChoice, kept: &[i64]) -> Value {
+    let mut answer = json!({"choice": match choice {
+        ApprovalChoice::Once => "once",
+        ApprovalChoice::Session => "session",
+        ApprovalChoice::Always => "always",
+        ApprovalChoice::Deny => "deny",
+    }});
+    // The server takes the numbers only with a yes to a card that lists jobs, and then it wants them.
+    let lists_jobs = matches!(&prompt.kind, PromptKind::Approval { jobs, .. } if !jobs.is_empty());
+    if lists_jobs && choice != ApprovalChoice::Deny {
+        answer["include"] = json!(kept);
+    }
+    answer
+}
+
+/// The answers by question. What the user left alone is not in it: an empty answer would take the place of
+/// one that another device gave meanwhile, and nobody tells this client about those.
+fn given_answers(questions: &[Question], answers: Vec<Vec<String>>) -> Map<String, Value> {
+    let given = questions.iter().zip(answers).filter(|(q, picked)| q.locked.is_none() && !picked.is_empty());
+    let one = |(question, picked): (&Question, Vec<String>)| {
+        // The server reads several picks from a JSON text. A real array would count as skipped.
+        let answer = if question.multiple { json!(picked).to_string() } else { picked.into_iter().next()? };
+        Some((question.id.clone(), answer.into()))
+    };
+    given.filter_map(one).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Job;
 
     fn key(id: &str) -> SessionKey {
         SessionKey { profile: "work".into(), id: id.into() }
@@ -853,6 +911,56 @@ mod tests {
         assert!(watch.digest(&notice(1, "p2:1")).refresh_all, "another process");
         assert!(!watch.digest(&notice(2, "p2:2")).refresh_all);
         assert!(watch.digest(&json!({})).refresh_all);
+    }
+
+    #[test]
+    fn only_the_ticked_jobs_are_allowed() {
+        let job = |index| Job { index, name: String::new(), summary: String::new() };
+        let card = |jobs| Prompt {
+            id: "p1".into(),
+            kind: PromptKind::Approval { command: String::new(), description: String::new(), choices: vec![], jobs },
+            raw: Value::Null,
+        };
+        let several = card(vec![job(1), job(2), job(3)]);
+        let answer = approval_answer(&several, ApprovalChoice::Once, &[1, 3]);
+        assert_eq!(answer, json!({"choice": "once", "include": [1, 3]}));
+        assert_eq!(approval_answer(&several, ApprovalChoice::Deny, &[1, 3]), json!({"choice": "deny"}));
+        assert_eq!(approval_answer(&card(vec![]), ApprovalChoice::Always, &[]), json!({"choice": "always"}));
+    }
+
+    #[test]
+    fn untouched_and_locked_questions_are_not_answered() {
+        let question = |id: &str, multiple, locked: Option<&str>| Question {
+            id: id.into(),
+            text: String::new(),
+            choices: vec![],
+            multiple,
+            locked: locked.map(|answer| vec![answer.into()]),
+        };
+        let questions = [
+            question("q0", false, None),
+            question("q1", true, None),
+            question("q2", false, None),
+            question("q3", false, Some("전에 한 답")),
+        ];
+        let answers = [&["Rust"][..], &["밝게", "시스템"], &[], &["다른 답"]];
+        let answers = answers.map(|picks| picks.iter().map(|pick| pick.to_string()).collect()).to_vec();
+        let given = Value::Object(given_answers(&questions, answers));
+        assert_eq!(given, json!({"q0": "Rust", "q1": "[\"밝게\",\"시스템\"]"}));
+    }
+
+    #[test]
+    fn a_request_is_repeated_when_that_can_help() {
+        let pauses = |error: Error| (1..=6).map(|tries| pause_after(&error, tries)).collect::<Vec<_>>();
+        let growing = [Some(300), Some(600), Some(1200), Some(2400), None, None];
+        let growing = growing.map(|pause| pause.map(Duration::from_millis));
+        assert_eq!(pauses(Error::Network("refused".into())), growing);
+        assert_eq!(pauses(Error::http(503, &json!({"detail": "owner_unreachable"}))), growing);
+        assert_eq!(
+            pauses(Error::ConnectionLost)[..5],
+            [Some(Duration::ZERO); 4].into_iter().chain([None]).collect::<Vec<_>>()
+        );
+        assert_eq!(pauses(Error::http(409, &json!({"detail": "revision_conflict"}))), [None; 6]);
     }
 
     /// The UI spawns these on other executors.

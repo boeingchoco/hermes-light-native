@@ -9,5 +9,6 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architec
 - Never log message texts, addresses with secrets, headers or tokens.
 - GPUI is pinned. Work around its problems from the app side instead of patching it. `packaging/shaders` belongs to
   the pinned version.
+- The version in `Cargo.toml` is that of the official Hermes Agent release. Never raise it for fixes.
 - Builds are heavy: one at a time, with few jobs.
 - What was not tried on a real Windows PC is not known to work there. Say so.
