@@ -226,12 +226,14 @@ pub fn visible_line(text: &str) -> String {
 }
 
 /// [`visible_line`] for text that can have several lines.
-#[allow(dead_code, reason = "for plugins, which this app does not run yet")]
 pub fn visible_text(text: &str) -> String {
     const LONGEST: usize = 8000;
+    let text = text.trim();
+    // As in `visible_line`: one line can hold megabytes.
+    let text = text.char_indices().nth(LONGEST * 8).map_or(text, |(end, _)| &text[..end]);
     let mut left = LONGEST;
     let mut lines = Vec::new();
-    for line in text.trim().lines() {
+    for line in text.lines() {
         if left == 0 {
             lines.push("…".to_owned());
             break;

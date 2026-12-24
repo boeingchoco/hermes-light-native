@@ -747,6 +747,10 @@
   "The server reads the source first. Nothing is installed before you have seen what it holds.",
   "서버가 먼저 소스를 읽어요. 내용을 확인하기 전에는 아무것도 설치되지 않아요."
  ],
+ "plug.name": [
+  "Name: {A}",
+  "이름: {A}"
+ ],
  "plug.folder": [
   "Folder: {A}",
   "폴더: {A}"
@@ -784,7 +788,7 @@
   "설치하면 허용되는 권한"
  ],
  "plug.no_rights": [
-  "The check found no rights that it declares.",
+  "The check found no declared rights.",
   "확인해 보니 따로 선언한 권한은 없어요."
  ],
  "plug.enable_after": [

@@ -7,7 +7,7 @@ use super::store::PluginStore;
 use crate::dialogs::main_button;
 use crate::i18n::{t, ta, tab};
 use crate::theme::{FONT_MONO, Tokens};
-use crate::ui::Spinner;
+use crate::ui::{Spinner, visible_line, visible_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -173,8 +173,10 @@ impl FieldForm {
                 d.child(div().text_size(rems(0.72)).text_color(tk.text_faint).child(t("plug.required")))
             });
         let note = match (&field.kind, &field.env) {
-            (FieldKind::Secret, Some(env)) => sentences(&field.description, &ta("plug.secret_place", env)),
-            _ => field.description.clone(),
+            (FieldKind::Secret, Some(env)) => {
+                sentences(&visible_text(&field.description), &ta("plug.secret_place", visible_line(env)))
+            }
+            _ => visible_text(&field.description),
         };
         let below = match &row.control {
             Control::Line(state) => Some(Input::new(state).small().disabled(self.saving).into_any_element()),
@@ -211,11 +213,12 @@ impl FieldForm {
 
     fn render_choices(&self, ix: usize, now: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (this, choices, now) = (cx.entity().downgrade(), self.rows[ix].field.choices.clone(), now.to_owned());
-        let button = soft_button(("field", ix), cx).label(now.clone()).dropdown_caret(true).disabled(self.saving);
+        let button =
+            soft_button(("field", ix), cx).label(visible_line(&now)).dropdown_caret(true).disabled(self.saving);
         button.dropdown_menu(move |menu, _, _| {
             choices.iter().fold(menu.scrollable(true), |menu, choice| {
                 let (this, choice) = (this.clone(), choice.clone());
-                menu.item(PopupMenuItem::new(choice.clone()).checked(choice == now).on_click(move |_, _, cx| {
+                menu.item(PopupMenuItem::new(visible_line(&choice)).checked(choice == now).on_click(move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| this.pick(ix, choice.clone(), cx));
                 }))
             })
@@ -236,7 +239,9 @@ impl Render for FieldForm {
         v_flex()
             .gap_4()
             .children((0..self.rows.len()).map(|ix| self.render_row(ix, &tk, cx)).collect::<Vec<_>>())
-            .children(self.error.clone().map(|e| div().text_size(rems(0.8125)).text_color(tk.bad).child(e)))
+            .children(
+                self.error.clone().map(|e| div().text_size(rems(0.8125)).text_color(tk.bad).child(visible_text(&e))),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -323,11 +328,11 @@ fn number(text: &str) -> Option<Value> {
 fn title(field: &Field) -> String {
     let label = field.label.trim();
     if !label.is_empty() && label != field.key {
-        return label.to_owned();
+        return visible_line(label);
     }
     // `webhookURL` has its words apart as well.
     let mut key = String::new();
-    for letter in field.key.chars() {
+    for letter in visible_line(&field.key).chars() {
         if letter.is_uppercase() && key.ends_with(|before: char| before.is_lowercase() || before.is_numeric()) {
             key.push(' ');
         }
@@ -454,6 +459,8 @@ mod tests {
         let labelled = Field { label: "Loud mode".into(), ..field("loud", FieldKind::Switch, Value::Null) };
         assert_eq!(title(&labelled), "Loud mode");
         assert_eq!(named("été"), "Été");
+        let turned = Field { label: "Key\u{202e}yek".into(), ..field("key", FieldKind::Text, Value::Null) };
+        assert_eq!(title(&turned), "Key\\u{202e}yek");
     }
 
     #[test]

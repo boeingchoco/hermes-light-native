@@ -1,7 +1,7 @@
 //! What waits for a restart on the server, for each agent. The app does not see a restart that someone else makes, so
 //! a line stays until something proves it or the user says so.
 
-use super::cut;
+use super::listed;
 use crate::i18n::{t, ta};
 use hermes_client::plugins::Plugin;
 use std::collections::BTreeMap;
@@ -48,7 +48,7 @@ impl Due {
         if self.missing.is_empty() {
             return text;
         }
-        format!("{text} {}", ta("plug.restart_loads", cut(&self.missing).join(", ")))
+        format!("{text} {}", ta("plug.restart_loads", listed(&self.missing)))
     }
 }
 

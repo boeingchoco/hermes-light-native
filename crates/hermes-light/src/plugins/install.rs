@@ -2,14 +2,14 @@
 //! installs exactly that.
 
 use super::catalogue::Catalogue;
-use super::cut;
 use super::desktop;
 use super::page::tier_text;
 use super::store::{Landed, PluginStore, is_uncertain, said};
+use super::{cut, listed};
 use crate::dialogs::main_button;
 use crate::i18n::{t, ta};
 use crate::theme::{FONT_MONO, Tokens};
-use crate::ui::{self, Spinner, icon, quiet_button};
+use crate::ui::{self, Spinner, icon, quiet_button, visible_line, visible_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -91,7 +91,7 @@ pub fn open(store: Entity<PluginStore>, entry: Option<Entry>, window: &mut Windo
         // Enter reads an address. It never installs: that takes the button.
         let enter = review.downgrade();
         let title = match review.read(cx).entry() {
-            Some(entry) => ta("plug.install_title", entry.label()),
+            Some(entry) => ta("plug.install_title", visible_line(entry.label())),
             None => t("plug.address_title").to_owned(),
         };
         dialog.title(ui::heading(title)).w(px(560.)).child(review.clone()).on_ok(move |_, window, cx| {
@@ -289,10 +289,13 @@ impl Review {
                 .child(note(t("plug.address_note"), tk))
                 .children(agent);
         };
+        let mono = |text: &str| div().font_family(FONT_MONO).text_size(rems(0.78)).child(visible_line(text));
         v_flex()
             .gap_1()
-            .child(div().font_family(FONT_MONO).text_size(rems(0.78)).child(entry.repo.clone()))
-            .when(!entry.subdir.is_empty(), |d| d.child(note(ta("plug.folder", &entry.subdir), tk)))
+            // A title can be anything. The name is what the gateway installs.
+            .when(entry.name != entry.label(), |d| d.child(note(ta("plug.name", visible_line(&entry.name)), tk)))
+            .child(mono(&entry.repo))
+            .when(!entry.subdir.is_empty(), |d| d.child(note(ta("plug.folder", visible_line(&entry.subdir)), tk)))
             .children(agent)
     }
 
@@ -315,7 +318,7 @@ impl Review {
             Some(Tier::Community) => warn(tier_text(Tier::Community).into()),
             None => warn(t("plug.unverified").into()),
         });
-        head = head.children(cut(&seen.warnings).into_iter().map(warn));
+        head = head.children(cut(&seen.warnings, visible_text).into_iter().map(warn));
         out = out.child(head);
 
         if !desktop::can_install(seen) {
@@ -337,12 +340,13 @@ impl Review {
             section(t("plug.rights"), tk).child(note(t("plug.no_rights"), tk))
         } else {
             section(t("plug.rights"), tk).children(declared.iter().map(|(id, text)| {
-                let text = if text.is_empty() { id.clone() } else { text.clone() };
-                line(IconName::KeyRound, tk.warn, text)
+                line(IconName::KeyRound, tk.warn, visible_text(if text.is_empty() { id } else { text }))
             }))
         });
         if let Some(entry) = self.entry().filter(|entry| !entry.known_issues.is_empty()) {
-            out = out.child(section(t("plug.issues"), tk).children(cut(&entry.known_issues).into_iter().map(warn)));
+            out = out.child(
+                section(t("plug.issues"), tk).children(cut(&entry.known_issues, visible_text).into_iter().map(warn)),
+            );
         }
         out.child(self.render_choices(reviewed, cx))
     }
@@ -371,7 +375,7 @@ impl Review {
             .gap_2()
             .child(toggle("enable", t("plug.enable_after"), self.enable, |this, on| this.enable = on))
             .when(self.is_there(seen, cx), |d| {
-                d.child(line(IconName::CircleAlert, Tokens::get(cx).warn, ta("plug.exists", &seen.name)))
+                d.child(line(IconName::CircleAlert, Tokens::get(cx).warn, ta("plug.exists", visible_line(&seen.name))))
             })
             .when(self.offers_force(seen, cx), |d| d.child(toggle("force", t("plug.force"), reviewed.force, set_force)))
     }
@@ -476,9 +480,9 @@ pub fn facts(entry: &Entry) -> Vec<String> {
         ("plug.platforms", &entry.platforms),
     ];
     let mut out: Vec<_> =
-        lists.into_iter().filter(|(_, all)| !all.is_empty()).map(|(id, all)| ta(id, cut(all).join(", "))).collect();
+        lists.into_iter().filter(|(_, all)| !all.is_empty()).map(|(id, all)| ta(id, listed(all))).collect();
     if !entry.requires_hermes.is_empty() {
-        out.push(ta("plug.requires", &entry.requires_hermes));
+        out.push(ta("plug.requires", visible_line(&entry.requires_hermes)));
     }
     out
 }
@@ -514,7 +518,7 @@ fn report(id: &'static str, text: String, tk: &Tokens) -> impl IntoElement + use
         .border_color(tk.error_line)
         .bg(tk.error_fill)
         .text_size(rems(0.78))
-        .child(text)
+        .child(visible_text(&text))
 }
 
 /// Asks for the variables that a plugin needs. Each goes to the `.env` of the agent and stays nowhere here.
@@ -526,7 +530,7 @@ pub fn ask_values(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = ta("plug.values_title", &plugin);
+    let title = ta("plug.values_title", visible_line(&plugin));
     let dialog = Rc::new(Cell::new(None));
     let values = cx.new(|cx| Values {
         store,
@@ -611,7 +615,7 @@ impl Render for Values {
                     .children(self.rows.iter().map(|(name, field)| {
                         v_flex()
                             .gap_1()
-                            .child(div().font_family(FONT_MONO).text_size(rems(0.78)).child(name.clone()))
+                            .child(div().font_family(FONT_MONO).text_size(rems(0.78)).child(visible_line(name)))
                             .child(Input::new(field).small().mask_toggle().disabled(self.saving))
                     })),
             )

@@ -3,16 +3,16 @@
 //! is by then.
 
 use super::catalogue::Catalogue;
-use super::cut;
 use super::due::{AllDue, Due, Slot, Wait};
 use super::install;
 use super::listing::{Asked, Listing, Load};
 use super::page::short;
+use super::{cut, listed};
 use crate::dialogs;
 use crate::i18n::{t, ta, tab};
 use crate::server::{Server, explain};
 use crate::sidebar::profile_label;
-use crate::ui::quiet_button;
+use crate::ui::{quiet_button, visible_line, visible_text};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
@@ -98,7 +98,9 @@ fn question(profile: &str, plugin: &Plugin, before: &Accepted, answer: &Updated)
             can_accept.then_some(Accepted { findings: true, ..agreed })
         }
         Updated::NeedsConsent { added, .. } => {
-            text.extend([t("plug.adds").into(), bullets(added)]);
+            // Never cut: this is what the user agrees to.
+            let added: Vec<_> = added.iter().map(|text| visible_text(text)).collect();
+            text.extend([t("plug.adds").into(), bullets(&added)]);
             Some(Accepted { additions: true, ..agreed })
         }
         Updated::Done { .. } => None,
@@ -150,7 +152,7 @@ impl Answer for Switched {}
 impl Answer for Landed {
     fn remark(&self) -> Option<String> {
         match self {
-            Landed::Done(done) => done.instead.as_ref().map(|source| ta("plug.other_source", source)),
+            Landed::Done(done) => done.instead.as_ref().map(|source| ta("plug.other_source", visible_line(source))),
             Landed::Off { .. } => None,
         }
     }
@@ -426,9 +428,10 @@ impl PluginStore {
 
     /// The title of a note. It can stay while the user goes on to another agent.
     fn titled(&self, profile: &str, name: &str, cx: &App) -> String {
+        let name = visible_line(name);
         match self.agent(profile, cx) {
             Some(agent) => format!("{name} · {agent}"),
-            None => name.to_owned(),
+            None => name,
         }
     }
 
@@ -485,7 +488,7 @@ impl PluginStore {
                     let due = due(&name, wait, done.restart, &done.activation);
                     this.settle((profile, id), &name, due, &done.activation, window, cx);
                 }
-                Err(error) => fail(&error, ta("plug.fail_switch", name), window, cx),
+                Err(error) => fail(&error, ta("plug.fail_switch", visible_line(&name)), window, cx),
             },
         );
     }
@@ -502,8 +505,8 @@ impl PluginStore {
     ) {
         let title = self.titled(&slot.0, name, cx);
         for (server, reason) in &activation.failed_servers {
-            let text = tab("plug.server_failed", server, reason);
-            window.push_notification(Notification::warning(brief(&text)).title(title.clone()), cx);
+            let text = tab("plug.server_failed", visible_line(server), brief(reason));
+            window.push_notification(Notification::warning(text).title(title.clone()), cx);
         }
         if let Some(error) = &activation.load_error {
             window.push_notification(Notification::warning(brief(error)).title(title.clone()), cx);
@@ -613,7 +616,7 @@ impl PluginStore {
                     window.push_notification(Notification::info(t("plug.is_current")).title(title), cx);
                 }
                 Ok(Updated::Done { warnings, restart, activation, .. }) => {
-                    let text = lines([t("plug.updated").to_owned()].into_iter().chain(cut(&warnings)));
+                    let text = lines([t("plug.updated").to_owned()].into_iter().chain(cut(&warnings, visible_text)));
                     window.push_notification(Notification::success(text).title(title), cx);
                     let due = due(&plugin.name, Wait::Start, restart, &activation);
                     let slot = (profile, plugin.id().to_owned());
@@ -634,10 +637,15 @@ impl PluginStore {
         let (this, question) = (cx.entity().downgrade(), Rc::new(question));
         let ask = move |window: &mut Window, cx: &mut App| {
             let Some(accepted) = question.accepted.clone() else {
-                return dialogs::tell(ta("plug.not_updated", &question.plugin.name), text.clone(), window, cx);
+                return dialogs::tell(
+                    ta("plug.not_updated", visible_line(&question.plugin.name)),
+                    text.clone(),
+                    window,
+                    cx,
+                );
             };
             let (this, question) = (this.clone(), question.clone());
-            let title = ta("plug.ask_update", &question.plugin.name);
+            let title = ta("plug.ask_update", visible_line(&question.plugin.name));
             let ok = if accepted.findings { "plug.update_anyway" } else { "plug.update" };
             dialogs::confirm(title, text.clone(), t(ok), accepted.findings, window, cx, move |window, cx| {
                 let _ = this.update(cx, |this, cx| {
@@ -743,7 +751,7 @@ impl PluginStore {
         cx: &mut Context<Self>,
     ) {
         let title = self.titled(&profile, &done.name, cx);
-        let text = lines([installed_text(&done).to_owned()].into_iter().chain(cut(&done.warnings)));
+        let text = lines([installed_text(&done).to_owned()].into_iter().chain(cut(&done.warnings, visible_text)));
         window.push_notification(Notification::success(text).title(title.clone()), cx);
         let slot = (profile.clone(), done.name.clone());
         let id = note_id(&slot);
@@ -753,7 +761,7 @@ impl PluginStore {
             return;
         }
         let (this, name, missing) = (cx.entity().downgrade(), done.name, done.missing_env);
-        let text = ta("plug.needs_values", cut(&missing).join(", "));
+        let text = ta("plug.needs_values", listed(&missing));
         let note = Notification::warning(text).title(title).id1::<ValuesNote>(id).autohide(false);
         let note = note.action(move |_, _, cx| {
             let (this, profile, name, missing) = (this.clone(), profile.clone(), name.clone(), missing.clone());
@@ -973,13 +981,7 @@ fn fail(error: &Error, title: impl Into<SharedString>, window: &mut Window, cx: 
 
 /// The first paragraph. The report of a scan would fill the window.
 fn brief(text: &str) -> String {
-    const LONGEST: usize = 300;
-    let first = text.split("\n\n").next().unwrap_or_default();
-    let mut out: String = first.chars().take(LONGEST).collect();
-    if out.len() < first.len() {
-        out.push('…');
-    }
-    out
+    visible_line(text.split("\n\n").next().unwrap_or_default())
 }
 
 fn lines(texts: impl Iterator<Item = String>) -> String {
@@ -992,7 +994,9 @@ fn bullets(texts: &[String]) -> String {
 
 fn findings_text(findings: &[Finding]) -> String {
     let line = |finding: &Finding| {
-        format!("{} · {}:{} · {}", finding.severity, finding.file, finding.line, finding.description)
+        let [severity, file, about] =
+            [&finding.severity, &finding.file, &finding.description].map(|text| visible_line(text));
+        format!("{severity} · {file}:{} · {about}", finding.line)
     };
     let mut all: Vec<_> = findings.iter().take(FINDINGS).map(line).collect();
     if findings.len() > FINDINGS {
@@ -1045,7 +1049,8 @@ fn all_done(all: &UpdatedAll) -> Told {
 /// What a look for updates has to say. Nothing when the list shows it.
 fn found(checked: &Checked) -> Option<Told> {
     if !checked.unknown.is_empty() {
-        let each = checked.unknown.iter().map(|(name, reason)| tab("plug.not_checked", name, brief(reason)));
+        let each =
+            checked.unknown.iter().map(|(name, reason)| tab("plug.not_checked", visible_line(name), brief(reason)));
         return Some(Told::Trouble(lines(each)));
     }
     let current = checked.plugins.iter().filter(|plugin| plugin.is_listed()).all(|plugin| plugin.update.is_none());
@@ -1055,7 +1060,7 @@ fn found(checked: &Checked) -> Option<Told> {
 fn summary(all: &UpdatedAll) -> String {
     let with = |wanted: Outcome| {
         let names = all.results.iter().filter(move |(_, outcome, _)| *outcome == wanted);
-        names.map(|(name, ..)| name.as_str()).collect::<Vec<_>>().join(", ")
+        names.map(|(name, ..)| visible_line(name)).collect::<Vec<_>>().join(", ")
     };
     let mut out = Vec::new();
     for (outcome, id) in [(Outcome::Updated, "plug.all_updated"), (Outcome::NeedsReview, "plug.all_review")] {
@@ -1065,8 +1070,8 @@ fn summary(all: &UpdatedAll) -> String {
         }
     }
     let failed = all.results.iter().filter(|(_, outcome, _)| *outcome == Outcome::Failed);
-    out.extend(failed.map(|(name, _, detail)| tab("plug.all_failed", name, brief(detail))));
-    out.extend(all.skipped.iter().map(|(name, reason)| tab("plug.all_skipped", name, brief(reason))));
+    out.extend(failed.map(|(name, _, detail)| tab("plug.all_failed", visible_line(name), brief(detail))));
+    out.extend(all.skipped.iter().map(|(name, reason)| tab("plug.all_skipped", visible_line(name), brief(reason))));
     if out.is_empty() { t("plug.all_current").into() } else { out.join("\n") }
 }
 
@@ -1133,9 +1138,12 @@ mod tests {
             line: 3,
             description: "runs a shell".into(),
         };
-        let text = findings_text(&vec![finding; 10]);
+        let text = findings_text(&vec![finding.clone(); 10]);
         assert_eq!(text.lines().count(), 9);
         assert!(text.starts_with("• high · a.py:3 · runs a shell"));
+        // One finding cannot pass for two.
+        let odd = Finding { file: "a\n\n• low · b.py".into(), ..finding };
+        assert_eq!(findings_text(&[odd]).lines().count(), 1);
     }
 
     #[test]
