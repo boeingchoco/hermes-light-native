@@ -50,6 +50,8 @@ pub struct AppearancePage {
     installing: Option<String>,
     problem: Option<String>,
     preview: Option<Task<()>>,
+    /// The theme under the pointer or with the focus.
+    resting: Option<String>,
     /// Dropping it cancels the request.
     work: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -103,6 +105,7 @@ impl AppearancePage {
             installing: None,
             problem: None,
             preview: None,
+            resting: None,
             work: None,
             _subscriptions: subscriptions,
         }
@@ -119,17 +122,30 @@ impl AppearancePage {
         self.dark = dark;
         let cards = themes.into_iter().map(|theme| {
             let focus = cx.focus_handle().tab_stop(true);
-            let shown = theme.clone();
+            let (shown, left) = (theme.clone(), theme.name.clone());
             let focused = [
-                cx.on_focus(&focus, window, move |this, _, cx| this.rest_on(Some(shown.clone()), cx)),
-                cx.on_blur(&focus, window, |this, _, cx| this.rest_on(None, cx)),
+                cx.on_focus(&focus, window, move |this, _, cx| this.rest_on(&shown, cx)),
+                cx.on_blur(&focus, window, move |this, _, cx| this.leave(&left, cx)),
             ];
             Card { tokens: Tokens::of(&theme, dark), theme, focus, _focused: focused }
         });
         self.cards = cards.collect();
     }
 
-    fn rest_on(&mut self, theme: Option<Theme>, cx: &mut Context<Self>) {
+    fn rest_on(&mut self, theme: &Theme, cx: &mut Context<Self>) {
+        self.resting = Some(theme.name.clone());
+        self.preview_soon(Some(theme.clone()), cx);
+    }
+
+    fn leave(&mut self, name: &str, cx: &mut Context<Self>) {
+        // The next theme can have taken over before this one is left.
+        if self.resting.as_deref() == Some(name) {
+            self.resting = None;
+            self.preview_soon(None, cx);
+        }
+    }
+
+    fn preview_soon(&mut self, theme: Option<Theme>, cx: &mut Context<Self>) {
         self.preview = Some(cx.spawn(async move |_, cx| {
             cx.background_executor().timer(REST).await;
             cx.update(|cx| theme::preview(theme, cx));
@@ -386,7 +402,10 @@ impl AppearancePage {
             .when(!tip.is_empty(), |d| {
                 d.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             })
-            .on_hover(cx.listener(move |this, over: &bool, _, cx| this.rest_on(over.then(|| shown.clone()), cx)))
+            .on_hover(cx.listener(move |this, over: &bool, _, cx| match over {
+                true => this.rest_on(&shown, cx),
+                false => this.leave(&shown.name, cx),
+            }))
             .on_click(cx.listener(move |this, _, _, cx| this.pick(&picked, cx)))
     }
 

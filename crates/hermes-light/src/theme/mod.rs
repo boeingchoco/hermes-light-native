@@ -277,6 +277,10 @@ pub fn paint(cx: &mut App) {
     if !drawn {
         let theme = component::Theme::global_mut(cx);
         theme.highlight_theme = code::readable(theme.highlight_theme.clone(), &tokens);
+        // The two greys that the drawn theme leaves to gpui-component would stand out in a coloured one.
+        theme.colors.secondary_foreground = tokens.text_soft2;
+        theme.colors.switch = tokens.fill_strong;
+        theme.tokens = (&theme.colors).into();
     }
     // Hands it on to the parts of gpui-component that keep a copy.
     component::Theme::sync_base(cx);
