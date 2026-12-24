@@ -881,6 +881,13 @@ impl Driver {
             }
             Err(error) => return self.sync_failed(id, round, error),
         };
+        self.decline_unknown(&mut log);
+        if let Some(sync) = self.sessions.get_mut(id).and_then(|session| session.sync.as_mut())
+            && log["open_requests"].is_array()
+        {
+            // Since the snapshot some may have been settled, here or on another device.
+            sync.snapshot["open_requests"] = log["open_requests"].take();
+        }
         let lost = log["snapshot_required"] == true;
         let replay = match reach {
             None if lost => return self.sync(id, true),
@@ -924,10 +931,13 @@ impl Driver {
         let Some(mut sync) = session.sync.take() else {
             return;
         };
-        let mut requests = Vec::new();
-        if let Some(open) = sync.snapshot["open_requests"].as_array() {
-            requests.clone_from(open);
-        }
+        let cancels = sync.held.iter().filter(|item| item["type"] == "request.cancel");
+        let cancelled: Vec<Value> = cancels.map(|event| event["payload"]["id"].clone()).collect();
+        let mut requests = match sync.snapshot["open_requests"].take() {
+            Value::Array(open) => open,
+            _ => Vec::new(),
+        };
+        requests.retain(|request| !cancelled.contains(&request["id"]));
         if sync.rebuild {
             // The UI finds these in the snapshot. A request that is not among them was answered.
             let is_open = |id: &String| requests.iter().any(|request| request["id"] == id.as_str());
@@ -937,6 +947,7 @@ impl Driver {
             self.shown.retain(|_, chat| chat != id);
             let ids = requests.iter().filter_map(|request| request["id"].as_str());
             self.shown.extend(ids.map(|request| (request.to_owned(), id.to_owned())));
+            sync.snapshot["open_requests"] = requests.into();
             let (key, last_seq) = (session.key.clone(), session.cursor.seq);
             let opened = Opened { key, snapshot: sync.snapshot, replay, last_seq };
             sync.openers.retain(|opener| !opener.is_closed());
@@ -950,8 +961,6 @@ impl Driver {
         } else {
             requests.into_iter().for_each(|request| self.show(request));
         }
-        let cancels = sync.held.iter().filter(|item| item["type"] == "request.cancel");
-        let cancelled: Vec<Value> = cancels.map(|event| event["payload"]["id"].clone()).collect();
         for item in sync.held {
             if item["method"].is_string() {
                 if !cancelled.contains(&item["id"]) {
@@ -1016,8 +1025,9 @@ impl Driver {
         self.sessions.insert(tip.to_owned(), session);
     }
 
-    fn decline_unknown(&mut self, snapshot: &mut Value) {
-        let Some(open) = snapshot["open_requests"].as_array_mut() else {
+    /// `answer` is a snapshot or a log.
+    fn decline_unknown(&mut self, answer: &mut Value) {
+        let Some(open) = answer["open_requests"].as_array_mut() else {
             return;
         };
         let is_unknown =
