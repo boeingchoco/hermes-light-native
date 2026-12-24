@@ -43,6 +43,8 @@ pub enum ChatEvent {
     Adopted { key: SessionKey, draft: Option<String> },
     /// Show this chat, for example a fresh branch.
     Open(SessionKey),
+    /// The server does not have this chat any more.
+    Lost,
     /// `/new`
     New,
     /// Title, model or usage changed: the header repaints.
@@ -512,13 +514,11 @@ impl Chat {
                 let line = explain(opened.as_ref().err().unwrap_or(&error));
                 if !self.transcript.rows().is_empty() {
                     self.phase = Phase::Ready;
-                } else if error.is_transient() || !self.holds_words(cx) {
-                    self.phase = Phase::Failed(line);
                 } else {
-                    // The chat was deleted elsewhere. What it did not get can still be taken back.
-                    self.phase = Phase::Ready;
-                    self.redraw_unsent(cx);
-                    window.push_notification(Notification::error(line), cx);
+                    self.phase = Phase::Failed(line);
+                    if opened.is_err_and(|error| error.reason() == "not_found") {
+                        cx.emit(ChatEvent::Lost);
+                    }
                 }
                 if error.is_transient() {
                     self.try_again_later(window, cx);
@@ -664,9 +664,21 @@ impl Chat {
         !self.outbox.is_empty()
     }
 
-    /// Something of the user is in here that the server does not have.
-    pub fn holds_words(&self, cx: &App) -> bool {
-        self.has_unsent() || !self.words(cx).trim().is_empty() || self.composer.read(cx).has_files()
+    /// Hands over all that was written for this chat and is not on the server.
+    pub fn take_words(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<LocalFile>)> {
+        let (mut words, mut files) = (Vec::new(), Vec::new());
+        for outgoing in std::mem::take(&mut self.outbox) {
+            words.push(outgoing.message.text);
+            files.extend(outgoing.files);
+        }
+        words.push(self.words(cx));
+        self.held_words.clear();
+        self.composer.update(cx, |composer, cx| {
+            files.extend(composer.take_files());
+            composer.set_text("", window, cx);
+        });
+        words.retain(|words| !words.trim().is_empty());
+        (!words.is_empty() || !files.is_empty()).then(|| (words.join("\n"), files))
     }
 
     /// Closing the window now would lose files. Words are in the settings.
@@ -837,7 +849,14 @@ impl Chat {
                         self.fast = fast;
                     }
                 }
-                "session.gone" => self.gone(window, cx),
+                // Deleted, or no longer ours: what is on the screen can still be read.
+                "session.gone" => {
+                    self.read_only = true;
+                    window.push_notification(Notification::warning(t("fail.not_found")), cx);
+                    if payload["reason"] == "not_found" {
+                        cx.emit(ChatEvent::Lost);
+                    }
+                }
                 "session.updated" if payload["status"] == "confirmation_required" => {
                     self.confirm_from_event(payload, window, cx);
                 }
@@ -845,15 +864,6 @@ impl Chat {
             }
         }
         self.after_events(ended, window, cx);
-    }
-
-    /// Deleted, or no longer ours: what is on the screen can still be read.
-    pub fn gone(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::replace(&mut self.read_only, true) {
-            window.push_notification(Notification::warning(t("fail.not_found")), cx);
-            self.sync_composer(cx);
-            cx.notify();
-        }
     }
 
     fn after_events(&mut self, ended: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -2545,10 +2555,7 @@ impl Render for Chat {
                                     .child(t("thread.read_only")),
                             )
                         })
-                        // A chat that ended under the user's hands still gives the words back.
-                        .when(!self.read_only || !self.foreign && self.holds_words(cx), |d| {
-                            d.child(self.composer.clone())
-                        })
+                        .when(!self.read_only, |d| d.child(self.composer.clone()))
                         .when_some(self.menu.as_ref().map(|m| m.0.clone()), |d, menu| {
                             d.child(
                                 deferred(div().absolute().right_4().bottom(px(76.)).occlude().child(menu))

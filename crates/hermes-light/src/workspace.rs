@@ -159,35 +159,41 @@ impl Workspace {
         }
         made.retain(|key| self.active.read(cx).key.as_ref() != Some(key));
         for key in made {
-            self.note_unsent(key.id.clone(), window, cx, move |this, window, cx| {
+            self.note(key.id.clone(), t("thread.unsent_elsewhere"), window, cx, move |this, window, cx| {
                 this.use_profile(key.profile.clone(), window, cx);
                 this.open(key.clone(), false, window, cx);
             });
         }
         for chat in new {
-            let (id, chat) = (chat.read(cx).request().to_owned(), chat.downgrade());
-            self.note_unsent(id, window, cx, move |this, window, cx| {
-                let Some(chat) = chat.upgrade() else { return };
-                let (profile, key) = (chat.read(cx).profile.clone(), chat.read(cx).key.clone());
-                this.use_profile(profile, window, cx);
-                match key {
-                    // It was made in the meantime, and this view of it may be closed already.
-                    Some(key) => this.open(key, false, window, cx),
-                    None => this.show(chat, window, cx),
-                }
-            });
+            self.note_new(&chat, t("thread.unsent_elsewhere"), window, cx);
         }
     }
 
-    fn note_unsent(
+    /// Leads to a chat that is not on the server yet and in no list.
+    fn note_new(&self, chat: &Entity<Chat>, text: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, chat) = (chat.read(cx).request().to_owned(), chat.downgrade());
+        self.note(id, text, window, cx, move |this, window, cx| {
+            let Some(chat) = chat.upgrade() else { return };
+            let (profile, key) = (chat.read(cx).profile.clone(), chat.read(cx).key.clone());
+            this.use_profile(profile, window, cx);
+            match key {
+                // It was made in the meantime, and this view of it may be closed already.
+                Some(key) => this.open(key, false, window, cx),
+                None => this.show(chat, window, cx),
+            }
+        });
+    }
+
+    fn note(
         &self,
         id: String,
+        text: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
         open: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
         let this = cx.entity().downgrade();
-        let note = Notification::warning(t("thread.unsent_elsewhere"));
+        let note = Notification::warning(text);
         let note = note.id1::<Unsent>(SharedString::from(id)).autohide(false);
         let note = note.on_click(move |_, window, cx| {
             let _ = this.update(cx, |this, cx| open(this, window, cx));
@@ -435,6 +441,29 @@ impl Workspace {
         self.heard.remove(&chat.entity_id());
     }
 
+    /// The user did not ask for the end of this chat: what was written for it goes on in a new one.
+    fn move_words(&mut self, lost: &Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((text, files)) = lost.update(cx, |chat, cx| chat.take_words(window, cx)) else { return false };
+        let profile = lost.read(cx).profile.clone();
+        let blank = |chat: &&Entity<Chat>| chat.read(cx).profile == profile && chat.read(cx).is_blank();
+        let chat = self.chats.iter().find(blank).cloned().unwrap_or_else(|| {
+            let chat = self.make_chat(profile.clone(), None, false, window, cx);
+            self.chats.insert(0, chat.clone());
+            chat
+        });
+        chat.update(cx, |chat, cx| {
+            chat.composer.update(cx, |composer, cx| composer.restore(&text, files, window, cx));
+            chat.keep(cx);
+        });
+        if *lost == self.active {
+            self.show(chat, window, cx);
+            window.push_notification(Notification::warning(t("thread.moved")).autohide(false), cx);
+        } else {
+            self.note_new(&chat, t("thread.moved"), window, cx);
+        }
+        true
+    }
+
     /// Closes a deleted chat, with all that was written for it.
     fn forget(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(chat) = self.chat(key, cx) {
@@ -537,6 +566,12 @@ impl Workspace {
                     self.open(key.clone(), false, window, cx);
                 }
             }
+            ChatEvent::Lost => {
+                let key = chat.read(cx).key.clone();
+                if let Some(key) = key.filter(|_| self.move_words(chat, window, cx)) {
+                    self.forget(&key, window, cx);
+                }
+            }
             ChatEvent::New => self.new_chat(window, cx),
             ChatEvent::Header => {
                 self.sync_activity(chat, cx);
@@ -550,12 +585,13 @@ impl Workspace {
             SidebarEvent::Open(row) => self.open(key_of(row), row.slice != Slice::Recent, window, cx),
             SidebarEvent::New => self.new_chat(window, cx),
             SidebarEvent::Gone(key) => self.forget(key, window, cx),
-            SidebarEvent::Lost(key) => match self.chat(key, cx) {
-                // The user did not ask for it and gets the chance to take the words elsewhere.
-                Some(chat) if chat.read(cx).holds_words(cx) => chat.update(cx, |chat, cx| chat.gone(window, cx)),
-                None if crate::chat::with_unsent(&self.connection.id, cx).contains(key) => {}
-                _ => self.forget(key, window, cx),
-            },
+            SidebarEvent::Lost(key) => {
+                let moved = self.chat(key, cx).is_some_and(|chat| self.move_words(&chat, window, cx));
+                // Without a view the next start tells about them.
+                if moved || !crate::chat::with_unsent(&self.connection.id, cx).contains(key) {
+                    self.forget(key, window, cx);
+                }
+            }
             // Its unsent words stay until the chat has to make room, in case it comes back.
             SidebarEvent::Archived(key) => {
                 if self.chat(key, cx).is_some_and(|chat| chat == self.active) {

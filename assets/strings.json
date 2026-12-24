@@ -1227,6 +1227,10 @@
   "A message in another chat may not have been sent. Click to open that chat.",
   "다른 채팅에 전송이 확인되지 않은 메시지가 있어요. 여기를 누르면 그 채팅이 열려요."
  ],
+ "thread.moved": [
+  "A chat was deleted elsewhere. What you had written for it is in a new chat now.",
+  "다른 곳에서 채팅이 삭제됐어요. 쓰던 내용은 새 채팅으로 옮겼어요."
+ ],
  "thread.closed_before": [
   "Not sent before the app closed",
   "앱이 닫히기 전에 보내지 못했어요"

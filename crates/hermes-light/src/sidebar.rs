@@ -65,6 +65,8 @@ pub struct Sidebar {
     /// Open chats that reported their state after the running request went out.
     newer: HashSet<SessionKey>,
     watch: ListWatch,
+    /// Chats that the user is deleting here.
+    deleting: HashSet<SessionKey>,
     pub active: Option<SessionKey>,
     folded: HashSet<&'static str>,
     search: Entity<InputState>,
@@ -124,6 +126,7 @@ impl Sidebar {
             activity: HashMap::new(),
             newer: HashSet::new(),
             watch: ListWatch::default(),
+            deleting: HashSet::new(),
             active: None,
             folded: HashSet::from(["messaging", "cron"]),
             search,
@@ -220,7 +223,9 @@ impl Sidebar {
         let change = self.watch.digest(payload);
         for key in change.deleted {
             self.remove(&key, cx);
-            cx.emit(SidebarEvent::Lost(key));
+            // The news can come before the answer to the user's own request.
+            let ours = self.deleting.contains(&key);
+            cx.emit(if ours { SidebarEvent::Gone(key) } else { SidebarEvent::Lost(key) });
         }
         if change.refresh_all || !change.changed.is_empty() {
             self.reload(false, Duration::from_millis(250), cx);
@@ -423,14 +428,18 @@ impl Sidebar {
             move |window, cx| {
                 let _ = this.update(cx, |this, cx| {
                     let (client, key) = (this.client(cx), key_of(&row));
+                    this.deleting.insert(key.clone());
                     cx.spawn_in(window, async move |this, cx| {
                         let result = client.delete(&key).await;
-                        let _ = this.update_in(cx, |this, window, cx| match result {
-                            Ok(_) => {
-                                this.remove(&key, cx);
-                                cx.emit(SidebarEvent::Gone(key));
+                        let _ = this.update_in(cx, |this, window, cx| {
+                            this.deleting.remove(&key);
+                            match result {
+                                Ok(_) => {
+                                    this.remove(&key, cx);
+                                    cx.emit(SidebarEvent::Gone(key));
+                                }
+                                Err(error) => toast(&error, t("error.title"), window, cx),
                             }
-                            Err(error) => toast(&error, t("error.title"), window, cx),
                         });
                     })
                     .detach();

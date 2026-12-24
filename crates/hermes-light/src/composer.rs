@@ -536,8 +536,7 @@ impl Render for Composer {
                                 .with_size(Size::Small)
                                 .text_size(rems(0.9375))
                                 .line_height(rems(1.375))
-                                // Words that cannot be sent here any more can still be copied.
-                                .disabled(self.status.read_only && !has_text)
+                                .disabled(self.status.read_only)
                                 .aria_label(self.ask.clone())
                                 .on_paste(move |item, window, cx| {
                                     paste.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false)
