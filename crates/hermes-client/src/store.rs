@@ -1,7 +1,7 @@
 //! Saved connections of this app, and the read-only import from the Electron apps.
 
 use crate::auth::Credential;
-use crate::endpoint::Endpoint;
+use crate::endpoint::{Endpoint, header};
 use crate::error::{Error, Result};
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
@@ -284,10 +284,8 @@ fn import_list(list: &Value, tokens: &Value, open: Opener) -> Vec<Connection> {
 fn import_row(row: &Value, tokens: &Value, open: Opener) -> Option<Connection> {
     let mut endpoint = Endpoint::parse(row["url"].as_str()?).ok()?;
     let headers = row["headers"].as_object().into_iter().flatten();
-    let headers = headers.filter_map(|(name, value)| Some((name.clone(), open(value)?))).collect();
-    if let Ok(complete) = endpoint.clone().with_headers(headers) {
-        endpoint = complete;
-    }
+    // One that cannot be sent must not cost the others.
+    endpoint.headers = headers.filter_map(|(name, value)| header(name, &open(value)?).ok()).collect();
     let credential = if row["authMode"] == "oauth" {
         let bound = row["id"].as_str().and_then(|id| tokens["tokens"].get(id));
         bound.or_else(|| tokens["unbound"].get(&endpoint.base)).and_then(import_login)
@@ -502,7 +500,7 @@ mod tests {
                  "token":{"encoding":"plain","value":"tok"}},
                 {"id":"sso","kind":"remote","label":"","url":"https://sso.example/","authMode":"oauth"},
                 {"id":"behind-access","kind":"remote","label":"Behind Access","url":"https://hln.test:18773/hermes","authMode":"oauth",
-                 "headers":{"CF-Access-Client-Id":{"value":"id.access"}}}]}));
+                 "headers":{"CF-Access-Client-Id":{"value":"id.access"},"Host":{"value":"other"},"no name":{"value":"x"}}}]}));
         folder.write("Local/hermes/gateway-connection-tokens.json", &json!({
             "tokens":{"behind-access":{"accessToken":"AT","refreshToken":"RT","expiresAt":1798094483,"provider":"basic","userId":"tester"}},
             "unbound":{"https://sso.example":{"accessToken":"A","refreshToken":"R","provider":"nous"}}}));

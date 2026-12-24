@@ -49,22 +49,9 @@ impl Endpoint {
         })
     }
 
-    /// Checks and sets the extra headers. Names the client sets itself are refused.
+    /// Checks and sets the extra headers.
     pub fn with_headers(mut self, headers: Vec<(String, String)>) -> Result<Endpoint> {
-        self.headers = headers
-            .into_iter()
-            .map(|(name, value)| {
-                let name = name.trim().to_owned();
-                let value: String = value.trim().chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
-                if is_reserved(&name) || reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err() {
-                    return Err(Error::Address(format!("The header name \"{name}\" cannot be used.")));
-                }
-                if reqwest::header::HeaderValue::from_str(&value).is_err() {
-                    return Err(Error::Address(format!("The value of the header \"{name}\" cannot be used.")));
-                }
-                Ok((name, value))
-            })
-            .collect::<Result<_>>()?;
+        self.headers = headers.iter().map(|(name, value)| header(name, value)).collect::<Result<_>>()?;
         Ok(self)
     }
 
@@ -93,6 +80,21 @@ impl Endpoint {
     }
 }
 
+/// An extra header in the form it can be sent. Names the client sets itself are refused.
+pub fn header(name: &str, value: &str) -> Result<(String, String)> {
+    let name = name.trim();
+    let value: String = value.trim().chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
+    if is_reserved(name) || reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err() {
+        return Err(Error::Address(format!("The header name \"{name}\" cannot be used.")));
+    }
+    if reqwest::header::HeaderValue::from_str(&value).is_err() {
+        return Err(Error::Address(format!("The value of the header \"{name}\" cannot be used.")));
+    }
+    Ok((name.to_owned(), value))
+}
+
+/// `Proxy-Authorization` is not here: Google's Identity-Aware Proxy takes its token there when the app
+/// behind it uses `Authorization` itself.
 fn is_reserved(name: &str) -> bool {
     const RESERVED: [&str; 14] = [
         "authorization",
@@ -107,10 +109,13 @@ fn is_reserved(name: &str) -> bool {
         "trailer",
         "transfer-encoding",
         "upgrade",
+        // A gateway refuses a socket that sends it, whatever else opens it.
+        "x-hermes-gateway-ticket",
         "x-hermes-session-token",
-        "sec-websocket-key",
     ];
-    RESERVED.iter().any(|reserved| name.eq_ignore_ascii_case(reserved))
+    let name = name.to_ascii_lowercase();
+    // These would ask for a kind of socket the client does not speak.
+    RESERVED.contains(&name.as_str()) || name.starts_with("sec-websocket-")
 }
 
 #[cfg(test)]
@@ -154,9 +159,11 @@ mod tests {
         let good = with(" CF-Access-Client-Secret ", "s3cret\r\n").unwrap();
         assert_eq!(good.headers, [("CF-Access-Client-Secret".to_owned(), "s3cret".to_owned())]);
         assert!(!format!("{good:?}").contains("s3cret"));
-        for name in ["Host", "authorization", "bad name", ""] {
+        let reserved = ["Host", "authorization", "X-Hermes-Gateway-Ticket", "Sec-WebSocket-Extensions"];
+        for name in reserved.into_iter().chain(["bad name", ""]) {
             assert!(with(name, "x").is_err(), "{name:?}");
         }
+        assert!(with("Proxy-Authorization", "Bearer x").is_ok());
     }
 
     #[test]
