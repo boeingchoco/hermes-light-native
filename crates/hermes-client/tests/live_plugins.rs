@@ -184,6 +184,9 @@ fn the_lists_for_a_screen() {
         client.call("projects.create", project).await.unwrap();
         let job = json!({"action": "add", "name": "Water", "schedule": "every 9h", "prompt": "SECRET prompt"});
         client.call("cron.manage", job).await.unwrap();
+        let nameless =
+            json!({"action": "add", "schedule": "every 9h", "prompt": "SECRET prompt of a job without a name"});
+        client.call("cron.manage", nameless).await.unwrap();
 
         let read = async |name: &str, params: Value| {
             let list = List::parse("default", name, &params).unwrap();
@@ -207,6 +210,7 @@ fn the_lists_for_a_screen() {
         assert_eq!(read("subagent.list", of_chat.clone()).await["subagents"], json!([]));
         let jobs = read("cron.manage", json!({"action": "list", "include_disabled": true})).await;
         assert!(jobs["jobs"].as_array().unwrap().iter().any(|job| job["name"] == "Water"), "{jobs}");
+        assert!(jobs["jobs"].as_array().unwrap().iter().any(|job| job["name"] == job["job_id"]), "{jobs}");
         for name in ["session.info", "session.usage"] {
             let other = List::parse("somebody", name, &of_chat).unwrap();
             assert!(client.plugin_list(other).await.is_err(), "{name} of another agent");

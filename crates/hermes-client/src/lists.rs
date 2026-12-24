@@ -254,7 +254,14 @@ const METHODS: &[Method] = &[
                 "state",
                 "paused_at",
             ];
-            let jobs = rows(&body["jobs"], |row| fields(row, &known));
+            let job = |row: &Value| {
+                let mut out = fields(row, &known);
+                if is_nameless(row) {
+                    out["name"] = plain(&row["job_id"]);
+                }
+                out
+            };
+            let jobs = rows(&body["jobs"], job);
             Some(json!({"success": true, "count": jobs.as_array().map_or(0, Vec::len), "jobs": jobs}))
         },
     },
@@ -293,6 +300,13 @@ fn numbers(body: &Value) -> Value {
 fn headline(value: &Value) -> Value {
     let text = value.as_str().unwrap_or_default().lines().next().unwrap_or_default();
     text.chars().take(120).collect::<String>().into()
+}
+
+/// Whether the gateway made up the name of a scheduled job: the first 50 characters of its prompt, or its script.
+fn is_nameless(job: &Value) -> bool {
+    let start = |key: &str| job[key].as_str().unwrap_or_default().trim().chars().take(50).collect::<String>();
+    let name = job["name"].as_str().unwrap_or_default().trim();
+    ["prompt_preview", "script"].iter().any(|key| !name.is_empty() && start(key).trim() == name)
 }
 
 /// A request that passed the check.
@@ -455,6 +469,18 @@ mod tests {
         let cron = json!({"jobs": [{"job_id": "j", "name": "Report", "prompt_preview": "SECRET", "deliver": "chat:SECRET", "script": "SECRET", "schedule": "daily"}]});
         let cron = keep("cron.manage", cron).unwrap();
         assert_eq!(cron["jobs"], json!([{"job_id": "j", "name": "Report", "schedule": "daily"}]));
+        let named = |name: &str, prompt: &str, script: &str| {
+            let job = json!({"job_id": "j", "name": name, "prompt_preview": prompt, "script": script});
+            keep("cron.manage", json!({"jobs": [job]})).unwrap()["jobs"][0]["name"].clone()
+        };
+        let long = "가나다라마바사아자차".repeat(11);
+        let cut = |n: usize| long.chars().take(n).collect::<String>();
+        assert_eq!(named("SECRET task", "SECRET task", ""), "j", "a short prompt is its own name");
+        assert_eq!(named(&cut(50), &(cut(100) + "..."), ""), "j");
+        assert_eq!(named("SECRET", " SECRET\n", ""), "j");
+        assert_eq!(named("SECRET.sh", "", "SECRET.sh"), "j");
+        assert_eq!(named("Water", "Water the plants", ""), "Water", "somebody has written this one");
+        assert_eq!((named("Report", "", ""), named("", "", "")), (json!("Report"), json!("")));
         let agents = json!({"subagents": [{"subagent_id": "s", "goal": format!("Look\nSECRET{}", "x".repeat(500))}]});
         let agents = keep("subagent.list", agents).unwrap();
         assert_eq!(agents["subagents"][0]["goal"], "Look");
