@@ -143,8 +143,7 @@ impl Render for Settings {
                 t("set.language"),
                 self.choices("language", languages, prefs.language, cx, |language, _, cx| {
                     Env::edit(cx, |prefs| prefs.language = language);
-                    i18n::set_language(language);
-                    cx.refresh_windows();
+                    i18n::change_language(language, cx);
                 }),
             ))
             .child(self.row(

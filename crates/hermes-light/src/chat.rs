@@ -1,7 +1,7 @@
 //! One open chat: its transcript, the message box and everything that happens between them.
 
 use crate::composer::{Command, Composer, ComposerEvent, LocalFile, Status};
-use crate::i18n::{t, ta};
+use crate::i18n::{Spoken, t, ta};
 use crate::model_menu::{ModelMenu, ModelMenuEvent, Pick};
 use crate::prefs::Env;
 use crate::prompts::PromptUi;
@@ -294,6 +294,10 @@ impl Chat {
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, Self::on_composer),
             cx.observe(&server, |this, _, cx| this.sync_composer(cx)),
+            cx.observe_global_in::<Spoken>(window, |this, window, cx| {
+                let ask = ta("composer.ask", this.server.read(cx).agent_name(&this.profile));
+                this.composer.update(cx, |composer, cx| composer.set_ask(ask, window, cx));
+            }),
             cx.on_release(|this, cx| this.flush_draft(cx)),
         ];
         let mut this = Self {

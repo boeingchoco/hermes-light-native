@@ -1,9 +1,10 @@
 //! Small building blocks shared by all views.
 
-use crate::i18n::{t, ta};
+use crate::i18n::{Spoken, t, ta};
 use crate::theme::Tokens;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_kit::component::input::InputState;
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _, Size};
@@ -114,6 +115,19 @@ impl RenderOnce for Spinner {
             .when_some(self.color, |d, color| d.text_color(color))
             .transform(Transformation::rotate(percentage(turn)))
     }
+}
+
+/// Keeps the hint of a field in the language of the app.
+pub fn follow_language<V: 'static>(
+    field: &Entity<InputState>,
+    hint: &'static str,
+    window: &Window,
+    cx: &mut Context<V>,
+) -> Subscription {
+    let field = field.clone();
+    cx.observe_global_in::<Spoken>(window, move |_, window, cx| {
+        field.update(cx, |field, cx| field.set_placeholder(t(hint), window, cx));
+    })
 }
 
 /// Square icon button without a frame.

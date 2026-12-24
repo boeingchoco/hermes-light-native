@@ -2,7 +2,7 @@
 
 use crate::{
     chat::toast,
-    i18n::{age, t, ta},
+    i18n::{Spoken, age, t, ta},
     server::Server,
     theme::Tokens,
     ui::{self, dot, icon, icon_button, quiet_button},
@@ -94,6 +94,9 @@ impl Sidebar {
                 _ => {}
             }),
             cx.observe(&server, |_, _, cx| cx.notify()),
+            ui::follow_language(&search, "list.search", window, cx),
+            // The lines hold their headings.
+            cx.observe_global::<Spoken>(|this, cx| this.rebuild(cx)),
         ];
         // Ages ("4m") move on.
         cx.spawn(async move |this, cx| {

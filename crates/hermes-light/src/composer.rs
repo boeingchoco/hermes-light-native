@@ -120,6 +120,12 @@ impl Composer {
         }
     }
 
+    /// The hint in the empty box.
+    pub fn set_ask(&mut self, ask: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask = ask.into();
+        self.input.update(cx, |input, cx| input.set_placeholder(self.ask.clone(), window, cx));
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
