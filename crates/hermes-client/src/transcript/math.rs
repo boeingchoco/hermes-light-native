@@ -448,6 +448,8 @@ mod tests {
             ("costs $5 for `a$b` and $x$", "costs \\$5 for `a$b` and ⟨x⟩"),
             ("`a` $x$ `$`", "`a` ⟨x⟩ `$`"),
             ("```\n$$ x\n```\n\n$x$", "```\n$$ x\n```\n\n⟨x⟩"),
+            // A line without the marks of the list ends the table, and what follows is code.
+            ("- a\n  |-|\nb\n    - $x$", "- a\n  |-|\nb\n    - $x$"),
         ]);
     }
 

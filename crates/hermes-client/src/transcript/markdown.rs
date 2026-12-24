@@ -299,9 +299,10 @@ impl Scan<'_> {
             }
             return;
         }
+        let after_table = matches!(self.leaf, Leaf::Table);
         self.leave(inside, open);
         self.leaf = Leaf::Paragraph(vec![line]);
-        self.forgot = (!inside).then(|| !self.head || rest.trim_end() == "|");
+        self.forgot = (!inside).then(|| after_table || !self.head || rest.trim_end() == "|");
     }
 
     /// Whether these lines can begin with `[name]: address`.
