@@ -31,6 +31,7 @@ impl Report {
 pub struct Skins {
     /// The one in use. Nothing for the stock skin.
     pub current: Option<String>,
+    #[serde(deserialize_with = "super::saved::readable")]
     pub themes: Vec<Theme>,
 }
 

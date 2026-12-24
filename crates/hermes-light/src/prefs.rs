@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub struct Prefs {
     /// For profiles without a mode of their own.
     pub appearance: Appearance,
+    #[serde(deserialize_with = "Saved::read")]
     pub themes: Saved,
     pub language: Language,
     /// Percent of the normal text size.

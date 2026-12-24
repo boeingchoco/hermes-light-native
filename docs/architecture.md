@@ -69,6 +69,10 @@ A theme can come from four places. When a name is taken twice, built-in themes w
 servers, then themes that a plugin contributed with `theme::contribute`. What is needed to draw the chosen one is in the
 settings, so the first frame after a start has the right colours before the server has answered.
 
+Every profile has its own theme and mode, and one without gets the last choice, first the last one on its connection. The
+desktop app keeps the choice of the default profile in the place of that last one, so there a choice in another profile
+changes the default one too.
+
 A server names the skins of its profiles in its greeting and in `skin.changed`. The greeting never overrides a choice of
 the user. A change that comes later does, as the user, or Hermes on their behalf, has just made it. The style sheet in a
 skin (`customCSS`) needs a browser engine and is ignored.

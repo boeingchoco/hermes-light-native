@@ -4,25 +4,66 @@ use super::model::Theme;
 use super::sync::Skins;
 use super::{Appearance, Place};
 use crate::prefs::Prefs;
-use serde::{Deserialize, Serialize};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
-/// Picks are kept as the desktop app does it (`profilePref` in `context.tsx`). A profile has its own one. The default
-/// profile of a connection has the one of the connection, which is also for its profiles without one, and an empty key
-/// is for connections without one. A pick also goes to the slots behind its own: a profile that is new to the user
+/// Picks are kept by profile. Behind that is one for profiles of the connection without a pick, under its id, and one
+/// for connections without one, under an empty key. A pick also goes to these two: a profile that is new to the user
 /// starts with the look they chose last.
+///
+/// In the desktop app (`profilePref` in `context.tsx`) the default profile has the slot of the connection, so a pick in
+/// another profile changes it too. Here it has one of its own.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
+    #[serde(deserialize_with = "readable_map")]
     picks: HashMap<String, String>,
+    #[serde(deserialize_with = "readable_map")]
     modes: HashMap<String, Appearance>,
+    #[serde(deserialize_with = "readable")]
     pub installed: Vec<Theme>,
     /// By connection and profile. Kept, so that the first frame after a start has the right colours.
+    #[serde(deserialize_with = "readable_map")]
     pub skins: BTreeMap<String, Skins>,
     /// The themes of plugins that are in use, by plugin, for the same reason.
+    #[serde(deserialize_with = "readable_lists")]
     pub contributed: BTreeMap<String, Vec<Theme>>,
     /// What the servers have as the font of a profile, by connection and profile.
+    #[serde(deserialize_with = "readable_map")]
     pub fonts: HashMap<String, String>,
+}
+
+/// Drafts and unsent messages are in the same file. So what cannot be read here, such as a theme of a later version, is
+/// left out and does not make the file a damaged one.
+pub fn readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Vec<T>, D::Error> {
+    let all = Value::deserialize(from)?;
+    Ok(all.as_array().into_iter().flatten().filter_map(|value| T::deserialize(value).ok()).collect())
+}
+
+fn readable_map<'de, D, T, M>(from: D) -> Result<M, D::Error>
+where
+    D: Deserializer<'de>,
+    T: DeserializeOwned,
+    M: FromIterator<(String, T)>,
+{
+    let all = Value::deserialize(from)?;
+    let all = all.as_object().into_iter().flatten();
+    Ok(all.filter_map(|(key, value)| Some((key.clone(), T::deserialize(value).ok()?))).collect())
+}
+
+fn readable_lists<'de, D: Deserializer<'de>>(from: D) -> Result<BTreeMap<String, Vec<Theme>>, D::Error> {
+    #[derive(Deserialize)]
+    struct List(#[serde(deserialize_with = "readable")] Vec<Theme>);
+    let lists: Vec<(String, List)> = readable_map(from)?;
+    Ok(lists.into_iter().map(|(key, list)| (key, list.0)).filter(|(_, themes)| !themes.is_empty()).collect())
+}
+
+impl Saved {
+    pub fn read<'de, D: Deserializer<'de>>(from: D) -> Result<Saved, D::Error> {
+        Ok(Saved::deserialize(Value::deserialize(from)?).unwrap_or_default())
+    }
 }
 
 impl Place {
@@ -32,7 +73,7 @@ impl Place {
 }
 
 fn slots(place: Option<&Place>) -> Vec<String> {
-    let own = place.filter(|place| place.profile != "default").map(Place::key);
+    let own = place.map(Place::key);
     let connection = place.map(|place| place.connection.clone());
     own.into_iter().chain(connection).chain([String::new()]).collect()
 }
@@ -149,6 +190,25 @@ mod tests {
     }
 
     #[test]
+    fn the_look_of_the_default_profile_is_its_own() {
+        let (home, work, new) = (at("home", "default"), at("home", "work"), at("home", "new"));
+        let mut prefs = Prefs::default();
+        prefs.themes.pick(Some(&home), "ember");
+        prefs.set_mode(Some(&home), Appearance::Light);
+        prefs.themes.pick(Some(&work), "noir");
+        prefs.set_mode(Some(&work), Appearance::Dark);
+        let look = |place| (prefs.themes.picked(Some(place)), prefs.mode(Some(place)));
+        assert_eq!(look(&home), (Some("ember"), Appearance::Light));
+        assert_eq!(look(&work), (Some("noir"), Appearance::Dark));
+        assert_eq!(look(&new), (Some("noir"), Appearance::Dark), "without a choice it has the last one");
+
+        // From before it had a place of its own.
+        let old = r#"{"picks": {"home": "ember", "home/work": "noir", "": "noir"}}"#;
+        let old: Saved = serde_json::from_str(old).unwrap();
+        assert_eq!([old.picked(Some(&home)), old.picked(Some(&work))], [Some("ember"), Some("noir")]);
+    }
+
+    #[test]
     fn the_mode_follows_the_same_rules() {
         let mut prefs: Prefs = serde_json::from_str(r#"{"appearance": "light"}"#).unwrap();
         let (home, work) = (at("home", "default"), at("home", "work"));
@@ -181,6 +241,34 @@ mod tests {
         saved.remove("mine");
         assert!(names(&saved).is_empty());
         assert_eq!(saved.picked(Some(&work)), Some("two"), "its own pick is gone, and it inherits again");
+    }
+
+    #[test]
+    fn what_cannot_be_read_costs_nothing_else() {
+        let good = serde_json::to_value(theme("mine")).unwrap();
+        let bad = serde_json::json!({"name": "broken", "label": "Broken", "colors": {"background": "pink"}});
+        let skins = |themes| serde_json::json!({"current": "mine", "themes": themes});
+        let json = serde_json::json!({
+            "drafts": {"home/default/new": "half a sentence"},
+            "themes": {
+                "picks": {"home": "mine", "away": 7},
+                "modes": {"home": "dark", "away": "sepia"},
+                "installed": [bad, good, 3],
+                "skins": {"home/default": skins(vec![bad.clone(), good.clone()]), "away/default": "x"},
+                "contributed": {"a": [bad, good], "b": {}},
+                "fonts": null,
+            },
+        });
+        let prefs: Prefs = serde_json::from_value(json).unwrap();
+        assert_eq!(prefs.drafts.len(), 1);
+        let themes = &prefs.themes;
+        let one = vec![theme("mine")];
+        assert_eq!((&themes.installed, themes.picked(Some(&at("home", "x")))), (&one, Some("mine")));
+        assert_eq!((themes.skins["home/default"].themes.clone(), themes.skins.len()), (one.clone(), 1));
+        assert_eq!((themes.contributed["a"].clone(), themes.contributed.len()), (one, 1));
+        assert_eq!(prefs.mode(Some(&at("home", "default"))), Appearance::Dark);
+        let prefs: Prefs = serde_json::from_str(r#"{"text_size": 125, "themes": 1}"#).unwrap();
+        assert_eq!(prefs.text_size, 125);
     }
 
     #[test]
