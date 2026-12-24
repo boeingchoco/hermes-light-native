@@ -23,6 +23,8 @@ To go through by hand on a real PC before a release. CI covers installing, start
 ## Windows itself
 
 - [ ] Settings, test notification: dismiss it and send another. Both appear with the icon. A click opens the right chat.
+- [ ] An approval in a Telegram chat raises a notification too, and a click opens that chat.
+- [ ] Close the app and double-click its icon twice at once. One window opens, with the last draft.
 - [ ] Sleep for a minute, change the network, restart the server. Nothing is missing or doubled afterwards.
 - [ ] Two monitors with different scaling: the window comes back where it was. Also after closing it maximised and
       minimised.
