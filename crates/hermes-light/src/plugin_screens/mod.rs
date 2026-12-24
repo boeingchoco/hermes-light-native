@@ -7,9 +7,19 @@ mod surfaces;
 mod transcript;
 pub(crate) use bridge::{Action, Kind};
 mod draw;
+mod fields;
+mod icons;
 mod install;
+mod kept;
 mod media;
+mod popups;
+mod shapes;
+mod style;
+mod text;
 mod values;
+mod view;
+pub(crate) use icons::PluginIcons;
+pub(crate) use view::Front;
 
 use crate::{
     dialogs,
@@ -28,8 +38,8 @@ use hermes_client::{
     screen::local::{self, Item, Store},
     store::desktop_home,
 };
-use hermes_plugin_host::{Event, Frame, Node, Worker};
-use serde_json::json;
+use hermes_plugin_host::{Cause, Event, Frame, Node, Worker};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     rc::Rc,
@@ -51,14 +61,15 @@ struct Row {
     task: Option<Task<()>>,
     root: Option<Rc<Node>>,
     missing: Vec<String>,
+    errors: Vec<String>,
     page: Option<u32>,
-    fields: HashMap<u32, (Entity<InputState>, Subscription)>,
+    kept: kept::Kept,
+    /// The look of the window and the state of the chat that the plugin knows of.
+    told: (Value, Value),
     pictures: media::Pictures,
     store: Option<Store>,
     /// Its last values did not get to the disk.
     unsaved: bool,
-    /// When the user last pressed one of its key bindings.
-    key: Option<Instant>,
     /// When it last wanted a place on the screen that nobody asked for.
     refused: Option<Instant>,
 }
@@ -78,12 +89,13 @@ impl Row {
             task: None,
             root: None,
             missing: Vec::new(),
+            errors: Vec::new(),
             page: None,
-            fields: HashMap::new(),
+            kept: Default::default(),
+            told: Default::default(),
             pictures: Default::default(),
             store: None,
             unsaved: false,
-            key: None,
             refused: None,
         }
     }
@@ -94,7 +106,7 @@ impl Row {
         self.listens.clear();
         self.worker = None;
         self.root = None;
-        self.fields.clear();
+        self.kept = Default::default();
     }
     fn send(&mut self, event: Event) {
         if let Some(worker) = &self.worker
@@ -123,7 +135,9 @@ pub struct Screens {
     rows: Vec<Row>,
     server: Entity<Server>,
     profile: String,
-    gateway: &'static str,
+    front: Front,
+    /// The newest look and state, which a plugin is launched with.
+    seen: (Value, Value),
     loading: Option<Task<()>>,
     failed: bool,
     unsaved: Arc<values::Unsaved>,
@@ -158,22 +172,9 @@ impl Screens {
                 s.unsaved.write();
                 std::future::ready(())
             }),
-            cx.observe(&server, |this, server, cx| {
-                let next = gateway(server.read(cx));
-                if this.gateway != next {
-                    this.gateway = next;
-                    for row in &mut this.rows {
-                        row.send(Event::Gateway { value: next.into() })
-                    }
-                    cx.notify();
-                }
-            }),
-            cx.observe_global::<i18n::Spoken>(|this, cx| {
-                for row in &mut this.rows {
-                    row.send(Event::Language { value: language().into() })
-                }
-                cx.notify();
-            }),
+            // The next frame of the window tells the plugins, see `sync`.
+            cx.observe(&server, |_, _, cx| cx.notify()),
+            cx.observe_global::<i18n::Spoken>(|_, cx| cx.notify()),
         ];
         let mut this = Self {
             next: 0,
@@ -181,7 +182,8 @@ impl Screens {
             sheet: None,
             palette: None,
             rows: Vec::new(),
-            gateway: gateway(server.read(cx)),
+            front: Front::default(),
+            seen: Default::default(),
             server,
             profile,
             loading: None,
@@ -257,18 +259,18 @@ impl Screens {
         row.generation = self.next;
         row.stopped = false;
         row.missing.clear();
+        row.errors.clear();
+        row.told = self.seen.clone();
+        let (view, state) = self.seen.clone();
         let store = item.store(&self.server.read(cx).id, &self.profile);
         row.store = Some(store.clone());
         row.unsaved = false;
         let values = self.unsaved.newest(&store);
-        let profile = self.profile.clone();
-        let gateway = self.gateway;
         let (tx, mut rx) = mpsc::channel(1);
         let owner = tx.clone();
         let launch = Env::get(cx).rt.spawn_blocking(move || {
             let values = values.unwrap_or_else(|| store.get());
-            let config =
-                json!({"id":item.name,"profile":profile,"gateway":gateway,"language":language(),"values":values});
+            let config = json!({"id":item.name,"values":values,"view":view,"state":state});
             Worker::launch_from(
                 &std::env::current_exe().ok()?,
                 // It may have waited for a place while another scan took over.
@@ -280,7 +282,11 @@ impl Screens {
         });
         row.task = Some(cx.spawn(async move |this, cx| {
             if let Ok(Some(worker)) = launch.await {
-                if this.update(cx, |s, _| s.rows[i].worker = Some(worker)).is_err() {
+                let shown = this.update(cx, |s, cx| {
+                    s.rows[i].worker = Some(worker);
+                    cx.notify()
+                });
+                if shown.is_err() {
                     return;
                 }
                 while let Some(frame) = rx.recv().await {
@@ -328,27 +334,28 @@ impl Screens {
             }
         }));
     }
-    fn receive(&mut self, i: usize, frame: Frame, cx: &mut Context<Self>) {
+    fn receive(&mut self, i: usize, mut frame: Frame, cx: &mut Context<Self>) {
         let row = &mut self.rows[i];
         if row.stopped {
             return;
         }
-        if let Some((store, values)) = row.store.clone().zip(frame.storage) {
+        if let Some((store, values)) = row.store.clone().zip(frame.storage.take()) {
             self.unsaved.put(store, values);
             self.save(cx);
         }
         let row = &mut self.rows[i];
-        row.listens = frame.listens;
-        if row.missing != frame.missing {
-            row.missing = frame.missing;
+        row.listens = std::mem::take(&mut frame.listens);
+        if row.missing != frame.missing || row.errors != frame.errors || !frame.defaults.is_empty() {
+            row.missing = std::mem::take(&mut frame.missing);
+            row.errors = std::mem::take(&mut frame.errors);
+            row.kept.breaks = std::mem::take(&mut frame.defaults);
             cx.notify()
         }
-        let asked = frame.click.is_some() || row.key.is_some_and(|at| at.elapsed() < Duration::from_secs(1));
         let drawn = frame.tree.is_some();
-        if let Some(mut root) = frame.tree {
-            media::trim(&mut root, &mut 12);
-            row.pictures.trim(&root, cx);
-            row.fields.retain(|id, _| draw::contains(&root, *id));
+        if let Some(mut root) = frame.tree.take() {
+            media::trim(&mut root, &mut 200);
+            let alive = row.kept.take(&root, &mut frame);
+            row.pictures.trim(&alive, cx);
             let themes = root
                 .children
                 .iter()
@@ -363,6 +370,7 @@ impl Screens {
             row.root = Some(Rc::new(root));
             cx.notify();
         }
+        let asked = frame.cause == Cause::Choice;
         if drawn || asked {
             self.update_selection(i, asked, cx);
         }
@@ -479,23 +487,24 @@ impl Screens {
             return card;
         }
         if row.stopped {
-            return card.child(
-                h_flex().gap_3().child(t("screen.stopped")).child(
-                    quiet_button(("restart-screen", i), cx)
-                        .label(t("screen.restart"))
-                        .on_click(cx.listener(move |s, _, _, cx| s.start(i, cx))),
-                ),
-            );
-        }
-        if row.item.name == "radio" {
-            card = card.child(t("screen.silent"))
+            // The last frame of a plugin that ended says why.
+            let why = row.errors.last().cloned().unwrap_or_default();
+            let why = div().text_xs().text_color(tk.text_soft2).child(why);
+            return card
+                .child(
+                    h_flex().flex_wrap().gap_3().child(t("screen.stopped")).child(
+                        quiet_button(("restart-screen", i), cx)
+                            .label(t("screen.restart"))
+                            .on_click(cx.listener(move |s, _, _, cx| s.start(i, cx))),
+                    ),
+                )
+                .child(why);
         }
         if row.unsaved {
             card = card.child(div().text_color(tk.warn).text_xs().child(t("screen.unsaved")))
         }
-        if !row.missing.is_empty() {
-            card =
-                card.child(div().text_color(tk.text_soft2).text_xs().child(ta("screen.denied", row.missing.join(", "))))
+        for remark in popups::remarks(row) {
+            card = card.child(div().text_color(tk.text_soft2).text_xs().child(remark))
         }
         card
     }

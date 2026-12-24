@@ -75,10 +75,21 @@ fn command(exe: &Path) -> Command {
     command
 }
 
+/// What a newer event of the same kind replaces while it still waits.
+#[derive(PartialEq, Clone, Copy)]
+enum Latest {
+    Field(u32),
+    Size(u32),
+    Hover(u32),
+    View,
+    State,
+}
+
 struct Pending {
-    field: Option<u32>,
+    latest: Option<Latest>,
     bytes: Vec<u8>,
     click: Option<Instant>,
+    cause: Cause,
 }
 #[derive(Default)]
 struct Queue {
@@ -92,10 +103,18 @@ impl Queue {
         if bytes.len() > LIMIT {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let field = if let Event::Change { id, .. } = event { Some(id) } else { None };
-        if let Some(id) = field
+        let latest = match event {
+            Event::Change { id, .. } => Some(Latest::Field(id)),
+            Event::Size { id, .. } => Some(Latest::Size(id)),
+            Event::Hover { id, .. } => Some(Latest::Hover(id)),
+            Event::View { .. } => Some(Latest::View),
+            Event::State { .. } => Some(Latest::State),
+            _ => None,
+        };
+        // Never across a click or a key: it saw the older value.
+        if latest.is_some()
             && let Some(last) =
-                self.pending.iter_mut().rev().take_while(|p| p.field.is_some()).find(|p| p.field == Some(id))
+                self.pending.iter_mut().rev().take_while(|p| p.latest.is_some()).find(|p| p.latest == latest)
         {
             last.bytes = bytes;
             return Ok(());
@@ -104,9 +123,10 @@ impl Queue {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.pending.push_back(Pending {
-            field,
+            latest,
             bytes,
             click: matches!(event, Event::Click { .. }).then(Instant::now),
+            cause: event.cause(),
         });
         Ok(())
     }
@@ -191,7 +211,7 @@ impl Worker {
             let _running = running;
             let mut deadline = Some(Instant::now() + START);
             let mut timer = None;
-            let mut click = None;
+            let (mut click, mut cause) = (None, Cause::Nothing);
             let mut stopping = false;
             loop {
                 let message = match deadline.or(timer) {
@@ -202,7 +222,7 @@ impl Worker {
                     Ok(Message::Reply(mut frame)) if deadline.is_some() && !stopping => {
                         deadline = None;
                         timer = frame.next.map(|ms| Instant::now() + Duration::from_millis(ms.max(16) as u64));
-                        frame.click = click.take();
+                        (frame.click, frame.cause) = (click.take(), std::mem::take(&mut cause));
                         if !deliver(*frame) {
                             break;
                         }
@@ -231,7 +251,7 @@ impl Worker {
                     let _ = queue.push(Event::Tick);
                 }
                 if let Some(input) = queue.pending.pop_front() {
-                    click = input.click;
+                    (click, cause) = (input.click, input.cause);
                     if requests.try_send(input.bytes).is_err() {
                         break;
                     }
@@ -306,11 +326,13 @@ mod tests {
     fn edits_do_not_cross_clicks() {
         let mut q = Queue::default();
         for n in 0..5 {
-            q.push(Event::Change { id: 1, value: n.into() }).unwrap()
+            q.push(Event::Change { id: 1, value: n.into(), seq: n }).unwrap();
+            q.push(Event::View { value: n.into() }).unwrap();
         }
-        q.push(Event::Click { id: 2 }).unwrap();
-        q.push(Event::Change { id: 1, value: 4.into() }).unwrap();
-        assert_eq!(q.pending.len(), 3);
+        assert_eq!(q.pending.len(), 2);
+        q.push(Event::Click { id: 2, count: 1 }).unwrap();
+        q.push(Event::Change { id: 1, value: 4.into(), seq: 6 }).unwrap();
+        assert_eq!(q.pending.len(), 4);
         assert_eq!(START.as_secs(), 10);
         assert_eq!(TURN.as_secs(), 2);
     }

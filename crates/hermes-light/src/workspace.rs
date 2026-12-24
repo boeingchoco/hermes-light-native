@@ -116,7 +116,7 @@ impl Workspace {
         let (client, events) = Client::connect(rt, connection.endpoint.clone(), connection.credential.clone(), renewed);
         let server = cx.new(|_| Server::new(client, connection.id.clone(), connection.label.clone()));
         let screens = cx.new(|cx| Screens::new(server.clone(), profile.clone(), cx));
-        let sidebar = cx.new(|cx| Sidebar::new(server.clone(), profile.clone(), window, cx));
+        let sidebar = cx.new(|cx| Sidebar::new(server.clone(), screens.clone(), profile.clone(), window, cx));
         let plugins = cx.new(|_| PluginStore::new(server.clone(), profile.clone()));
         let key = last_chat.map(|id| SessionKey { profile: profile.clone(), id });
         let active = cx.new(|cx| Chat::new(screens.clone(), server.clone(), profile, key.clone(), false, window, cx));
@@ -839,6 +839,34 @@ impl Workspace {
             Kind::Hidden => {
                 window.push_notification(Notification::warning(ta("screen.hidden_text", &action.name)), cx);
             }
+            Kind::Open(chat) => {
+                let key = SessionKey { profile: self.sidebar.read(cx).profile.clone(), id: chat.clone() };
+                let client = self.server.read(cx).client.clone();
+                let screens = screens.downgrade();
+                let known = self.sidebar.read(cx).find(&key).cloned();
+                cx.spawn_in(window, async move |this, cx| {
+                    // Only a chat that the list would show, and as it would open from there.
+                    let row = match known {
+                        Some(row) => Some(row),
+                        None => client.session_row(&key).await.ok().flatten(),
+                    };
+                    let found = row.is_some();
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        if let Some(row) = row
+                            && screens.upgrade().is_some_and(|s| s.read(cx).alive(i, generation))
+                            && this.sidebar.read(cx).profile == key.profile
+                        {
+                            this.open(key, row.slice != Slice::Recent, window, cx);
+                        }
+                        let _ = screens.update(cx, |s, _| s.respond(i, generation, id, Some(json!(found))));
+                    });
+                })
+                .detach();
+            }
+            Kind::New => {
+                self.new_chat(window, cx);
+                screens.update(cx, |s, _| s.respond(i, generation, id, Some(json!(true))));
+            }
             Kind::Notify(text) => {
                 window.push_notification(Notification::info(format!("{} · {}", action.name, text)), cx);
             }
@@ -960,6 +988,20 @@ impl Workspace {
         title.map_or(t("list.untitled").into(), Into::into)
     }
 
+    /// What the plugins may know of the chat on the screen.
+    fn front(&self, cx: &App) -> crate::plugin_screens::Front {
+        let chat = self.active.read(cx);
+        let info = chat.transcript.info();
+        crate::plugin_screens::Front {
+            session: chat.key.as_ref().map(|key| key.id.clone()),
+            busy: chat.running(),
+            waiting: !chat.transcript.prompts().is_empty(),
+            model: info.model.clone(),
+            cwd: info.cwd.clone(),
+            usage: chat.key.is_some().then(|| chat.transcript.usage().clone()),
+        }
+    }
+
     fn render_context(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let tk = Tokens::get(cx);
         let usage = self.active.read(cx).transcript.usage().clone();
@@ -994,8 +1036,13 @@ impl Workspace {
 
     fn render_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tk = Tokens::get(cx);
-        let on_page = self.page.is_some();
-        let title = if on_page { t("plug.title").into() } else { self.title(&self.active, cx) };
+        let route = self.screens.read(cx).title();
+        let on_page = self.page.is_some() || route.is_some();
+        let title = match (&self.page, route) {
+            (Some(_), _) => t("plug.title").into(),
+            (None, Some(title)) => title.into(),
+            _ => self.title(&self.active, cx),
+        };
         let window_title = format!("{title} · Hermes Light");
         // Windows tells the taskbar and screen readers about each call, also with the same title.
         if self.window_title != window_title {
@@ -1135,6 +1182,8 @@ impl Render for Workspace {
                 }
             });
         }
+        let front = self.front(cx);
+        self.screens.update(cx, |screens, cx| screens.sync(front, window, cx));
         v_flex()
             .size_full()
             .key_context("Workspace")
@@ -1174,6 +1223,7 @@ impl Render for Workspace {
             .children(self.screens.update(cx, |s, cx| s.strip("titleBar.", window, cx)))
             .child(
                 h_flex()
+                    .relative()
                     .flex_1()
                     .min_h_0()
                     .items_start()
@@ -1184,7 +1234,6 @@ impl Render for Workspace {
                                 .w(px(width))
                                 .bg(tk.sidebar)
                                 .h_full()
-                                .children(self.screens.update(cx, |s, cx| s.nav(cx)))
                                 .child(div().min_h_0().flex_1().child(self.sidebar.clone())),
                         )
                     })

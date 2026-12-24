@@ -18,7 +18,7 @@ use std::{
 
 pub const ARG: &str = "--desktop-plugin-worker";
 pub const MAX_SOURCE: usize = 16 << 20;
-const LIMIT: usize = 512 << 10;
+const LIMIT: usize = 1 << 20;
 const BUNDLE: &str = include_str!("../js/bundle.js");
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -30,20 +30,119 @@ pub fn hash(bytes: &[u8]) -> String {
     out
 }
 
+/// Something for the plugin. `value` of the ones about an element is small and typed by the window.
 #[derive(Serialize, Debug)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Event {
     Tick,
-    Signal { value: String },
-    Slot { value: Value },
-    Activate { id: u32 },
-    Close { value: String },
-    Reply { id: u32, ok: bool, value: Value },
-    Gateway { value: String },
-    Language { value: String },
-    Click { id: u32 },
-    Change { id: u32, value: Value },
+    Signal {
+        value: String,
+    },
+    Slot {
+        value: Value,
+    },
+    Close {
+        value: String,
+    },
+    Reply {
+        id: u32,
+        ok: bool,
+        value: Value,
+    },
+    /// Size, colours, language and words of the window.
+    View {
+        value: Value,
+    },
+    /// What `host.state` shows.
+    State {
+        value: Value,
+    },
+    Click {
+        id: u32,
+        count: usize,
+    },
+    /// A command or a key binding. It carries no gesture.
+    Activate {
+        id: u32,
+    },
+    /// The user has left a popup.
+    Leave {
+        id: u32,
+    },
+    /// `seq` counts the edits of a field, so an old answer never overwrites newer text.
+    Change {
+        id: u32,
+        value: Value,
+        seq: u32,
+    },
+    /// A choice in a list or a box.
+    Pick {
+        id: u32,
+        value: Value,
+    },
+    Key {
+        id: u32,
+        value: Key,
+    },
+    Focus {
+        id: u32,
+        value: bool,
+    },
+    Hover {
+        id: u32,
+        value: bool,
+    },
+    Menu {
+        id: u32,
+    },
+    Size {
+        id: u32,
+        value: Size,
+    },
     Stop,
+}
+
+/// What a frame answers, for what the plugin may do with it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Cause {
+    /// Time, an answer, the pointer, the window, or letters in a field: no decision of the user.
+    #[default]
+    Nothing,
+    /// A key in a field, where the plugin has the keyboard anyway.
+    Key,
+    /// A right click, which asks for a menu and nothing else.
+    Menu,
+    /// A click, a command, a choice, or Enter in a field. Only this opens something over the window.
+    Choice,
+}
+
+impl Event {
+    pub fn cause(&self) -> Cause {
+        match self {
+            Event::Click { .. } | Event::Activate { .. } | Event::Pick { .. } => Cause::Choice,
+            Event::Key { value, .. } if value.key == "Enter" => Cause::Choice,
+            Event::Key { .. } => Cause::Key,
+            Event::Menu { .. } => Cause::Menu,
+            _ => Cause::Nothing,
+        }
+    }
+}
+
+#[derive(Serialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Key {
+    pub key: &'static str,
+    pub shift_key: bool,
+    pub ctrl_key: bool,
+    pub alt_key: bool,
+}
+
+#[derive(Serialize, Debug, Clone, Copy, PartialEq)]
+pub struct Size {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
 }
 
 #[derive(Debug, Deserialize)]
@@ -51,6 +150,9 @@ pub struct Declaration {
     pub id: Option<String>,
     pub enabled: bool,
     pub capabilities: Option<Vec<String>>,
+    /// Too long to be read before it runs.
+    #[serde(default)]
+    pub large: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -64,20 +166,38 @@ pub struct Call {
 #[serde(default)]
 pub struct Frame {
     pub tree: Option<Node>,
+    /// What `Node::look` counts into. Elements of a list share theirs.
+    pub looks: Vec<Look>,
     pub storage: Option<Value>,
     pub declaration: Option<Declaration>,
     pub missing: Vec<String>,
+    /// What went wrong inside the plugin, for its row.
+    pub errors: Vec<String>,
+    /// Text areas whose Enter the plugin left alone.
+    pub defaults: Vec<u32>,
     pub calls: Vec<Call>,
     pub listens: Vec<String>,
     #[serde(skip)]
     pub click: Option<Instant>,
+    #[serde(skip)]
+    pub cause: Cause,
     next: Option<u32>,
+}
+
+/// The classes of an element and what its style sheets and inline styles come to. Not yet understood.
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+pub struct Look {
+    pub class: String,
+    pub style: serde_json::Map<String, Value>,
+    pub hover: serde_json::Map<String, Value>,
 }
 
 #[derive(Debug, Deserialize)]
 pub struct Node {
     pub id: u32,
     pub tag: String,
+    pub look: Option<usize>,
     #[serde(default)]
     pub children: Vec<Node>,
     #[serde(flatten)]
@@ -85,9 +205,9 @@ pub struct Node {
 }
 impl Node {
     fn valid(&self, seen: &mut HashSet<u32>, depth: usize) -> bool {
-        depth <= 32
+        depth <= 48
             && self.tag.len() <= 80
-            && seen.len() < 2048
+            && seen.len() < 4096
             && seen.insert(self.id)
             && self.children.iter().all(|c| c.valid(seen, depth + 1))
     }
@@ -100,7 +220,11 @@ impl Frame {
             || result.calls.iter().any(|call| call.op.len() > 96)
             || result.listens.len() > 16
             || result.missing.len() > 64
-            || result.missing.iter().any(|v| v.len() > 128)
+            || result.errors.len() > 8
+            || result.defaults.len() > 64
+            || result.looks.len() > 4096
+            || result.missing.iter().any(|v| v.len() > 256)
+            || result.errors.iter().any(|v| v.len() > 1024)
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -147,6 +271,25 @@ struct Engine {
     ctx: Context,
     deadline: Arc<Mutex<Instant>>,
 }
+
+/// What went wrong, in the words of the plugin's own error.
+fn failure(cx: &Ctx, error: rquickjs::Error) -> String {
+    if !matches!(error, rquickjs::Error::Exception) {
+        return error.to_string();
+    }
+    let thrown = cx.catch();
+    let text = match thrown.as_exception() {
+        Some(e) => {
+            let name = e.get::<_, String>("name").unwrap_or_else(|_| "Error".into());
+            format!("{name}: {}", e.message().unwrap_or_default())
+        }
+        None => thrown.get::<rquickjs::Coerced<String>>().map(|s| s.0).unwrap_or_else(|_| "Error".into()),
+    };
+    text.chars().take(200).collect()
+}
+
+type Outcome<T> = Result<T, String>;
+
 impl Engine {
     fn fresh() -> rquickjs::Result<Self> {
         let rt = Runtime::new()?;
@@ -155,51 +298,79 @@ impl Engine {
         let deadline = Arc::new(Mutex::new(Instant::now() + process::START));
         let clock = deadline.clone();
         rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > *clock.lock().unwrap())));
+        rt.set_host_promise_rejection_tracker(Some(Box::new(|cx, promise, reason, handled| {
+            let _ = host(&cx, "rejected").and_then(|f| f.call::<_, ()>((promise, reason, handled)));
+        })));
         let ctx = Context::full(&rt)?;
-        ctx.with(|cx| cx.eval::<(), _>(BUNDLE))?;
+        ctx.with(|cx| {
+            // Random numbers of the system and one digest. The bundle takes both and removes the names.
+            let random = Function::new(cx.clone(), |n: usize| {
+                let mut bytes = vec![0; n.min(4096)];
+                getrandom::fill(&mut bytes).map(|_| bytes).map_err(|_| rquickjs::Error::Unknown)
+            })?;
+            cx.globals().set("hostRandom", random)?;
+            let digest = Function::new(cx.clone(), |bytes: Vec<u8>| Sha256::digest(bytes).to_vec())?;
+            cx.globals().set("hostDigest", digest)?;
+            cx.eval::<(), _>(BUNDLE)
+        })?;
         Ok(Self { ctx, deadline })
     }
 
     fn inspect(source: &str) -> rquickjs::Result<String> {
-        Self::fresh()?.ctx.with(|cx| cx.globals().get::<_, Function>("inspect")?.call((source,)))
+        Self::fresh()?.ctx.with(|cx| host(&cx, "inspect")?.call((source,)))
     }
 
-    fn new(source: &str, config: &str) -> rquickjs::Result<Self> {
-        let engine = Self::fresh()?;
+    fn new(source: &str, config: &str) -> Outcome<Self> {
+        let engine = Self::fresh().map_err(|e| e.to_string())?;
         let ctx = &engine.ctx;
-        let loader = ctx.with(|cx| -> rquickjs::Result<_> {
-            cx.globals().get::<_, Function>("prepare")?.call::<_, ()>((source,))?;
-            let shim: Function = cx.globals().get("shim")?;
-            let mut loader = BuiltinLoader::default();
-            for name in MODULES {
-                loader.add_module(name, shim.call::<_, String>((name,))?);
-            }
-            Ok(loader)
+        let loader = ctx.with(|cx| {
+            let load = || {
+                host(&cx, "prepare")?.call::<_, ()>((source,))?;
+                let shim = host(&cx, "shim")?;
+                let mut loader = BuiltinLoader::default();
+                for name in MODULES {
+                    loader.add_module(name, shim.call::<_, String>((name,))?);
+                }
+                Ok(loader)
+            };
+            load().map_err(|e| failure(&cx, e))
         })?;
         ctx.runtime().set_loader(Exact, loader);
         ctx.with(|cx| {
-            let (module, promise) = Module::declare(cx.clone(), "plugin.js", source)?.eval()?;
-            promise.finish::<()>()?;
-            let plugin: Object = module.get("default")?;
-            cx.globals().get::<_, Function>("start")?.call::<_, ()>((plugin, config))
+            let load = || {
+                let (module, promise) = Module::declare(cx.clone(), "plugin.js", source)?.eval()?;
+                promise.finish::<()>()?;
+                let plugin: Object = module.get("default")?;
+                host(&cx, "start")?.call::<_, ()>((plugin, config))
+            };
+            load().map_err(|e| failure(&cx, e))
         })?;
         Ok(engine)
     }
 
-    fn step(&self, event: &str) -> rquickjs::Result<String> {
+    fn step(&self, event: &str) -> Outcome<String> {
         *self.deadline.lock().unwrap() = Instant::now() + Duration::from_secs(1);
         self.ctx.with(|cx| {
-            cx.globals().get::<_, Function>("step")?.call::<_, ()>((event,))?;
-            cx.drain_jobs().map_err(|_| rquickjs::Error::Exception)?;
-            if Instant::now() > *self.deadline.lock().unwrap() {
-                return Err(rquickjs::Error::Exception);
-            }
-            cx.eval::<String, _>("frame()")
+            let turn = || {
+                host(&cx, "step")?.call::<_, ()>((event,))?;
+                cx.drain_jobs().map_err(|_| rquickjs::Error::Exception)?;
+                let late = || Instant::now() > *self.deadline.lock().unwrap();
+                if late() {
+                    return Err(rquickjs::Error::Exception);
+                }
+                host(&cx, "frame")?.call::<_, String>(())
+            };
+            turn().map_err(|e| failure(&cx, e))
         })
     }
 }
 
-/// Invoked before the application initializes. Never print an exception or plugin input.
+/// The functions of the bundle live under one name, out of the way of the plugin's own.
+fn host<'js>(cx: &Ctx<'js>, name: &str) -> rquickjs::Result<Function<'js>> {
+    cx.globals().get::<_, Object>("__hermes")?.get(name)
+}
+
+/// Invoked before the application initializes. What a plugin throws goes to the parent, never to a log.
 pub fn run() -> bool {
     fn serve() -> Option<()> {
         let mut input = io::stdin().lock();
@@ -224,18 +395,24 @@ pub fn run() -> bool {
                 std::process::exit(0);
             })
             .ok()?;
-        let engine = Engine::new(&source, &config).ok()?;
-        let mut event = String::from("{}");
-        loop {
-            let frame = engine.step(&event).ok()?;
-            write(&mut output, frame.as_bytes(), LIMIT).ok()?;
-            let bytes = events.recv().ok()?;
-            event = String::from_utf8(bytes).ok()?;
-            if event == r#"{"kind":"stop"}"# {
-                break;
+        let mut work = || -> Outcome<()> {
+            let engine = Engine::new(&source, &config)?;
+            let mut event = String::from("{}");
+            loop {
+                let frame = engine.step(&event)?;
+                write(&mut output, frame.as_bytes(), LIMIT).map_err(|e| e.to_string())?;
+                let Ok(bytes) = events.recv() else { return Ok(()) };
+                event = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+                if event == r#"{"kind":"stop"}"# {
+                    let _ = engine.step(&event);
+                    return Ok(());
+                }
             }
+        };
+        if let Err(error) = work() {
+            let last = serde_json::json!({ "errors": [error] }).to_string();
+            write(&mut output, last.as_bytes(), LIMIT).ok()?;
         }
-        let _ = engine.step(r#"{"kind":"stop"}"#);
         Some(())
     }
     serve().is_some()

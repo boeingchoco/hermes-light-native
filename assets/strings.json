@@ -2336,8 +2336,8 @@
   "이 컴퓨터에서 {A}을(를) 실행할까요?"
  ],
  "screen.trust": [
-  "Only run code you trust. This plugin can contact its own gateway API and change your draft. The worker has no OS sandbox.\nSHA-256\n{A}",
-  "신뢰하는 코드만 실행하세요. 플러그인은 자체 게이트웨이 API에 요청을 보내고 초안을 바꿀 수 있어요. 운영체제 샌드박스는 없어요.\nSHA-256\n{A}"
+  "Only run code you trust.\nIt sees the lists of your chats, projects, agents and scheduled jobs, with titles and folders, but not what was written in a chat. It can use its own part of the server and, after a click, change your draft. The operating system does not lock it in.\nSHA-256\n{A}",
+  "신뢰하는 코드만 실행하세요.\n이 플러그인은 채팅, 프로젝트, 에이전트, 예약 작업 목록을 제목과 폴더까지 볼 수 있어요. 채팅에 쓴 내용은 볼 수 없어요. 서버에 있는 자기 기능을 쓰고, 클릭한 뒤에는 초안을 바꿀 수 있어요. 운영체제 샌드박스는 없어요.\nSHA-256\n{A}"
  ],
  "screen.enable": [
   "Run plugin",
@@ -2372,8 +2372,8 @@
   "다시 시작"
  ],
  "screen.silent": [
-  "Radio is silent. Browse presets and pin stations offline.",
-  "소리는 나오지 않아요. 오프라인에서 추천 방송을 찾고 고정할 수 있어요."
+  "Sound does not play in this app.",
+  "이 앱에서는 소리가 재생되지 않아요."
  ],
  "screen.denied": [
   "Unavailable here · {A}",
@@ -2412,8 +2412,8 @@
   "선언한 권한 · {A}"
  ],
  "screen.auto": [
-  "This code will run on this computer without an OS sandbox. It can use its own gateway API and edit your draft after a click. Only install plugins you trust.",
-  "운영체제 샌드박스 없이 이 컴퓨터에서 코드가 실행돼요. 자체 게이트웨이 API를 사용하고 클릭 후 초안을 바꿀 수 있어요. 신뢰하는 플러그인만 설치하세요."
+  "This code will run on this computer, and the operating system does not lock it in. It sees the lists of your chats, projects, agents and scheduled jobs, but not what was written in a chat. It can use its own part of the server and edit your draft after a click. Only install plugins you trust.",
+  "이 코드는 운영체제 샌드박스 없이 이 컴퓨터에서 실행돼요. 채팅, 프로젝트, 에이전트, 예약 작업 목록을 볼 수 있지만 채팅에 쓴 내용은 볼 수 없어요. 서버에 있는 자기 기능을 쓰고 클릭한 뒤 초안을 바꿀 수 있어요. 신뢰하는 플러그인만 설치하세요."
  ],
  "screen.off": [
   "The screen will stay off until you enable it.",
@@ -2436,8 +2436,8 @@
   "화면 설치"
  ],
  "screen.commands": [
-  "Plugin commands · Ctrl Shift J",
-  "플러그인 명령 · Ctrl Shift J"
+  "Plugin commands",
+  "플러그인 명령"
  ],
  "screen.search": [
   "Find a command",
@@ -2482,5 +2482,49 @@
  "plug.desktop_available": [
   "This package has a screen you can install separately on this computer from the catalogue.",
   "이 패키지의 화면은 카탈로그에서 이 컴퓨터에 따로 설치할 수 있어요."
+ ],
+ "common.copy": [
+  "Copy",
+  "복사"
+ ],
+ "screen.no_commands": [
+  "No commands found",
+  "찾은 명령이 없어요"
+ ],
+ "screen.large": [
+  "This part is too large to show here.",
+  "이 부분은 너무 커서 여기에 표시할 수 없어요."
+ ],
+ "screen.fault": [
+  "{A} could not draw this part.",
+  "{A}에서 이 부분을 그리지 못했어요."
+ ],
+ "screen.faults": [
+  "Errors in the plugin · {A}",
+  "플러그인 안에서 생긴 오류 · {A}"
+ ],
+ "screen.again": [
+  "Try again",
+  "다시 시도"
+ ],
+ "screen.copy_failed": [
+  "Couldn’t copy",
+  "복사하지 못했어요"
+ ],
+ "screen.failed_short": [
+  "Failed",
+  "실패"
+ ],
+ "screen.confirm": [
+  "Confirm",
+  "확인"
+ ],
+ "screen.working": [
+  "Working…",
+  "처리 중…"
+ ],
+ "screen.loading": [
+  "Loading…",
+  "불러오는 중…"
  ]
 }

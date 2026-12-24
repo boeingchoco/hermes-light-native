@@ -1,4 +1,4 @@
-use hermes_plugin_host::{Event, Worker};
+use hermes_plugin_host::{Cause, Event, Key, Size, Worker};
 use std::{path::Path, sync::mpsc, time::Duration};
 
 #[test]
@@ -19,7 +19,10 @@ fn child_responds_and_is_reaped_on_shutdown_or_timeout() {
             drop(worker);
             for _ in rx.iter() {}
         } else {
-            assert!(matches!(rx.recv_timeout(Duration::from_secs(13)), Err(mpsc::RecvTimeoutError::Disconnected)));
+            // It is gone, and what it left behind says why.
+            let last = rx.recv_timeout(Duration::from_secs(13)).unwrap();
+            assert!(last.tree.is_none() && !last.errors.is_empty(), "{last:?}");
+            assert!(matches!(rx.recv_timeout(Duration::from_secs(3)), Err(mpsc::RecvTimeoutError::Disconnected)));
         }
     }
 }
@@ -59,18 +62,58 @@ fn typing_coalesces_and_close_survives_a_full_queue() {
     .unwrap();
     let id = rx.recv_timeout(Duration::from_secs(12)).unwrap().tree.unwrap().children[0].children[0].id;
     for n in 0..1000 {
-        worker.send(Event::Change { id, value: n.into() }).unwrap();
+        worker.send(Event::Change { id, value: n.to_string().into(), seq: n }).unwrap();
     }
     loop {
         let frame = rx.recv_timeout(Duration::from_secs(4)).unwrap();
-        if frame.tree.is_some_and(|t| t.children[0].children[0].props["value"] == 999) {
+        if frame.tree.is_some_and(|t| t.children[0].children[0].props["value"] == "999") {
             break;
         }
     }
     for _ in 0..512 {
-        let _ = worker.send(Event::Click { id });
+        let _ = worker.send(Event::Click { id, count: 1 });
     }
     drop(worker);
     while rx.recv_timeout(Duration::from_secs(3)).is_ok() {}
     assert!(matches!(rx.try_recv(), Err(mpsc::TryRecvError::Disconnected)));
+}
+
+/// Whether a page of a plugin may cover the chat hangs on this, see `plugin_screens::policy::place`.
+#[test]
+fn a_frame_says_whether_the_user_asked_for_it() {
+    let (tx, rx) = mpsc::channel();
+    let src = r#"
+        import React from 'react'
+        import {host} from '@hermes/plugin-sdk'
+        const go=()=>host.navigate('/x')
+        export default {id:'test', register(ctx){
+            ctx.register({id:'r',area:'routes',data:{path:'/x'},render:()=>null})
+            ctx.register({id:'x',area:'settings.plugins',render:()=>React.createElement('input',{
+                onClick:go,onKeyDown:go,onFocus:go,onMouseEnter:go,onContextMenu:go,onChange:go})})
+        }}
+    "#;
+    let deliver = move |frame| tx.send(frame).is_ok();
+    let exe = Path::new(env!("CARGO_BIN_EXE_hermes-light-native"));
+    let worker = Worker::launch(exe, src.to_owned(), serde_json::json!({"id":"test"}), deliver).unwrap();
+    let first = rx.recv_timeout(Duration::from_secs(12)).unwrap();
+    assert_eq!(first.cause, Cause::Nothing);
+    let id = first.tree.unwrap().children[1].children[0].id;
+    let key = |key| Event::Key { id, value: Key { key, shift_key: false, ctrl_key: false, alt_key: false } };
+    let size = Size { x: 0., y: 0., width: 9., height: 9. };
+    for (event, cause) in [
+        (Event::Focus { id, value: true }, Cause::Nothing),
+        (Event::Hover { id, value: true }, Cause::Nothing),
+        (Event::Size { id, value: size }, Cause::Nothing),
+        (Event::Change { id, value: "a".into(), seq: 1 }, Cause::Nothing),
+        (key("ArrowDown"), Cause::Key),
+        (Event::Menu { id }, Cause::Menu),
+        (Event::Tick, Cause::Nothing),
+        (key("Enter"), Cause::Choice),
+        (Event::Click { id, count: 1 }, Cause::Choice),
+        (Event::Tick, Cause::Nothing),
+    ] {
+        let name = format!("{event:?}");
+        worker.send(event).unwrap();
+        assert_eq!(rx.recv_timeout(Duration::from_secs(4)).unwrap().cause, cause, "{name}");
+    }
 }

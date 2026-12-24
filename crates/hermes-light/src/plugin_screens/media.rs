@@ -1,13 +1,12 @@
-//! Never give an image loader a plugin-controlled path, URL or XML document.
-//! Build a fresh SVG from a small set of shapes, attributes and paint values.
-use super::draw::{contains, prop};
-use super::{Row, Screens};
-use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Image, ImageFormat, IntoElement, RenderImage, Rgba, Styled, Task, div,
-    img, px,
-};
+//! Pictures in the page of a plugin. An image loader never gets a path, an address or a document of a plugin: it
+//! gets the bytes of a checked PNG or JPEG, or the SVG that `shapes` has written.
+use super::{Row, Screens, draw::prop, shapes, style::Scene};
+use gpui_kit::{App, AppContext as _, Context, Hsla, Image, ImageFormat, RenderImage, Task};
 use hermes_plugin_host::Node;
-use std::{collections::HashMap, fmt::Write, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 pub(super) fn trim(node: &mut Node, left: &mut usize) {
     if matches!(node.tag.as_str(), "svg" | "img") {
@@ -29,6 +28,7 @@ struct Picture {
     format: ImageFormat,
     width: f32,
     height: f32,
+    points: f32,
 }
 
 /// The decoded pictures of one plugin, by element. GPUI keeps each picture it has drawn until it is told to drop it,
@@ -42,12 +42,14 @@ struct Shown {
     made_of: Option<u64>,
     image: Option<Arc<RenderImage>>,
     work: Option<Task<()>>,
+    /// In points, for the limit on all pictures of a plugin.
+    area: f32,
 }
 
 impl Pictures {
     /// Drops the pictures of elements that are gone.
-    pub(super) fn trim(&mut self, root: &Node, cx: &mut App) {
-        for (_, shown) in self.0.extract_if(|id, _| !contains(root, *id)) {
+    pub(super) fn trim(&mut self, alive: &HashSet<u32>, cx: &mut App) {
+        for (_, shown) in self.0.extract_if(|id, _| !alive.contains(id)) {
             drop_image(shown.image, cx);
         }
     }
@@ -65,19 +67,32 @@ fn drop_image(image: Option<Arc<RenderImage>>, cx: &mut App) {
     }
 }
 
+/// Of all pictures of one plugin, in points. One of them takes 16 bytes.
+const AREA: f32 = 1_500_000.;
+
+/// What there is to show of a picture.
+pub(super) enum Stage {
+    Ready(Arc<RenderImage>),
+    /// It is being decoded for the first time.
+    Soon,
+    Broken,
+    /// The plugin shows too many of them.
+    Large,
+}
+
 impl Screens {
     /// A picture is decoded beside the window's thread, one at a time per element. Until then the one before stays.
-    pub(super) fn picture(&mut self, i: usize, n: &Node, ink: Rgba, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pic = match n.tag.as_str() {
-            "svg" => svg(n, u32::from(ink) >> 8)?,
-            "img" => raster(n)?,
-            _ => return None,
-        };
-        let (id, source) = (n.id, Image::from_bytes(pic.format, pic.bytes));
+    fn picture(&mut self, i: usize, id: u32, source: Image, area: f32, cx: &mut Context<Self>) -> Stage {
         let key = source.id();
-        let shown = self.rows[i].pictures.0.entry(id).or_default();
+        let all = &mut self.rows[i].pictures.0;
+        let others: f32 = all.iter().filter(|(other, _)| **other != id).map(|(_, shown)| shown.area).sum();
+        if others + area > AREA {
+            return Stage::Large;
+        }
+        let shown = all.entry(id).or_default();
+        shown.area = area;
         if shown.made_of == Some(key) && shown.image.is_none() {
-            return None;
+            return Stage::Broken;
         }
         if shown.made_of != Some(key) && shown.work.is_none() {
             let svg = cx.svg_renderer();
@@ -95,11 +110,35 @@ impl Screens {
                 });
             }));
         }
-        let (width, height) = (px(pic.width), px(pic.height));
-        Some(match shown.image.clone() {
-            Some(image) => img(image).w(width).h(height).into_any_element(),
-            None => div().w(width).h(height).into_any_element(),
-        })
+        shown.image.clone().map_or(Stage::Soon, Stage::Ready)
+    }
+
+    /// An `img` of the plugin, in the size its data has.
+    pub(super) fn raster(&mut self, i: usize, n: &Node, cx: &mut Context<Self>) -> (Stage, f32, f32) {
+        let Some(pic) = raster(n) else { return (Stage::Broken, 0., 0.) };
+        // A point of the window has four of a picture that `shapes` wrote.
+        let stage = self.picture(i, n.id, Image::from_bytes(pic.format, pic.bytes), pic.points / 4., cx);
+        (stage, pic.width, pic.height)
+    }
+
+    /// The shapes of an `svg` for a place of this size.
+    pub(super) fn shapes(
+        &mut self,
+        i: usize,
+        n: &Node,
+        scene: &Scene,
+        ink: Hsla,
+        size: (f32, f32),
+        cx: &mut Context<Self>,
+    ) -> Stage {
+        let family = gpui_kit::component::Theme::global(cx).font_family.clone();
+        match shapes::svg(&mut self.rows[i].kept, scene, n, ink, &family, size) {
+            Some(xml) => {
+                let area = (size.0 * size.1).min(shapes::AREA);
+                self.picture(i, n.id, Image::from_bytes(ImageFormat::Svg, xml), area, cx)
+            }
+            None => Stage::Large,
+        }
     }
 }
 
@@ -131,10 +170,11 @@ fn raster(n: &Node) -> Option<Picture> {
         return None;
     }
     let (w, h) = (w as f32, h as f32);
+    let points = w * h;
     let scale = (384. / w).min(240. / h).min(1.);
     let width = dimension(n, "width", w * scale, 384.);
     let height = dimension(n, "height", h * width / w, 240.);
-    Some(Picture { bytes, width, height, format })
+    Some(Picture { bytes, width, height, format, points })
 }
 
 fn dimension(n: &Node, key: &str, default: f32, max: f32) -> f32 {
@@ -147,154 +187,35 @@ fn dimension(n: &Node, key: &str, default: f32, max: f32) -> f32 {
         .clamp(1., max)
 }
 
-fn scalar(v: &str) -> Option<f32> {
-    v.parse::<f32>().ok().filter(|n| n.abs() <= 8192.)
-}
-
-fn paint(v: &str, ink: u32) -> Option<String> {
-    match v {
-        "none" | "transparent" | "white" | "black" | "red" | "green" | "blue" => Some(v.to_owned()),
-        "currentColor" => Some(format!("#{ink:06x}")),
-        _ => {
-            let hex = v.strip_prefix('#')?;
-            (matches!(hex.len(), 3 | 4 | 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())).then(|| v.to_owned())
-        }
-    }
-}
-
-fn shape(n: &Node, xml: &mut String, ink: u32, left: &mut usize) -> Option<()> {
-    *left = left.checked_sub(1)?;
-    let tag = n.tag.as_str();
-    if !matches!(tag, "g" | "line" | "rect" | "circle" | "ellipse" | "polygon" | "polyline" | "path" | "svg") {
-        return None;
-    }
-    if tag != "svg" {
-        write!(xml, "<{tag}").ok()?;
-    }
-    for (key, value) in &n.props {
-        let attr = match key.as_str() {
-            "width" | "height" if tag == "svg" => continue,
-            "x" | "y" | "x1" | "x2" | "y1" | "y2" | "cx" | "cy" | "rx" | "ry" | "r" | "width" | "height"
-            | "opacity" | "fill" | "stroke" | "d" | "points" => key,
-            "strokeWidth" => "stroke-width",
-            _ => continue,
-        };
-        let raw = if let Some(s) = value.as_str() { s.to_owned() } else { value.as_number()?.to_string() };
-        let text = match attr {
-            "stroke" | "fill" => paint(&raw, ink)?,
-            "d" | "points" => {
-                if raw.len() > 4096 || !raw.bytes().all(|b| b"0123456789.,-+ MmLlHhVvQqTtCcSsAaZz".contains(&b)) {
-                    return None;
-                }
-                for number in raw.split(|c: char| !c.is_ascii_digit() && c != '.').filter(|v| !v.is_empty()) {
-                    scalar(number)?;
-                }
-                raw
-            }
-            _ => scalar(&raw)?.to_string(),
-        };
-        write!(xml, " {attr}=\"{text}\"").ok()?;
-    }
-    if xml.len() > 16384 {
-        return None;
-    }
-    xml.push('>');
-    for child in &n.children {
-        if child.tag == "svg" {
-            return None;
-        }
-        shape(child, xml, ink, left)?;
-    }
-    write!(xml, "</{tag}>").ok()
-}
-
-fn svg(n: &Node, ink: u32) -> Option<Picture> {
-    if n.tag != "svg" {
-        return None;
-    }
-    let width = dimension(n, "width", 24., 384.);
-    let height = dimension(n, "height", 24., 240.);
-    let mut xml = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\"");
-    let view = prop(n, "viewBox");
-    if !view.is_empty() {
-        let mut nums = view.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|v| !v.is_empty());
-        let mut next = || scalar(nums.next()?);
-        let (x, y, w, h) = (next()?, next()?, next()?, next()?);
-        if w < 1. || h < 1. || nums.next().is_some() {
-            return None;
-        }
-        write!(xml, " viewBox=\"{x} {y} {w} {h}\"").ok()?;
-    }
-    if !n.props.contains_key("fill") {
-        write!(xml, " fill=\"#{ink:06x}\"").ok()?;
-    }
-    shape(n, &mut xml, ink, &mut 128)?;
-    Some(Picture { bytes: xml.into_bytes(), width, height, format: ImageFormat::Svg })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{svg, trim};
+    use super::{raster, trim};
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use hermes_plugin_host::Node;
-    use serde_json::{Value, json};
-
-    fn node(tag: &str, props: Value) -> Node {
-        let mut node = Node { id: 1, tag: tag.into(), children: vec![], props: Default::default() };
-        node.props = props.as_object().unwrap().clone();
-        node
-    }
-
-    #[test]
-    fn svg_is_rebuilt_from_shapes_and_bounded_numbers() {
-        let mut root =
-            node("svg", json!({"viewBox":"0 0 40 20","height":40,"width":80,"stroke":"currentColor","onload":"x"}));
-        root.children.push(node("path", json!({"d":"M2 8 L4 3","fill":"#ab3","href":"file:///bad"})));
-        let image = svg(&root, 0x765432).unwrap();
-        assert_eq!((image.width, image.height), (80., 40.));
-        let xml = String::from_utf8(image.bytes).unwrap();
-        for forbidden in ["href", "file:", "onload"] {
-            assert!(!xml.contains(forbidden))
-        }
-        assert!(xml.contains("#765432"));
-        assert!(xml.contains("M2 8 L4 3"));
-        for child in [
-            node("path", json!({"d":"M0 0\" onload=\"alert()"})),
-            node("rect", json!({"fill":"url(http://x)"})),
-            node("image", json!({})),
-            node("script", json!({})),
-            node("foreignObject", json!({})),
-            node("circle", json!({"r":"NaN"})),
-            node("path", json!({"d":"M1e100 0"})),
-        ] {
-            root.children = vec![child];
-            assert!(svg(&root, 0).is_none())
-        }
-    }
+    use std::io::Cursor;
 
     #[test]
     fn a_frame_has_one_shared_picture_budget() {
-        let mut root = node("root", json!({}));
+        let mut root = Node { id: 1, tag: "root".into(), look: None, children: vec![], props: Default::default() };
         for _ in 0..50 {
-            root.children.push(node("svg", json!({})))
+            root.children.push(Node {
+                id: 1,
+                tag: "svg".into(),
+                look: None,
+                children: vec![],
+                props: Default::default(),
+            })
         }
         trim(&mut root, &mut 12);
         assert_eq!(root.children.iter().filter(|n| n.tag == "svg").count(), 12);
     }
-}
-
-#[cfg(test)]
-mod image_tests {
-    use super::raster;
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use hermes_plugin_host::Node;
-    use std::io::Cursor;
 
     #[test]
     fn only_bounded_embedded_pictures_of_the_declared_type() {
         let picture = |src: String| {
             let mut props = serde_json::Map::new();
             props.insert("src".into(), src.into());
-            raster(&Node { id: 1, tag: "img".into(), children: vec![], props })
+            raster(&Node { id: 1, tag: "img".into(), look: None, children: vec![], props })
         };
         for url in [
             "file:///etc/hosts",

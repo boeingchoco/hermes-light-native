@@ -3,6 +3,7 @@
 use crate::{
     chat::toast,
     i18n::{Spoken, age, t, ta},
+    plugin_screens::Screens,
     server::Server,
     theme::Tokens,
     ui::{self, dot, icon, icon_button, quiet_button},
@@ -53,6 +54,7 @@ enum Line {
 
 pub struct Sidebar {
     server: Entity<Server>,
+    screens: Entity<Screens>,
     pub profile: String,
     /// The page about plugins is open in place of a chat.
     pub plugins: bool,
@@ -92,7 +94,13 @@ pub struct Sidebar {
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
 impl Sidebar {
-    pub fn new(server: Entity<Server>, profile: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        server: Entity<Server>,
+        screens: Entity<Screens>,
+        profile: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("list.search")));
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |this, _, event, _, cx| match event {
@@ -103,6 +111,7 @@ impl Sidebar {
                 _ => {}
             }),
             cx.observe(&server, |_, _, cx| cx.notify()),
+            cx.observe(&screens, |_, _, cx| cx.notify()),
             ui::follow_language(&search, "list.search", window, cx),
             // The lines hold their headings.
             cx.observe_global::<Spoken>(|this, cx| this.rebuild(cx)),
@@ -119,6 +128,7 @@ impl Sidebar {
         .detach();
         Self {
             server,
+            screens,
             profile,
             plugins: false,
             recents: Vec::new(),
@@ -755,19 +765,23 @@ impl Render for Sidebar {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::New))),
                     )
                     .child(
-                        h_flex()
-                            .id("plugins")
-                            .h(px(32.))
-                            .px_2p5()
-                            .gap_2()
-                            .rounded(px(6.))
-                            .when(self.plugins, |d| d.bg(tk.row_selected))
-                            .hover(|d| d.bg(tk.fill_strong))
-                            .cursor_pointer()
-                            .text_size(rems(0.8438))
-                            .child(icon(IconName::Puzzle, 15.).text_color(tk.text_soft2))
-                            .child(t("plug.title"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Plugins))),
+                        v_flex()
+                            .child(
+                                h_flex()
+                                    .id("plugins")
+                                    .h(px(32.))
+                                    .px_2p5()
+                                    .gap_2()
+                                    .rounded(px(6.))
+                                    .when(self.plugins, |d| d.bg(tk.row_selected))
+                                    .hover(|d| d.bg(tk.fill_strong))
+                                    .cursor_pointer()
+                                    .text_size(rems(0.8438))
+                                    .child(icon(IconName::Puzzle, 15.).text_color(tk.text_soft2))
+                                    .child(t("plug.title"))
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Plugins))),
+                            )
+                            .children(self.screens.update(cx, |screens, cx| screens.nav(cx))),
                     )
                     .child(
                         Input::new(&self.search)

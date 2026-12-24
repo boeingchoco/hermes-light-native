@@ -376,6 +376,13 @@ impl PluginPage {
                             .label(t("screen.scan"))
                             .on_click(cx.listener(|this, _, _, cx| this.screens.update(cx, |s, cx| s.reload(cx)))),
                     )
+                    .when(self.screens.read(cx).has_commands(), |d| {
+                        d.child(
+                            soft_button("commands", cx).label(t("screen.commands")).tooltip("Ctrl Shift J").on_click(
+                                cx.listener(|this, _, w, cx| this.screens.update(cx, |s, cx| s.commands(w, cx))),
+                            ),
+                        )
+                    })
                     .child(soft_button("show", cx).label(t(label)).dropdown_caret(true).dropdown_menu(choose))
                     .child(
                         icon_button("check", IconName::RefreshCw, t("plug.check"), cx)

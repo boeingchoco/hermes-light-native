@@ -131,6 +131,10 @@ pub(super) fn event_allowed(kind: &str) -> bool {
             | "model_catalog.changed"
     )
 }
+/// The id of a chat as the server makes them. It becomes part of an address.
+pub(super) fn is_session(id: &str) -> bool {
+    (1..=128).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+}
 pub(super) fn same_profile(profile: &str, target: &Value) -> bool {
     target == profile || target == &json!({"profile":profile})
 }
@@ -244,6 +248,7 @@ mod tests {
         assert!(!same_profile("p", &json!({"profile":"q"})));
         assert!(!same_profile("p", &json!({"profile":"p","connectionId":"other"})));
         assert!(same_profile("p", &json!("p")));
+        assert!(is_session("20261225_101112_ab12cd") && !is_session("") && !is_session("../a") && !is_session("a/b"));
     }
 
     #[test]

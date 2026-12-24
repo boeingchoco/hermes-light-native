@@ -1,5 +1,8 @@
 use super::*;
 
+mod browser;
+mod sdk;
+
 #[test]
 fn reject_frames_before_allocating() {
     for n in [0, LIMIT + 1, u32::MAX as usize] {
@@ -25,7 +28,7 @@ fn malformed_trees_and_unbounded_timers_are_rejected() {
     let node = json!({"id":1,"tag":"p"});
     let mut tree = json!({"id":2,"tag":"root","children":[node,node]});
     assert!(Frame::parse(&json!({"tree":tree}).to_string().into_bytes()).is_err());
-    for i in 3..50 {
+    for i in 3..60 {
         tree = json!({"id":i,"tag":"div","children":[tree]});
     }
     assert!(Frame::parse(&json!({"tree":tree}).to_string().into_bytes()).is_err());
@@ -46,12 +49,17 @@ fn denies_other_modules_globals_and_runaways() {
         let src = format!("{body}; export default {{id:'x',register(){{}}}}");
         assert!(Engine::new(&src, r#"{"id":"x"}"#).is_err(), "{body}");
     }
-    let e = Engine::new(r#"
+    let e = Engine::new(
+        r#"
             import React from 'react'
             import {defineStatus} from '@hermes/plugin-sdk/status'
-            if (['process','Deno','os','std','require','fetch','WebSocket','XMLHttpRequest'].some(k=>k in globalThis)) throw Error()
+            if (['process','Deno','os','std','require','hostRandom'].some(k=>k in globalThis)) throw Error()
+            if (['fetch','WebSocket','XMLHttpRequest','hermesDesktop'].some(k=>globalThis[k]!==undefined)) throw Error()
             export default defineStatus({id:'x',label:await Promise.resolve('Ready')})
-        "#, r#"{"id":"x"}"#).unwrap();
+        "#,
+        r#"{"id":"x"}"#,
+    )
+    .unwrap();
     let out = e.step("{}").unwrap();
     assert!(out.contains("Ready"));
     assert!(Frame::parse(out.as_bytes()).unwrap().tree.is_some());
@@ -69,7 +77,7 @@ fn find<'a>(node: &'a Node, tag: &str, text: &str) -> Option<&'a Node> {
         n.props.values().any(|v| v.as_str().is_some_and(|s| s.contains(text)))
             || n.children.iter().any(|c| contains(c, text))
     }
-    if node.tag == tag && contains(node, text) {
+    if node.tag.eq_ignore_ascii_case(tag) && contains(node, text) {
         return Some(node);
     }
     node.children.iter().find_map(|c| find(c, tag, text))
@@ -81,7 +89,7 @@ fn examples_use_real_hooks_and_storage() {
         let out = engine.step(&event.to_string()).unwrap();
         Frame::parse(out.as_bytes()).unwrap()
     }
-    let hello = Engine::new(include_str!("../fixtures/hello.js"), r#"{"id":"hello-runtime","language":"en"}"#).unwrap();
+    let hello = Engine::new(include_str!("../fixtures/hello.js"), r#"{"id":"hello-runtime"}"#).unwrap();
     let root = turn(&hello, json!({})).tree.unwrap();
     assert!(find(&root, "span", "runtime").is_some());
     assert!(find(&root, "surface", "About").is_some());
@@ -90,7 +98,7 @@ fn examples_use_real_hooks_and_storage() {
     assert_eq!(result.storage.unwrap()["prefs"]["showChip"], false);
     assert!(find(&result.tree.unwrap(), "span", "runtime").is_none());
 
-    let radio = Engine::new(include_str!("../fixtures/radio.js"), r#"{"id":"radio","language":"en"}"#).unwrap();
+    let radio = Engine::new(include_str!("../fixtures/radio.js"), r#"{"id":"radio"}"#).unwrap();
     let root = turn(&radio, json!({})).tree.unwrap();
     let button = find(&root, "button", "Chillsynth").unwrap();
     let panel = turn(&radio, json!({"kind":"click","id":button.id})).tree.unwrap();
@@ -116,6 +124,24 @@ fn reading_declarations_does_not_execute_source() {
         assert_eq!(info.enabled, enabled);
         assert_eq!(info.capabilities.unwrap(), ["preview.executeJavaScript"]);
     }
+}
+
+#[test]
+fn a_bundle_is_read_like_a_module_written_by_hand() {
+    let look = |source: &str| Frame::parse(Engine::inspect(source).unwrap().as_bytes()).unwrap().declaration.unwrap();
+    let info = look("var p={id:`demo`,capabilities:[],register(){}};var q;export{p as default,q};");
+    assert_eq!((info.id.as_deref(), info.enabled, info.large), (Some("demo"), true, false));
+    let body = "{function f(a){return a?{b:[a,1,'x']}:`${a}`}}\n";
+    let head = "import{host as n,Button}from'@hermes/plugin-sdk';import*as S from\"@hermes/plugin-sdk\";";
+    let tail = "export default{id:'demo',register(c){c.register({id:'a',area:'chat.empty',render:()=>S.nowhere?.()});if(Button)n.gone?.()}}";
+    let long = format!("{head}{}{tail}", body.repeat((1 << 20) / body.len()));
+    let info = look(&long);
+    assert_eq!((info.id.as_deref(), info.large), (Some("demo"), false));
+    assert!(look(&long.repeat(2)).large);
+    let engine = Engine::new(&long, r#"{"id":"demo"}"#).unwrap();
+    let frame = Frame::parse(engine.step("{}").unwrap().as_bytes()).unwrap();
+    assert_eq!(frame.errors, Vec::<String>::new());
+    assert!(["nowhere", "host.gone"].iter().all(|name| frame.missing.iter().any(|m| m == name)), "{:?}", frame.missing);
 }
 
 #[test]
@@ -219,9 +245,10 @@ fn form_and_sdk_controls_dispatch_to_their_handlers() {
     )
     .unwrap();
     let mut frame = Frame::parse(engine.step("{}").unwrap().as_bytes()).unwrap();
-    for (tag, label) in [("switch", "Enabled"), ("button", "Second"), ("button", "Save")] {
+    for (event, tag, label) in [("click", "switch", "Enabled"), ("change", "select", ""), ("click", "button", "Save")] {
         let id = find(frame.tree.as_ref().unwrap(), tag, label).unwrap().id;
-        frame = Frame::parse(engine.step(&json!({"kind":"click","id":id}).to_string()).unwrap().as_bytes()).unwrap();
+        let event = json!({"kind":event,"id":id,"value":"second"});
+        frame = Frame::parse(engine.step(&event.to_string()).unwrap().as_bytes()).unwrap();
     }
     assert_eq!(frame.storage.unwrap()["choice"], "second");
 }
