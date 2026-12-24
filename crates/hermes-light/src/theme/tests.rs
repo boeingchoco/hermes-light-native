@@ -200,3 +200,35 @@ fn two_skins_of_one_name_keep_their_own_colours_with_an_accent() {
     state.set_accent(&mut saved, None);
     assert_eq!(look(&state, &saved), (hex(0x300000), None));
 }
+
+#[test]
+fn a_late_theme_does_not_replace_a_later_choice() {
+    let theme =
+        |name: &str| from_text(&format!(r##"{{"name": "{name}", "colors": {{"editor.background": "#fff"}}}}"##));
+    let theme = |name: &str| theme(name).unwrap();
+    let (mut state, mut saved) = (State { place: Some(at("work")), ..State::default() }, Saved::default());
+    let here = || Some(at("work"));
+    let first = state.wish(here());
+    state.install(&mut saved, theme("first"), &first);
+    assert_eq!(look(&state, &saved), "vsc-first");
+
+    let late = state.wish(here());
+    state.pick(&mut saved, here().as_ref(), "ember");
+    state.install(&mut saved, theme("late"), &late);
+    assert_eq!((look(&state, &saved).as_str(), saved.installed.len()), ("ember", 2), "it is there, but not chosen");
+
+    let (slow, quick) = (state.wish(here()), state.wish(here()));
+    state.install(&mut saved, theme("quick"), &quick);
+    state.install(&mut saved, theme("slow"), &slow);
+    assert_eq!(look(&state, &saved), "vsc-quick", "asked for later");
+
+    let left = state.wish(here());
+    state.place = Some(at("play"));
+    state.pick(&mut saved, Some(&at("play")), "noir");
+    let play = state.wish(Some(at("work")));
+    for wish in [left, play] {
+        state.install(&mut saved, theme("elsewhere"), &wish);
+        assert_eq!(look(&state, &saved), "noir", "asked for in another profile");
+        assert_eq!(saved.picked(Some(&at("work"))), Some("vsc-quick"));
+    }
+}

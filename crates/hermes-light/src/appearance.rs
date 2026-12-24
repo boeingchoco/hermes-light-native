@@ -4,7 +4,7 @@ use crate::i18n::{self, Language, t, ta, tab};
 use crate::prefs::Env;
 use crate::server::{Server, explain};
 use crate::settings::{SIZES, choices, row, set_text_size, toggle};
-use crate::theme::{self, Appearance, Rgb, SWATCHES, Theme, Tokens};
+use crate::theme::{self, Appearance, Place, Rgb, SWATCHES, Theme, Tokens, Wish};
 use crate::ui::{Spinner, dot, follow_language, framed_button, icon, icon_button, visible_line};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -164,34 +164,37 @@ impl AppearancePage {
         theme::remove(name, cx);
     }
 
-    fn add(&mut self, theme: Option<Theme>, cx: &mut Context<Self>) {
-        self.preview = None;
-        self.problem = match theme {
-            None => Some(t("theme.unreadable").into()),
-            Some(theme) => {
-                theme::install(theme, theme::place(cx).as_ref(), cx);
-                None
-            }
-        };
-        cx.notify();
+    /// Ends what [`Self::read`] or [`Self::install`] began. The settings can be closed by now.
+    fn finish(this: &WeakEntity<Self>, theme: Result<Theme, String>, wish: &Wish, cx: &mut AsyncWindowContext) {
+        let problem = theme.map(|theme| cx.update(|_, cx| theme::install(theme, wish, cx))).err();
+        let seen = this.update(cx, |this, cx| {
+            this.preview = None;
+            this.problem = problem.clone();
+            cx.notify();
+        });
+        if let (Err(_), Some(problem)) = (seen, problem) {
+            warn(t("theme.title"), problem, cx);
+        }
     }
 
     fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
-        self.read(move || theme::from_text(&text?), window, cx);
+        self.read(move || theme::from_text(&text?), theme::place(cx), window, cx);
     }
 
     /// Reads a theme beside the window: it can be a large one, or no theme at all.
     fn read(
         &mut self,
         theme: impl FnOnce() -> Option<Theme> + Send + 'static,
+        place: Option<Place>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let wish = theme::wish(place, cx);
         let theme = cx.background_spawn(async move { theme() });
         cx.spawn_in(window, async move |this, cx| {
-            let theme = theme.await;
-            let _ = this.update(cx, |this, cx| this.add(theme, cx));
+            let theme = theme.await.ok_or_else(|| t("theme.unreadable").into());
+            Self::finish(&this, theme, &wish, cx);
         })
         .detach();
     }
@@ -203,10 +206,11 @@ impl AppearancePage {
             multiple: false,
             prompt: Some(t("theme.file").into()),
         });
+        let place = theme::place(cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| this.read(|| read_file(path), window, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.read(|| read_file(path), place, window, cx));
         })
         .detach();
     }
@@ -245,30 +249,23 @@ impl AppearancePage {
         self.problem = None;
         self.installing.push(id.clone());
         let (rt, place) = (Env::get(cx).rt.clone(), theme::place(cx));
+        let wish = theme::wish(place, cx);
         cx.spawn_in(window, async move |this, cx| {
             let package = marketplace::fetch(&rt, &id).await;
             let theme = cx.background_spawn(async move { package.map(|package| theme::from_package(&package)) }).await;
-            let problem = match theme {
-                Ok(Some(theme)) => {
-                    let _ = cx.update(|_, cx| theme::install(theme, place.as_ref(), cx));
-                    None
-                }
-                Ok(None) => Some(ta("theme.no_colors", &id)),
-                Err(error) => Some(refused(&error)),
+            let theme = match theme {
+                Ok(Some(theme)) => Ok(theme),
+                Ok(None) => Err(ta("theme.no_colors", &id)),
+                Err(error) => Err(refused(&error)),
             };
-            let seen = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.installing.retain(|other| *other != id);
                 // The name of the theme can be another one than its id, and it would be hidden.
-                if problem.is_none() && this.search.read(cx).value().trim() == id {
+                if theme.is_ok() && this.search.read(cx).value().trim() == id {
                     this.search.update(cx, |search, cx| search.set_value("", window, cx));
                 }
-                this.preview = None;
-                this.problem = problem.clone();
-                cx.notify();
             });
-            if let (Err(_), Some(problem)) = (seen, problem) {
-                warn(t("theme.title"), problem, cx);
-            }
+            Self::finish(&this, theme, &wish, cx);
         })
         .detach();
         cx.notify();

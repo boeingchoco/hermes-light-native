@@ -57,6 +57,12 @@ pub struct Place {
     pub profile: String,
 }
 
+/// A theme that is on its way.
+pub struct Wish {
+    place: Option<Place>,
+    turn: u64,
+}
+
 #[derive(Default)]
 struct State {
     /// What is on the screen. Nothing before there is a connection.
@@ -65,6 +71,8 @@ struct State {
     contributed: BTreeMap<String, Vec<Theme>>,
     /// Shown for a moment, in place of the chosen one.
     preview: Option<Theme>,
+    /// Goes up with every theme that is chosen or asked for.
+    turn: u64,
     /// What the servers said about their skins since the start, by connection and profile.
     heard: HashMap<String, sync::Heard>,
 }
@@ -116,6 +124,18 @@ impl State {
         self.hear(saved, &Place { connection: connection.to_owned(), profile }, payload, true)
     }
 
+    fn wish(&mut self, place: Option<Place>) -> Wish {
+        self.turn += 1;
+        Wish { place, turn: self.turn }
+    }
+
+    fn install(&mut self, saved: &mut Saved, theme: Theme, wish: &Wish) {
+        let name = saved.import(theme);
+        if self.turn == wish.turn && self.place == wish.place {
+            self.pick(saved, wish.place.as_ref(), &name);
+        }
+    }
+
     fn set_accent(&mut self, saved: &mut Saved, accent: Option<Rgb>) {
         let place = self.place.clone();
         let themes = Themes::new(saved, &self.contributed, place.as_ref());
@@ -132,6 +152,7 @@ impl State {
 
     fn pick(&mut self, saved: &mut Saved, place: Option<&Place>, name: &str) {
         self.preview = None;
+        self.turn += 1;
         saved.pick(place, name);
         saved.keep_contributed(&self.contributed);
         saved.drop_unused_accents();
@@ -236,11 +257,15 @@ pub fn set_accent(accent: Option<Rgb>, cx: &mut App) {
     });
 }
 
-/// Saves a theme of the user and changes `place` to it.
-pub fn install(theme: Theme, place: Option<&Place>, cx: &mut App) {
+/// The user asked for a theme that takes a while to come. `place` is where they were when they did.
+pub fn wish(place: Option<Place>, cx: &mut App) -> Wish {
+    cx.global_mut::<State>().wish(place)
+}
+
+/// Saves a theme of the user, and changes to it if that is still their last wish.
+pub fn install(theme: Theme, wish: &Wish, cx: &mut App) {
     change(cx, |state, saved| {
-        let name = saved.import(theme);
-        state.pick(saved, place, &name);
+        state.install(saved, theme, wish);
         true
     });
 }
