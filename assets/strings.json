@@ -2336,8 +2336,8 @@
   "이 컴퓨터에서 {A}을(를) 실행할까요?"
  ],
  "screen.trust": [
-  "Only run code you trust.\nIt sees the lists of your chats, projects, agents and scheduled jobs, with titles and folders, but not what was written in a chat. It can use its own part of the server and, after a click, change your draft. The operating system does not lock it in.\nSHA-256\n{A}",
-  "신뢰하는 코드만 실행하세요.\n이 플러그인은 채팅, 프로젝트, 에이전트, 예약 작업 목록을 제목과 폴더까지 볼 수 있어요. 채팅에 쓴 내용은 볼 수 없어요. 서버에 있는 자기 기능을 쓰고, 클릭한 뒤에는 초안을 바꿀 수 있어요. 운영체제 샌드박스는 없어요.\nSHA-256\n{A}"
+  "Only run code you trust.\nIt sees the lists of your chats, projects, agents and scheduled jobs, with names and folders. A name can be the first words of a message or a task. It cannot read the chats themselves. It can use its own part of the server and, after a click, change your draft. The operating system does not lock it in.\nSHA-256\n{A}",
+  "신뢰하는 코드만 실행하세요.\n이 플러그인은 채팅, 프로젝트, 에이전트, 예약 작업 목록을 이름과 폴더까지 볼 수 있어요. 메시지나 작업 지시의 첫 부분이 이름으로 쓰였다면 그 부분도 보여요. 채팅 내용은 읽을 수 없어요. 서버에 있는 자기 기능을 쓰고, 클릭한 뒤에는 초안을 바꿀 수 있어요. 운영체제 샌드박스는 없어요.\nSHA-256\n{A}"
  ],
  "screen.enable": [
   "Run plugin",
@@ -2352,8 +2352,8 @@
   "삭제"
  ],
  "screen.remove_note": [
-  "Move this app’s copy aside. Keep its data and the gateway package.",
-  "이 앱에 설치한 복사본만 별도로 옮겨요. 데이터와 게이트웨이 패키지는 유지돼요."
+  "Move this app’s copy aside. Its data stays for the same plugin from the same source, and so does the gateway package.",
+  "이 앱에 설치한 복사본만 별도로 옮겨요. 게이트웨이 패키지는 그대로 있고, 저장된 데이터는 같은 출처의 같은 플러그인을 다시 설치하면 쓸 수 있어요."
  ],
  "screen.changed": [
   "The code changed. Review it before turning it back on.",
@@ -2412,8 +2412,8 @@
   "선언한 권한 · {A}"
  ],
  "screen.auto": [
-  "This code will run on this computer, and the operating system does not lock it in. It sees the lists of your chats, projects, agents and scheduled jobs, but not what was written in a chat. It can use its own part of the server and edit your draft after a click. Only install plugins you trust.",
-  "이 코드는 운영체제 샌드박스 없이 이 컴퓨터에서 실행돼요. 채팅, 프로젝트, 에이전트, 예약 작업 목록을 볼 수 있지만 채팅에 쓴 내용은 볼 수 없어요. 서버에 있는 자기 기능을 쓰고 클릭한 뒤 초안을 바꿀 수 있어요. 신뢰하는 플러그인만 설치하세요."
+  "This code will run on this computer, and the operating system does not lock it in. It sees the lists of your chats, projects, agents and scheduled jobs with their names. A name can be the first words of a message or a task. It cannot read the chats themselves. It can use its own part of the server and edit your draft after a click. Only install plugins you trust.",
+  "이 코드는 운영체제 샌드박스 없이 이 컴퓨터에서 실행돼요. 채팅, 프로젝트, 에이전트, 예약 작업 목록을 이름과 함께 볼 수 있어요. 메시지나 작업 지시의 첫 부분이 이름으로 쓰였다면 그 부분도 보여요. 채팅 내용은 읽을 수 없어요. 서버에 있는 자기 기능을 쓰고 클릭한 뒤 초안을 바꿀 수 있어요. 신뢰하는 플러그인만 설치하세요."
  ],
  "screen.off": [
   "The screen will stay off until you enable it.",

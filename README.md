@@ -61,9 +61,10 @@ A screen found there starts off. Changed code needs your permission again. Run o
 A separate process protects the window from a stuck plugin. It has no operating system sandbox.
 
 The window draws the pages, panes, menus and dialogs of a plugin natively, with its own styles and the colours of your
-theme. A screen can add themes, pages in the sidebar, commands, settings, status chips and controls around the message box.
-Sending a message requires confirmation. An enabled plugin sees the lists of your chats, projects, agents and scheduled
-jobs, but not what was written. Opening a card shares the selected directive and session ID with its plugin.
+theme. A screen can add themes, pages in the sidebar, commands, settings, status chips and controls around the message
+box. Sending a message requires confirmation. An enabled plugin sees the lists of your chats, projects, agents and
+scheduled jobs with their names. It cannot read a chat, but a name can be the first words of one. Opening a card shares
+the selected directive and session ID with its plugin.
 
 There is no browser inside: video, sound, canvas, embedded web pages and pictures from the web do not work. The page about
 plugins lists what a plugin asked for and did not get.

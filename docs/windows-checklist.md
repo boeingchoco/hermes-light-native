@@ -56,6 +56,8 @@ To go through by hand on a real PC before a release. CI covers installing, start
 - [ ] End a test worker. The chat stays usable and the plugin stays stopped until Start again.
 - [ ] Close the app. Task Manager shows no plugin workers. The original desktop folder is untouched.
 - [ ] Open Plugins with Ctrl+Shift+P and commands with Ctrl+Shift+J. Toggle the theme with Ctrl+Shift+X.
+- [ ] With a sheet of Gallery open in a narrow window, open Plugins. The switches are not covered. Click a link in a plugin's
+      text: the app shows the address and asks before the browser opens.
 - [ ] With the Board fixture enabled, try Ctrl+Alt+D during Korean composition and again after committing the text.
       Only the second press opens Details. Check that closing the sheet returns to the same chat.
 - [ ] In the text field of the Gallery fixture, compose 한글 slowly and quickly. No letter is lost or doubled, although the

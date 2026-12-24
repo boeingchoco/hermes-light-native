@@ -76,7 +76,9 @@ on. Look at them in light, dark and Board Ocean, in both languages, in a window 
 
 While a page of Board covers a chat, let the mock model ask for an approval, on a gateway started with `manual`:
 `CALL(terminal)[{"command":"rm -rf /tmp/x"}]`. A bar above the page leads to the question. Ctrl+Shift+P shows the
-Plugins page above the page of Board.
+Plugins page above the page of Board. With `sleep 7` in a first `CALL` there is time to open the dialog or a menu of
+Planner before the approval comes: the approval must be seen at once, the dialog stays away, and a sheet or a menu comes
+back after the answer. In a window 800 px wide, Ctrl+Shift+P must hide the sheet of Gallery, and show its switch.
 
 With Reader enabled, a fresh draft should show New notebook. For a directive test use a throwaway mock
 reply containing `::note{title="Check the charts"}`. The text stays in the answer. Click the Reader

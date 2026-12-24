@@ -134,10 +134,11 @@ That lies in the data folder `store::desktop_home` finds: `HERMES_HOME` without 
 on Windows and `~/.hermes` elsewhere. A duplicate stays inactive. Settings remembers the source, folder name and
 SHA-256. Discovery reads bytes without evaluating them. Before starting a worker the app reads the source again and
 checks the digest. Switching profiles drops the workers. JSON storage is limited to 128 KiB (bytes of UTF-8) per plugin,
-connection and profile under `plugin-data`. The window's thread only keeps the newest values; `plugin_screens/values.rs`
-writes them beside it, at most twice a second, and once more when the app ends. When that fails the plugin goes on and
-its row says so. Plugin code cannot pick a filename. Settings and accessory views use the same React tree. Native fields
-belong to the window, keyed by worker and node.
+connection and profile under `plugin-data`. The values of an installed screen also belong to its repository and folder,
+so another project that takes a free name starts empty. The window's thread only keeps the newest values;
+`plugin_screens/values.rs` writes them beside it, at most twice a second, and once more when the app ends. When that
+fails the plugin goes on and its row says so. Plugin code cannot pick a filename. Settings and accessory views use the
+same React tree. Native fields belong to the window, keyed by worker and node.
 
 ### A page without a browser
 
@@ -145,18 +146,21 @@ The child runs React with a renderer of its own (`js/render.js`). The plugin get
 listeners and a measured box (`js/dom.js`), but only its own ones: there is no document of the app behind them. Timers,
 `localStorage`, `URL`, `crypto`, observers, `BroadcastChannel` and `Intl` for English and Korean are written for this
 (`js/window.js`, `js/intl.js`) and end with the plugin. What cannot work, such as `fetch` or `AudioContext`, is
-`undefined`, so a plugin that asks first finds its other way. An `Audio` refuses to play and a canvas has no context, as in
-a browser that does not know the format. The row of the plugin lists what it asked for and did not get, and the errors in
-it. Of the SDK there is what published plugins use. Views of the desktop app itself, portraits of agents, its colour
-arithmetic, the model catalogue and the web page in a frame are missing. Every contribution has an error boundary: when one throws, a note with the name of the plugin
-stands in its place and the others go on. The same holds for timers, listeners and promises.
+`undefined`, so a plugin that asks first finds its other way. An `Audio` refuses to play and a canvas has no context, as
+in a browser that does not know the format. The row of the plugin lists what it asked for and did not get, and the
+errors in it. Of the SDK there is what published plugins use. Views of the desktop app itself, portraits of agents, its
+colour arithmetic, the model catalogue and the web page in a frame are missing. Every contribution has an error
+boundary: when one throws, a note with the name of the plugin stands in its place and the others go on. The same holds
+for timers, listeners and promises.
 
 A frame is a tree of plain nodes. Styles come along as looks: the classes of an element, and what its inline style and
 the style sheets of the plugin (`js/sheet.js`: simple selectors, variables, `@media` widths, `:hover`) come to. The
 window turns both into one typed `Style` (`plugin_screens/style`). A utility class becomes the declarations it stands
 for and goes through the same parser, family by family instead of by a list of names. Unknown values are left out,
 numbers are bounded, colours follow the theme: the variables of the desktop app and the names of shadcn are read from
-`Tokens` at the time of drawing. Lucide and Codicon names map to the packaged icons, unknown ones to a neutral shape.
+`Tokens` at the time of drawing. The readers of lengths and colours call themselves for what stands in brackets, so
+`is_tame` bounds the length and the depth of every value first, whatever the worker has checked. Lucide and Codicon
+names map to the packaged icons, unknown ones to a neutral shape.
 
 These are approximations, not a layout engine for the web:
 
@@ -177,15 +181,20 @@ goes to the field first and leads out of the page the second time.
 ### What a plugin sees and may do
 
 The window tells a plugin its look (size, colours, language, theme names) and the facts of `host.state`: the connection,
-the profile, the ID, folder, model and token counts of the open chat, and whether it runs. Events arrive by name,
-without payload.
+the profile, the ID, folder, model and token counts of the open chat, and whether it runs. The chat counts only when it
+belongs to the agent in use, because the plugins of a new agent start before its chat is open. All of this goes into the
+start of every plugin, which has a limit of 1 MiB, so nothing in it may grow with what other plugins bring. Events
+arrive by name, without payload.
 
 `host.request` takes the reading methods in `hermes-client::lists`: the lists of chats, projects, agents, subagents and
 scheduled jobs, and `session.info` and `session.usage`. Each has a list of parameters with their types; an unknown one
-is refused. Each answer is built anew from a list of fields. Previews of messages, prompts of jobs, full goals of
-subagents and the text of chats are not among them. `session.usage` is answered from `session.info`, because gateways
-refuse the old name. `ping`, `gateway.ping` and a narrowed `model.options` work as well. The question before a plugin is
-switched on says that it sees these lists.
+is refused. Each answer is built anew from a list of fields. Previews of messages, prompts of jobs, paths of scripts and
+the text of chats are not among them. Names are, as the app shows them, and they can hold words of the user: the gateway
+names a chat after its first message until a model finds a title, and a job without a name after the first 50 characters
+of its prompt. Where the answer shows that, the ID of the job stands for its name. Of the goal of a subagent the first
+line is left, 120 characters at most. `session.usage` is answered from `session.info`, because gateways refuse the old
+name. `ping`, `gateway.ping` and a narrowed `model.options` work as well. The question before a plugin is switched on
+says that it sees these lists.
 
 A child can request JSON below its own plugin path. The client builds the path from checked segments, supplies
 the profile, caps writes at 64 KiB and replies at 256 KiB, and sends once, even on 401. The reply reaches the plugin
@@ -195,10 +204,16 @@ part anyway. Up to four requests of a plugin run at a time and ten start in a se
 `Event::cause` says what a frame answers. Only a click, a command, a key binding, a choice in a list or Enter in a field
 gives a plugin the centre, the sheet (`policy::place`) or a popup over the window (`Kept::take`). A right click gives it
 a menu. For everything else the plugin is told that its page is closed, and a popup is drawn in its place inside the
-surface of the plugin. While a plugin has a place, it may change what it shows there. Popups carry the name of their
-owner, close with Escape or a click beside them, and are not drawn while a question of the app is open. Clipboard
-writes, links, theme changes, opening a chat and starting one need a click as well, one of them per click. A link shows
-its address first. Notifications stay in the window. Worker generations fence asynchronous results.
+surface of the plugin. While a plugin has a place, it may change what it shows there. A popup is granted as what it was:
+a menu that becomes a dialog needs another click. Popups carry the name of their owner and close with Escape or a click
+beside them. Clipboard writes, links, theme changes, opening a chat and starting one need a click as well, one of them
+per click. A link shows its address first, also one in a text (`Screens::follow`). Notifications stay in the window.
+Worker generations fence asynchronous results.
+
+`Own` is what of the app has the window: the page about plugins, a question in the chat, or a dialog. Under the first two
+no sheet and no popup is drawn, and a click brings up none. Dialogs of plugins end, the rest comes back afterwards. A
+dialog of the app only hides popups, which GPUI draws last. The list of commands is one of the app and stays available on
+the page about plugins.
 
 The page about plugins lies above every route, so a plugin can always be switched off. A route covers the chat: a turn
 that ends below it stays unread, questions become notifications, and a bar above the route leads back to a chat that
