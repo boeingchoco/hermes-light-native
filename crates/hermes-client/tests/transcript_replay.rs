@@ -638,6 +638,66 @@ fn steps_that_are_stored_already_are_not_drawn_again() {
 }
 
 #[test]
+fn steps_that_say_the_same_words_are_told_apart() {
+    let call = |id: &str| json!([{"id": id, "function": {"name": "terminal", "arguments": "{\"command\":\"ls\"}"}}]);
+    let step = |n: i64| {
+        let id = format!("c{n}");
+        [
+            json!({"id": n * 2, "role": "assistant", "content": "다시 볼게", "tool_calls": call(&id)}),
+            json!({"id": n * 2 + 1, "role": "tool", "tool_call_id": id, "content": "ok"}),
+        ]
+    };
+    let user = json!({"id": 1, "role": "user", "content": "확인해 줘"});
+    let tool = |id: &str| {
+        [
+            e("tool.start", json!({"tool_id": id, "name": "terminal"})),
+            e("tool.complete", json!({"tool_id": id, "result": "ok"})),
+        ]
+    };
+    let delta = |segment: u64, offset: u64, text: &str| {
+        e("message.delta", json!({"segment": segment, "offset": offset, "text": text}))
+    };
+    let interim =
+        |segment: u64| e("message.interim", json!({"text": "다시 볼게", "already_streamed": true, "segment": segment}));
+    let start = e("message.start", json!({"turn_id": "t"}));
+    let load = |stored: &[Value], log: Vec<Value>| {
+        let mut s = Shadow::default();
+        let rows = [std::slice::from_ref(&user), stored].concat();
+        let log: Vec<_> = (1..)
+            .zip(log)
+            .map(|(seq, mut e)| {
+                e["seq"] = json!(seq);
+                e
+            })
+            .collect();
+        s.load(rows, &json!({"running": true, "last_sequence": log.len()}), &log);
+        s
+    };
+
+    // The second step runs and is not stored yet.
+    let log = [
+        vec![start.clone(), delta(0, 0, "다시 볼게"), interim(0)],
+        tool("c1").to_vec(),
+        vec![delta(1, 0, "다시 볼게"), interim(1)],
+        tool("c2")[..1].to_vec(),
+    ];
+    let s = load(&step(1), log.concat());
+    assert_eq!(s.texts(), ["다시 볼게", "다시 볼게"]);
+    assert_eq!(s.tools().len(), 2);
+
+    // The server seals the same words only once, so the third step goes on in the segment of the second.
+    let log = [
+        vec![start, delta(0, 0, "다시 볼게"), interim(0)],
+        tool("c1").to_vec(),
+        vec![delta(1, 0, "다시 볼게")],
+        tool("c2").to_vec(),
+        vec![delta(1, 5, "끝")],
+    ];
+    let s = load(&[step(1), step(2)].concat(), log.concat());
+    assert_eq!(s.texts(), ["다시 볼게", "다시 볼게", "끝"]);
+}
+
+#[test]
 fn what_the_server_could_not_store_stays_in_its_place() {
     let user = |id: i64, submission: &str, text: &str| json!({"id": id, "role": "user", "content": text, "display_metadata": {"submission_id": submission}});
     let first = vec![user(1, "a", "첫 질문"), json!({"id": 2, "role": "assistant", "content": "첫 답"})];

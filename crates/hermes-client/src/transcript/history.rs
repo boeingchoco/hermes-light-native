@@ -53,14 +53,23 @@ impl Transcript {
         let calls: HashSet<_> = calls.filter_map(|c| field(c, "id").or_else(|| field(c, "call_id"))).collect();
         let texts = turn.iter().filter(|r| r["role"] == "assistant").filter_map(|r| field(r, "content"));
         let texts: HashSet<_> = texts.map(str::trim).collect();
-        let is_stored = |e: &&Value| match field(e, "type") {
+        let call_is_stored = |e: &&Value| match field(e, "type") {
             Some("tool.start" | "tool.complete") => {
-                field(&e["payload"], "tool_id").is_some_and(|id| calls.contains(id))
+                Some(field(&e["payload"], "tool_id").is_some_and(|id| calls.contains(id)))
             }
-            Some("message.interim") => field(&e["payload"], "text").is_some_and(|text| texts.contains(text.trim())),
-            _ => false,
+            _ => None,
         };
-        let stored = log.iter().rposition(is_stored);
+        let is_stored = |i: &usize| {
+            let e = log[*i];
+            if e["type"] != "message.interim" {
+                return call_is_stored(&e) == Some(true);
+            }
+            // Two steps can say the same words. The calls behind them tell which one this is.
+            let step = log[i + 1..].iter().take_while(|e| e["type"] != "message.interim");
+            let by_words = || field(&e["payload"], "text").is_some_and(|text| texts.contains(text.trim()));
+            step.filter_map(call_is_stored).next().unwrap_or_else(by_words)
+        };
+        let stored = (0..log.len()).rev().find(is_stored);
         let tools: HashMap<_, _> = self
             .rows
             .iter()
@@ -77,7 +86,8 @@ impl Transcript {
             let seq = e["seq"].as_u64().unwrap_or_default();
             match field(e, "type") {
                 Some("session.info") if is_covered(e) => {}
-                Some("message.delta" | "reasoning.delta" | "message.interim") if done => {
+                Some(kind @ ("message.delta" | "reasoning.delta" | "message.interim")) if done => {
+                    self.turn.skip(kind, &e["payload"]);
                     self.seq = self.seq.max(seq);
                 }
                 Some("message.start") if done => {

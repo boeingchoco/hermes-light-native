@@ -28,6 +28,22 @@ impl Turn {
         self.tools.extend(tools.iter().map(|(call, row)| (call.clone(), *row)));
     }
 
+    /// Moves past text that has its row already. The next piece goes on from there.
+    pub fn skip(&mut self, kind: &str, p: &Value) {
+        match kind {
+            "message.delta" => drop(self.chunk(p)),
+            "message.interim" => self.seal(number(p, "segment", self.segment).unwrap_or(self.segment)),
+            _ => {}
+        }
+        self.gap = false;
+    }
+
+    fn seal(&mut self, segment: u64) {
+        self.segment = segment.saturating_add(1);
+        self.end = 0;
+        self.gap = false;
+    }
+
     fn chunk(&mut self, p: &Value) -> Option<String> {
         let s = field(p, "text")?;
         let segment = number(p, "segment", self.segment)?;
@@ -246,9 +262,7 @@ impl Transcript {
                 self.turn.text = None;
                 self.turn.reasoning = None;
                 self.turn.steered |= p["text"] == "";
-                self.turn.segment = segment.saturating_add(1);
-                self.turn.end = 0;
-                self.turn.gap = false;
+                self.turn.seal(segment);
             }
             "tool.start" | "tool.complete" => self.tool(p, kind == "tool.complete", out),
             _ => {}
