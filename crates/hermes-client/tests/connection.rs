@@ -436,6 +436,32 @@ async fn an_open_chat_goes_on_when_a_reload_is_given_up() {
 }
 
 #[tokio::test]
+async fn an_open_chat_is_not_disturbed_under_an_old_id() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events, mut socket) = chat_open(&mut gateway).await;
+    let running = |seq| with(snapshot("chat", seq), "running", json!(true));
+    // Before the snapshot.
+    let old = open(&client, "old");
+    let resume = socket.request("session.resume").await;
+    give_up(old).await;
+    socket.answer(&resume, running(5)).await;
+    socket.silent().await;
+    socket.event(event("chat", 6)).await;
+    assert_eq!(events.chat().await, "chat 6");
+
+    // While the log is read. The view of the chat has missed what is in there.
+    let old = open(&client, "old");
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, running(6)).await;
+    let since = socket.request("session.events.since").await;
+    give_up(old).await;
+    socket.event(event("chat", 7)).await;
+    socket.answer(&since, log(vec![event("chat", 7)], 7)).await;
+    assert_eq!(events.chat().await, "chat resync");
+    events.silent().await;
+}
+
+#[tokio::test]
 async fn a_message_still_goes_out_when_the_open_before_it_is_given_up() {
     let mut gateway = Gateway::start().await;
     let (client, mut events) = gateway.client();
