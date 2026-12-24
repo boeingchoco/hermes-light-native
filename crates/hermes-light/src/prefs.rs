@@ -4,6 +4,7 @@ use crate::{i18n::Language, theme::Appearance};
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -121,13 +122,34 @@ pub fn load(dir: &Path) -> Prefs {
 
 /// `%APPDATA%\HermesLightNative`, or `$HERMES_LIGHT_DATA` when set.
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("HERMES_LIGHT_DATA") {
-        return dir.into();
+    folder(|name| std::env::var_os(name))
+}
+
+fn folder(variable: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    // An empty variable would put the files into whatever folder the app started in.
+    let set = |name| variable(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(dir) = set("HERMES_LIGHT_DATA") {
+        return dir;
     }
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
-        .map(PathBuf::from)
+    let base = set("APPDATA")
+        .or_else(|| set("XDG_CONFIG_HOME"))
         .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
         .unwrap_or_else(std::env::temp_dir);
     base.join("HermesLightNative")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn an_empty_variable_is_not_a_folder() {
+        let folder = |set: &'static [(&str, &str)]| {
+            folder(|name| set.iter().find(|(key, _)| *key == name).map(|(_, value)| value.into()))
+        };
+        assert_eq!(folder(&[("HERMES_LIGHT_DATA", "/data"), ("APPDATA", "/app")]), Path::new("/data"));
+        assert_eq!(folder(&[("HERMES_LIGHT_DATA", ""), ("APPDATA", "/app")]), Path::new("/app/HermesLightNative"));
+        assert_eq!(folder(&[("APPDATA", ""), ("XDG_CONFIG_HOME", "/xdg")]), Path::new("/xdg/HermesLightNative"));
+    }
 }

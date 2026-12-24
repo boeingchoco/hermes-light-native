@@ -6,6 +6,7 @@ mod chat;
 mod composer;
 mod connect;
 mod dialogs;
+mod fatal;
 mod i18n;
 mod log_file;
 mod model_menu;
@@ -27,6 +28,7 @@ use connect::{Connect, ConnectEvent};
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use hermes_client::store::{Connection, Store};
+use i18n::{ta, tab};
 use prefs::Env;
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -217,59 +219,77 @@ fn load_fonts(cx: &App) -> Result<()> {
 
 fn main() {
     let dir = prefs::data_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    log_file::start(&dir);
+    let prefs = prefs::load(&dir);
+    i18n::set_language(prefs.language);
+    // First of all: a second start must not touch the files of the running copy.
     #[cfg(windows)]
-    let Some(mut show) = single::claim() else { return };
-    let rt = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("net")
-        .enable_all()
-        .build()
-        .expect("the network runtime starts");
+    let mut show = match single::claim(&dir) {
+        single::Claim::First(show) => show,
+        single::Claim::Shown => return,
+        single::Claim::Stuck => fatal::quit(i18n::t("start.stuck")),
+    };
+    log_file::start(&dir);
     let store = match Store::open(&dir) {
         Ok(store) => Arc::new(store),
-        Err(error) => {
-            log::error!("cannot open the saved connections: {error}");
-            return;
-        }
+        Err(error) => fatal::quit(&tab("start.no_store", error, dir.display())),
     };
-    let handle = rt.handle().clone();
-    gpui_kit::application().with_assets(ui::AppAssets).run(move |cx| {
-        cx.set_app_identity("HermesLightNative", "Hermes Light Native");
-        if let Err(error) = load_fonts(cx) {
-            log::error!("cannot load the fonts: {error}");
-        }
-        gpui_kit::init(cx);
-        actions::bind(cx);
-        let prefs = prefs::load(&dir);
-        i18n::set_language(prefs.language);
-        theme::apply(prefs.appearance, prefs.text_size, cx);
-        let options = window_options(&prefs, cx);
-        cx.set_global(Env { rt: handle, dir, prefs });
-        gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(store, window, cx)))
-            .detach_and_log_err(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                // Later: the closed chats still hand over their drafts.
-                cx.defer(|cx| {
-                    prefs::save_now(cx);
-                    cx.quit();
-                });
+    let start = move || {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("net")
+            .enable_all()
+            .build()
+            .expect("the network runtime starts");
+        let handle = rt.handle().clone();
+        gpui_kit::application().with_assets(ui::AppAssets).run(move |cx| {
+            cx.set_app_identity("HermesLightNative", "Hermes Light Native");
+            if let Err(error) = load_fonts(cx) {
+                log::error!("cannot load the fonts: {error}");
             }
-        })
-        .detach();
-        #[cfg(windows)]
-        cx.spawn(async move |cx| {
-            while show.recv().await.is_some() {
-                cx.update(|cx| {
-                    for window in cx.windows() {
-                        let _ = window.update(cx, |_, window, _| window.activate_window());
+            gpui_kit::init(cx);
+            actions::bind(cx);
+            theme::apply(prefs.appearance, prefs.text_size, cx);
+            let options = window_options(&prefs, cx);
+            cx.set_global(Env { rt: handle, dir, prefs });
+            let window = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(store, window, cx)));
+            cx.spawn(async move |_| {
+                if let Err(error) = window.await {
+                    fatal::quit(&ta("start.no_window", format!("{error:#}")));
+                }
+            })
+            .detach();
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    // Later: the closed chats still hand over their drafts.
+                    cx.defer(|cx| {
+                        prefs::save_now(cx);
+                        cx.quit();
+                    });
+                }
+            })
+            .detach();
+            #[cfg(windows)]
+            cx.spawn(async move |cx| {
+                while show.next().await {
+                    let shown = cx.update(|cx| {
+                        let mut shown = false;
+                        for window in cx.windows() {
+                            shown |= window.update(cx, |_, window, _| window.activate_window()).is_ok();
+                        }
+                        shown
+                    });
+                    if shown {
+                        show.done();
                     }
-                });
-            }
-        })
-        .detach();
-        cx.activate(true);
-    });
+                }
+            })
+            .detach();
+            cx.activate(true);
+        });
+    };
+    // Without a usable graphics device GPUI panics before there is a window.
+    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start)) {
+        let text = panic.downcast_ref::<String>().map(String::as_str).or(panic.downcast_ref::<&str>().copied());
+        fatal::quit(&ta("start.no_window", text.unwrap_or_default()));
+    }
 }
