@@ -273,4 +273,5 @@ fn shape_properties_survive_reconciliation() {
     .unwrap();
     assert_eq!(find(&root, "path", "M4 43").unwrap().props["strokeWidth"], 3);
     assert!(find(&root, "svg", "0 0 160 56").is_some());
+    assert!(find(&root, "img", "data:image/png;base64,").is_some());
 }

@@ -213,7 +213,7 @@ impl Screens {
         if tag == "popover" {
             return div().into_any_element();
         }
-        if tag == "svg"
+        if matches!(tag, "svg" | "img")
             && let Some(view) = media::element(n, tk.text.into())
         {
             return view;

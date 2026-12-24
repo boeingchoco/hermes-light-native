@@ -28,9 +28,47 @@ struct Picture {
 }
 
 pub(super) fn element(node: &Node, ink: Rgba) -> Option<AnyElement> {
-    let pic = svg(node, u32::from(ink) >> 8)?;
+    let pic = match node.tag.as_str() {
+        "svg" => svg(node, u32::from(ink) >> 8)?,
+        "img" => raster(node)?,
+        _ => return None,
+    };
     let data = Arc::new(Image::from_bytes(pic.format, pic.bytes));
     Some(img(data).w(px(pic.width)).h(px(pic.height)).into_any_element())
+}
+
+fn raster(n: &Node) -> Option<Picture> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use std::io::Cursor;
+    let src = prop(n, "src");
+    if src.len() > 128 * 1024 {
+        return None;
+    }
+    let (mime, body) = src.split_once(',')?;
+    let (kind, format) = match mime {
+        "data:image/png;base64" => (image::ImageFormat::Png, ImageFormat::Png),
+        "data:image/jpeg;base64" => (image::ImageFormat::Jpeg, ImageFormat::Jpeg),
+        _ => return None,
+    };
+    let bytes = STANDARD.decode(body).ok()?;
+    if image::guess_format(&bytes).ok()? != kind {
+        return None;
+    }
+    let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), kind);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(8 << 20);
+    limits.max_image_width = Some(1024);
+    limits.max_image_height = Some(1024);
+    reader.limits(limits);
+    let (w, h) = reader.into_dimensions().ok()?;
+    if !(1..=1024).contains(&w) || !(1..=1024).contains(&h) || w * h > 512 * 512 {
+        return None;
+    }
+    let (w, h) = (w as f32, h as f32);
+    let scale = (384. / w).min(240. / h).min(1.);
+    let width = dimension(n, "width", w * scale, 384.);
+    let height = dimension(n, "height", h * width / w, 240.);
+    Some(Picture { bytes, width, height, format })
 }
 
 fn dimension(n: &Node, key: &str, default: f32, max: f32) -> f32 {
@@ -175,5 +213,45 @@ mod tests {
         }
         trim(&mut root, &mut 12);
         assert_eq!(root.children.iter().filter(|n| n.tag == "svg").count(), 12);
+    }
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::raster;
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use hermes_plugin_host::Node;
+    use std::io::Cursor;
+
+    #[test]
+    fn only_bounded_embedded_pictures_of_the_declared_type() {
+        let picture = |src: String| {
+            let mut props = serde_json::Map::new();
+            props.insert("src".into(), src.into());
+            raster(&Node { id: 1, tag: "img".into(), children: vec![], props })
+        };
+        for url in [
+            "file:///etc/hosts",
+            "https://example.org/a",
+            "data:image/svg+xml;base64,AA==",
+            "data:image/png;base64,notvalid",
+            "../picture.png",
+        ] {
+            assert!(picture(url.to_owned()).is_none());
+        }
+        for (mime, fmt) in [("png", image::ImageFormat::Png), ("jpeg", image::ImageFormat::Jpeg)] {
+            let encode = |w| {
+                let mut out = Cursor::new(Vec::new());
+                image::RgbImage::new(w, 4).write_to(&mut out, fmt).unwrap();
+                STANDARD.encode(out.into_inner())
+            };
+            let data = encode(6);
+            let pic = picture(format!("data:image/{mime};base64,{data}")).unwrap();
+            assert_eq!((pic.width, pic.height), (6., 4.));
+            let wrong = if mime == "png" { "jpeg" } else { "png" };
+            assert!(picture(format!("data:image/{wrong};base64,{data}")).is_none());
+            assert!(picture(format!("data:image/{mime};base64,{}", encode(2048))).is_none());
+            assert!(picture(format!("data:image/{mime};base64,{data}{}", "A".repeat(200000))).is_none());
+        }
     }
 }

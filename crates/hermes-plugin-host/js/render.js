@@ -47,6 +47,14 @@ function tree(n,d=0,form=null,select=null){
  const p=n.props, out={id:n.id,tag:n.tag,children:[]}
  for(const k of ["ticket","theme","defaults","keywords","path","area","name","order","checked","text",'value','className','placeholder','type','disabled','title','aria-label','aria-pressed','style','selected'])
   if(p[k]!=null)out[k]=p[k]
+ if(n.tag==='img'){
+   out.alt=p.alt
+   if(typeof p.src==='string'&&p.src.length<=131072&&/^data:image\/(png|jpeg);base64,/.test(p.src)){
+     out.src=p.src
+     out.width=p.width
+     out.height=p.height
+   }else missing('img')
+ }
  if(["svg","g","line","path","circle","ellipse","polyline","polygon","rect"].includes(n.tag)){
    for(const k of ["x","y","x1","x2","y1","y2","cx","cy","rx","ry","r","width","height","opacity","fill","stroke","strokeWidth","d","points","viewBox"])
      if(p[k]!=null) out[k]=p[k]

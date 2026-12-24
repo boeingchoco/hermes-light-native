@@ -155,3 +155,7 @@ Parsing skips fenced blocks and lines containing backticks, and caps bodies at 2
 The native renderer reconstructs SVG from basic geometry, numeric coordinates, bounded path data and flat
 paint values. Current colour follows the active theme. No plugin XML or external references reach the SVG
 loader. A frame may show at most twelve pictures.
+
+An image must be an embedded PNG or JPEG. Its media type must match its bytes. The app checks the encoded
+length (128 KiB), dimensions (1024 per axis) and pixel count (262144) before handing it to GPUI.
+The renderer cannot retrieve a file or fetch a URL supplied as an image source.

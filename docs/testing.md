@@ -67,3 +67,6 @@ Enable the Writer fixture. Click Draft, then Insert. Check the two paragraphs. R
 With Reader enabled, a fresh draft should show New notebook. For a directive test use a throwaway mock
 reply containing `::note{title="Check the charts"}`. The text stays in the answer. Click the Reader
 button to see the note below it. A user message containing the same text must have no such button.
+
+Enable Chart in a fresh chat. Its trend line and endpoint use SVG geometry. The four-colour square is a
+small embedded PNG. Switch modes and check that the baseline follows the text colour.
