@@ -750,10 +750,11 @@ impl Driver {
         let key = SessionKey { profile, id: id.clone() };
         let cursor = position(&snapshot);
         let opened = Opened { key: key.clone(), replay: Vec::new(), last_seq: cursor.seq, snapshot };
-        let subscription = subscription(&opened.snapshot);
         self.shared.raise_generation(&id, opened.snapshot["execution_generation"].as_i64());
         self.shown.extend(request_ids(&opened.snapshot["open_requests"]).map(|request| (request, id.clone())));
-        self.sessions.insert(id, Session { key, subscription, cursor, sync: None });
+        // A repeated request is answered with the same chat. When it is open already, its events went on.
+        let new = || Session { key, subscription: String::new(), cursor, sync: None };
+        self.sessions.entry(id).or_insert_with(new).subscription = subscription(&opened.snapshot);
         opened
     }
 

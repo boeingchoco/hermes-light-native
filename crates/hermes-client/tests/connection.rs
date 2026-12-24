@@ -2,7 +2,7 @@
 mod gateway;
 
 use gateway::{Events, Gateway, Socket, cancel, cut_log, done, event, log, question, reason, snapshot};
-use hermes_client::api::Opened;
+use hermes_client::api::{NewSession, Opened};
 use hermes_client::model::SessionKey;
 use hermes_client::{Client, ConnState, Result};
 use serde_json::{Value, json};
@@ -16,6 +16,11 @@ fn key(id: &str) -> SessionKey {
 fn open(client: &Client, id: &str) -> JoinHandle<Result<Opened>> {
     let (client, key) = (client.clone(), key(id));
     tokio::spawn(async move { client.open(&key).await })
+}
+
+fn create(client: &Client, new: &NewSession) -> JoinHandle<Result<Opened>> {
+    let (client, new) = (client.clone(), new.clone());
+    tokio::spawn(async move { client.create(new).await })
 }
 
 fn say_yes(client: &Client, id: &'static str) -> JoinHandle<Result<()>> {
@@ -303,5 +308,28 @@ async fn a_chat_that_was_closed_too_early_is_left_under_its_new_id() {
     client.close(&key("chat"));
     settle().await;
     socket.answer(&resume, snapshot("tip", 5)).await;
+    socket.silent().await;
+}
+
+// ---- callers that give up ----
+
+#[tokio::test]
+async fn a_repeated_create_does_not_reset_the_chat() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    let new = NewSession::new("work");
+    let (first, second) = (create(&client, &new), create(&client, &new));
+    let requests = [socket.request("session.create").await, socket.request("session.create").await];
+    socket.answer(&requests[0], snapshot("chat", 0)).await;
+    socket.event(event("chat", 1)).await;
+    socket.event(event("chat", 2)).await;
+    socket.answer(&requests[1], snapshot("chat", 0)).await;
+    socket.event(event("chat", 3)).await;
+    assert_eq!(done(first).await.unwrap().key, key("chat"));
+    assert_eq!(done(second).await.unwrap().key, key("chat"));
+    for seq in 1..=3 {
+        assert_eq!(events.chat().await, format!("chat {seq}"));
+    }
     socket.silent().await;
 }
