@@ -35,8 +35,9 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_LANGUAGE "Korean"
+; The first one is for a Windows in any other language.
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Korean"
 
 LangString NeedWin10 ${LANG_KOREAN} "Windows 10 버전 1903 이상(64비트)이 필요합니다."
 LangString NeedWin10 ${LANG_ENGLISH} "Windows 10 version 1903 or later (64-bit) is required."
@@ -112,9 +113,12 @@ Section "Uninstall"
   Delete "$INSTDIR\icon.png"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\licenses"
+  ; Windows keeps the folder that a program works in.
+  SetOutPath "$TEMP"
   RMDir "$INSTDIR"
   WinShell::UninstShortcut "$SMPROGRAMS\${APP_NAME}.lnk"
   WinShell::UninstShortcut "$DESKTOP\${APP_NAME}.lnk"
+  WinShell::UninstAppUserModelId "${APP_ID}"
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   DeleteRegKey HKCU "${UNINST_KEY}"
