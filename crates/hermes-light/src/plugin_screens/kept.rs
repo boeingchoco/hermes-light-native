@@ -81,8 +81,9 @@ pub(super) struct Kept {
 }
 
 impl Kept {
-    /// Takes what comes with a picture and forgets the elements that are gone. Returns those that are there.
-    pub fn take(&mut self, tree: &Node, frame: &mut Frame) -> HashSet<u32> {
+    /// Takes what comes with a picture and forgets the elements that are gone. Returns those that are there, and the
+    /// popups that the user asked for in vain, because the window is not `free` for them.
+    pub fn take(&mut self, tree: &Node, frame: &mut Frame, free: bool) -> (HashSet<u32>, Vec<u32>) {
         fn walk(n: &Node, ids: &mut HashSet<u32>, popups: &mut HashMap<u32, Popup>) {
             ids.insert(n.id);
             if n.tag == "popover" {
@@ -106,8 +107,14 @@ impl Kept {
         self.raised.retain(|id, kind| popups.get(id) == Some(kind));
         // A right click brings up a menu, but nothing that stands in the middle of the window.
         let may = |kind| self.cause == Cause::Choice || self.cause == Cause::Menu && kind == Popup::Menu;
-        self.raised.extend(popups.into_iter().filter(|(_, kind)| may(*kind)));
-        ids
+        popups.retain(|id, kind| may(*kind) && !self.raised.contains_key(id));
+        let mut refused = Vec::new();
+        if free {
+            self.raised.extend(popups);
+        } else {
+            refused.extend(popups.into_keys());
+        }
+        (ids, refused)
     }
 
     /// Reads each look once per picture, theme and size of the window.
@@ -139,7 +146,7 @@ mod tests {
         let after = |kept: &mut Kept, event: Event| {
             let mut frame = Frame::default();
             frame.cause = event.cause();
-            kept.take(&tree, &mut frame);
+            kept.take(&tree, &mut frame, true);
             let mut raised: Vec<_> = kept.raised.keys().copied().collect();
             raised.sort();
             raised
@@ -178,6 +185,26 @@ mod tests {
     }
 
     #[test]
+    fn nothing_new_comes_up_while_the_app_has_the_window() {
+        let popup = |id: u32, kind: &str| json!({"id": id, "tag": "popover", "kind": kind});
+        let take = |kept: &mut Kept, all: &[Value], event: Event, free: bool| {
+            let tree: Node = serde_json::from_value(json!({"id": 1, "tag": "root", "children": all})).unwrap();
+            let mut frame = Frame::default();
+            frame.cause = event.cause();
+            kept.take(&tree, &mut frame, free).1
+        };
+        let click = || Event::Click { id: 9, count: 1 };
+        let mut kept = Kept::default();
+        assert!(take(&mut kept, &[popup(2, "popover")], click(), true).is_empty());
+        let both = [popup(2, "popover"), popup(3, "dialog")];
+        assert_eq!(take(&mut kept, &both, click(), false), [3], "the plugin hears that it is not there");
+        assert_eq!(kept.raised, [(2, Popup::Card)].into(), "what was up may come back");
+        assert!(take(&mut kept, &both, Event::Tick, false).is_empty(), "it hears it once");
+        assert!(take(&mut kept, &both, Event::Tick, true).is_empty());
+        assert_eq!(kept.raised, [(2, Popup::Card)].into(), "and nothing comes up late");
+    }
+
+    #[test]
     fn a_menu_that_becomes_a_dialog_needs_another_click() {
         let mut kept = Kept::default();
         let mut raised = |kind: &str, event: Event| {
@@ -185,7 +212,7 @@ mod tests {
             let tree: Node = serde_json::from_value(json!({"id": 1, "tag": "root", "children": [popup]})).unwrap();
             let mut frame = Frame::default();
             frame.cause = event.cause();
-            kept.take(&tree, &mut frame);
+            kept.take(&tree, &mut frame, true);
             kept.raised.get(&2).copied()
         };
         assert_eq!(raised("menu", Event::Menu { id: 9 }), Some(Popup::Menu));

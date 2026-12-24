@@ -19,7 +19,8 @@ impl Screens {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        if window.has_active_dialog(cx) {
+        // A dialog can have come up since the last look at the window.
+        if self.own.is_some() || window.has_active_dialog(cx) {
             return Empty.into_any_element();
         }
         let raised = self.rows[i].kept.raised.contains_key(&n.id);
@@ -116,6 +117,21 @@ impl Screens {
         cx.notify();
     }
 
+    /// A dialog would come back over whatever the user does next, so it ends when the app needs the window. Menus and
+    /// cards only wait.
+    pub(super) fn leave_dialogs(&mut self, cx: &mut Context<Self>) {
+        if !self.held() {
+            return;
+        }
+        for i in 0..self.rows.len() {
+            let all = self.rows[i].kept.raised.iter();
+            let dialogs: Vec<_> = all.filter(|(_, kind)| **kind == Popup::Dialog).map(|(id, _)| *id).collect();
+            for id in dialogs {
+                self.leave(i, id, cx)
+            }
+        }
+    }
+
     /// Escape closes the popup that came last.
     pub(super) fn leave_last(&mut self, cx: &mut Context<Self>) -> bool {
         let open = self.rows.iter().enumerate().find_map(|(i, row)| Some((i, *row.kept.raised.keys().max()?)));
@@ -145,7 +161,7 @@ impl Screens {
                 let row = &self.rows[i];
                 let Some(root) = row.root.clone() else { continue };
                 let name = SharedString::from(row.item.name.clone());
-                let quiet = row.kept.raised.is_empty();
+                let quiet = self.own.is_some() || row.kept.raised.is_empty();
                 for n in root.children.iter().filter(|n| prop(n, "area") == area && !n.children.is_empty()) {
                     let view = self.contents(i, n, &Default::default(), around, window, cx);
                     let tip = name.clone();

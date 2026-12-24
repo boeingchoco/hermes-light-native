@@ -3,7 +3,7 @@
 use crate::actions::*;
 use crate::chat::{Chat, ChatEvent, Unsent};
 use crate::i18n::{t, ta, tab};
-use crate::plugin_screens::{Opened, Screens};
+use crate::plugin_screens::{Opened, Own, Screens};
 use crate::plugins::{PluginPage, PluginStore};
 use crate::prefs::{Env, Notify, Prefs};
 use crate::server::Server;
@@ -1184,7 +1184,8 @@ impl Render for Workspace {
             });
         }
         let front = self.front(cx);
-        self.screens.update(cx, |screens, cx| screens.sync(front, window, cx));
+        let own = Own::of(self.page.is_some(), front.waiting, window.has_active_dialog(cx));
+        self.screens.update(cx, |screens, cx| screens.sync(front, own, window, cx));
         v_flex()
             .size_full()
             .key_context("Workspace")

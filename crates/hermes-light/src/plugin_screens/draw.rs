@@ -987,17 +987,21 @@ impl Screens {
             .label(if label.is_empty() { "…".into() } else { label })
             .when(!name.is_empty(), |b| b.accessibility_label(name))
             .dropdown_caret(true)
-            .disabled(flag(n, "disabled"))
-            .dropdown_menu(move |menu, _, _| {
-                options.iter().fold(menu.scrollable(true), |menu, (value, label, off)| {
-                    let (this, value) = (this.clone(), value.clone());
-                    let item = PopupMenuItem::new(label.clone()).checked(value == now).disabled(*off);
-                    menu.item(item.on_click(move |_, _, cx| {
-                        let value = Value::String(value.clone());
-                        let _ = this.update(cx, |s, _| s.rows[i].send(Event::Pick { id, value }));
-                    }))
-                })
-            });
+            .disabled(flag(n, "disabled") || self.held());
+        if self.held() {
+            // Without its list. One that is open goes away with this.
+            return frame.child(button).into_any_element();
+        }
+        let button = button.dropdown_menu(move |menu, _, _| {
+            options.iter().fold(menu.scrollable(true), |menu, (value, label, off)| {
+                let (this, value) = (this.clone(), value.clone());
+                let item = PopupMenuItem::new(label.clone()).checked(value == now).disabled(*off);
+                menu.item(item.on_click(move |_, _, cx| {
+                    let value = Value::String(value.clone());
+                    let _ = this.update(cx, |s, _| s.rows[i].send(Event::Pick { id, value }));
+                }))
+            })
+        });
         frame.child(button).into_any_element()
     }
 

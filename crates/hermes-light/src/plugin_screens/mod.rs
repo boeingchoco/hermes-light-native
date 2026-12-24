@@ -19,7 +19,7 @@ mod text;
 mod values;
 mod view;
 pub(crate) use icons::PluginIcons;
-pub(crate) use view::Front;
+pub(crate) use view::{Front, Own};
 
 use crate::{
     dialogs,
@@ -144,6 +144,8 @@ pub struct Screens {
     server: Entity<Server>,
     profile: String,
     front: Front,
+    /// Sheets and popups of plugins wait while it is there.
+    own: Option<Own>,
     /// The newest look of the window, which a plugin is launched with.
     seen: Value,
     loading: Option<Task<()>>,
@@ -207,6 +209,7 @@ impl Screens {
             palette: None,
             rows: Vec::new(),
             front: Front::default(),
+            own: None,
             seen: Default::default(),
             server,
             profile,
@@ -378,10 +381,13 @@ impl Screens {
         let drawn = frame.tree.is_some();
         if let Some(mut root) = frame.tree.take() {
             media::trim(&mut root, &mut 200);
-            let alive = row.kept.take(&root, &mut frame);
+            let (alive, refused) = row.kept.take(&root, &mut frame, self.own.is_none());
             row.pictures.trim(&alive, cx);
             crate::theme::contribute(&row.item.name, themes(&root), cx);
             row.root = Some(Rc::new(root));
+            for id in refused {
+                row.send(Event::Leave { id });
+            }
             cx.notify();
         }
         let asked = frame.cause == Cause::Choice;

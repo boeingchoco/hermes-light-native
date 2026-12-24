@@ -20,6 +20,25 @@ pub(crate) struct Front {
     pub usage: Option<hermes_client::model::Usage>,
 }
 
+/// What of the app has the window. Plugins lay nothing over it, whatever the user clicks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Own {
+    /// The page on which plugins are switched off.
+    Plugins,
+    /// An approval or another question in the chat.
+    Question,
+    /// It stands above the whole window, so only popups, which are drawn last, could cover it.
+    Dialog,
+}
+
+impl Own {
+    pub(crate) fn of(plugins: bool, question: bool, dialog: bool) -> Option<Self> {
+        [(plugins, Self::Plugins), (question, Self::Question), (dialog, Self::Dialog)]
+            .into_iter()
+            .find_map(|(open, own)| open.then_some(own))
+    }
+}
+
 /// The words that the parts of the SDK show by themselves.
 fn words() -> Value {
     json!({
@@ -61,14 +80,21 @@ impl Screens {
         })
     }
 
+    /// Whether something of the app must be seen that a plugin could cover. A dialog is safe from sheets.
+    pub(super) fn held(&self) -> bool {
+        matches!(self.own, Some(Own::Plugins | Own::Question))
+    }
+
     pub(super) fn facts(&self, cx: &App) -> Value {
         let server = self.server.read(cx);
         facts(&self.front, gateway(server), &server.id, &self.profile)
     }
 
     /// Called with every frame of the window. Sends what changed since the last one.
-    pub(crate) fn sync(&mut self, front: Front, window: &Window, cx: &mut Context<Self>) {
+    pub(crate) fn sync(&mut self, front: Front, own: Option<Own>, window: &Window, cx: &mut Context<Self>) {
         self.front = front;
+        self.own = own;
+        self.leave_dialogs(cx);
         if self.rows.is_empty() && !self.seen.is_null() {
             return;
         }
@@ -141,6 +167,14 @@ mod tests {
         assert_eq!(changes(&old, &old), None);
         assert_eq!(changes(&old, &json!({"a": 2, "b": [1, 2], "c": null, "d": 0.5})), Some(json!({"a": 2, "d": 0.5})));
         assert_eq!(changes(&Value::Null, &old), Some(old));
+    }
+
+    #[test]
+    fn what_the_app_needs_comes_before_the_plugins() {
+        assert_eq!(Own::of(false, false, false), None);
+        assert_eq!(Own::of(true, true, true), Some(Own::Plugins), "the question is below that page");
+        assert_eq!(Own::of(false, true, true), Some(Own::Question));
+        assert_eq!(Own::of(false, false, true), Some(Own::Dialog));
     }
 
     #[test]

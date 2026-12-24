@@ -21,7 +21,8 @@ const NARROW: f32 = 56.;
 const SECOND: Duration = Duration::from_secs(1);
 
 impl Screens {
-    /// Looks for the page and the sheet that a plugin wants on the screen. `asked`: this answers the user.
+    /// Looks for the page and the sheet that a plugin wants on the screen. `asked`: this answers the user. A page takes
+    /// the place of what is in the middle, a sheet can lie over it.
     pub(super) fn update_selection(&mut self, i: usize, asked: bool, cx: &mut Context<Self>) {
         let mut route = None;
         let mut sheet = None;
@@ -34,7 +35,7 @@ impl Screens {
         }
         let before = (self.route, self.sheet);
         let (route, no_route) = policy::place(self.route, i, route, asked);
-        let (sheet, no_sheet) = policy::place(self.sheet, i, sheet, asked);
+        let (sheet, no_sheet) = policy::place(self.sheet, i, sheet, asked && self.own.is_none());
         (self.route, self.sheet) = (route, sheet);
         // A plugin that opens its page again whenever it hears of its end must not keep the window busy with it.
         let row = &mut self.rows[i];
@@ -66,12 +67,16 @@ impl Screens {
             self.tell_closed(open, "routes")
         }
     }
-    fn dismiss(&mut self) {
-        if let Some(open) = self.sheet.take() {
-            self.tell_closed(open, "panes")
-        }
+    /// `false` when there was none.
+    fn dismiss(&mut self) -> bool {
+        let Some(open) = self.sheet.take() else { return false };
+        self.tell_closed(open, "panes");
+        true
     }
     pub(crate) fn commands(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.own == Some(Own::Question) {
+            return;
+        }
         let field = cx.new(|cx| InputState::new(window, cx).placeholder(t("screen.search")));
         let sub = cx.subscribe(&field, |_, _, event, cx| {
             if matches!(event, InputEvent::Change) {
@@ -84,6 +89,7 @@ impl Screens {
     }
     fn entry(&self, i: usize, n: &Node, cx: &Context<Self>) -> AnyElement {
         let id = n.id;
+        let pane = prop(n, "area") == "panes";
         let tk = Tokens::get(cx);
         h_flex()
             .id(SharedString::from(format!("jump-{i}-{id}")))
@@ -105,6 +111,11 @@ impl Screens {
             )
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.palette = None;
+                // The user goes from the page about plugins to the pane.
+                if pane && s.own == Some(Own::Plugins) {
+                    s.own = None;
+                    cx.emit(Opened);
+                }
                 s.rows[i].send(Event::Click { id, count: 1 });
                 cx.notify()
             }))
@@ -170,8 +181,10 @@ impl Screens {
             return;
         }
         if key == "escape" {
-            if self.palette.take().is_none() && !self.leave_last(cx) {
-                if self.sheet.is_some() { self.dismiss() } else { self.back() }
+            // What is not drawn is not what the user means.
+            let shown = !self.held();
+            if self.palette.take().is_none() && !(shown && (self.leave_last(cx) || self.dismiss())) {
+                self.back()
             }
             cx.notify();
             return;
@@ -227,7 +240,7 @@ impl Screens {
                         if !sheet {
                             s.back()
                         } else if s.palette.take().is_none() {
-                            s.dismiss()
+                            s.dismiss();
                         }
                         cx.notify()
                     })),
@@ -274,7 +287,12 @@ impl Screens {
         )
     }
 
+    /// The sheet of a plugin or the list of commands. The list is one of the app, and the page about plugins has a
+    /// button for it, but a question comes first.
     pub(crate) fn side(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.own == Some(Own::Question) || self.held() && self.palette.is_none() {
+            return None;
+        }
         let tk = Tokens::get(cx);
         let narrow = window.viewport_size().width < rems(NARROW).to_pixels(window.rem_size());
         let pane =
