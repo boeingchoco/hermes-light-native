@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 const PAGE: u32 = 50;
+/// Heights of the lines, for the normal text size.
 const ROW: f32 = 38.;
 /// Search results have a second line.
 const HIT: f32 = 48.;
@@ -534,8 +535,8 @@ impl Sidebar {
 
     // ---- drawing ----
 
-    fn height(&self) -> f32 {
-        if matches!(self.lines.get(1), Some(Line::Hit(_))) { HIT } else { ROW }
+    fn height(&self) -> Rems {
+        rems(if matches!(self.lines.get(1), Some(Line::Hit(_))) { HIT } else { ROW } / 16.)
     }
 
     fn render_line(&self, ix: usize, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
@@ -544,7 +545,7 @@ impl Sidebar {
                 let (id, folded) = (*id, self.folded.contains(id));
                 h_flex()
                     .id(("heading", ix))
-                    .h(px(self.height()))
+                    .h(self.height())
                     .px_3()
                     .pt_2()
                     .gap_1p5()
@@ -563,7 +564,7 @@ impl Sidebar {
                     .into_any_element()
             }
             Line::Note(text) => div()
-                .h(px(self.height()))
+                .h(self.height())
                 .px_3()
                 .pt_2()
                 .text_size(rems(0.8125))
@@ -572,7 +573,7 @@ impl Sidebar {
                 .child(text.clone())
                 .into_any_element(),
             Line::More => div()
-                .h(px(self.height()))
+                .h(self.height())
                 .px_1()
                 .child(quiet_button("more-chats", cx).label(t("list.more")).on_click(cx.listener(|this, _, _, cx| {
                     this.limit += PAGE;
@@ -612,12 +613,13 @@ impl Sidebar {
         let snippet = snippet.map(|s| one_line(&s.replace(">>>", "").replace("<<<", "")));
         let (this, menu_row, open_row) = (cx.entity().downgrade(), row.clone(), row.clone());
         div()
-            .h(px(self.height()))
+            .h(self.height())
             .px_1()
+            .pb(px(2.))
             .child(
                 h_flex()
                     .id(("chat", ix))
-                    .h(px(self.height() - 2.))
+                    .h_full()
                     .px_2()
                     .gap_2()
                     .rounded(px(6.))
@@ -692,8 +694,8 @@ impl Sidebar {
             .border_color(tk.line)
             .text_size(rems(0.78))
             .child(dot(color))
-            .child(div().flex_1().min_w_0().truncate().child(server.label.clone()))
-            .child(div().text_color(tk.text_faint).child(text))
+            .child(div().flex_1().min_w(rems(3.)).truncate().child(server.label.clone()))
+            .child(div().min_w_0().truncate().text_color(tk.text_faint).child(text))
             .child(
                 icon_button("settings", IconName::Settings2, t("set.title"), cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Settings))),
