@@ -108,6 +108,16 @@ async fn serve(stream: TcpStream, rest: Rest) {
         ((404, _), "GET /api/auth/me") => (200, json!({})),
         (answer, _) => answer,
     };
+    // The beginning of a file. The rest does not come: the connection ends, or it `hangs`.
+    if let Some(part) = body["part"].as_str() {
+        let length = part.len() + 10;
+        let answer = format!("HTTP/1.1 {status} X\r\nContent-Length: {length}\r\n\r\n{part}");
+        let _ = stream.write_all(answer.as_bytes()).await;
+        if body["hangs"] == true {
+            std::future::pending::<()>().await;
+        }
+        return;
+    }
     let body = body.to_string();
     let answer = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     let _ = stream.write_all(answer.as_bytes()).await;

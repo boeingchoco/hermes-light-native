@@ -8,6 +8,7 @@ pub mod api;
 pub mod auth;
 pub mod client;
 mod cursor;
+mod download;
 pub mod endpoint;
 pub mod error;
 mod http;

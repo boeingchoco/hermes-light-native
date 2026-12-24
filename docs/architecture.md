@@ -16,6 +16,7 @@
 | `http` | REST; no redirects, errors with a stable reason |
 | `rpc`, `cursor` | the WebSocket driver: dialling, heartbeat, subscriptions, replay |
 | `client`, `api`, `wire` | the public calls and the events for the window |
+| `download` | a file on this computer that appears only when it is whole |
 | `transcript` | turns stored rows and live events into rows to draw; pure, without IO or clock |
 
 The network runs on a small tokio runtime. The window runs on GPUI's executor, so every public `async fn` can be awaited

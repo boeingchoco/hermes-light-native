@@ -2,6 +2,7 @@
 //! work itself runs on the given tokio runtime (which needs its time and IO drivers enabled).
 
 use crate::auth::{Credential, Keeper, on};
+use crate::download::Download;
 use crate::endpoint::Endpoint;
 use crate::error::{Error, Result};
 use crate::http::{self, Http};
@@ -13,6 +14,7 @@ use reqwest::header::{ETAG, IF_NONE_MATCH};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
@@ -135,6 +137,8 @@ pub(crate) struct Inner {
 }
 
 pub(crate) const USUAL: Duration = Duration::from_secs(30);
+/// A download may take as long as it needs, but not stand still for longer than this.
+const STALLED: Duration = Duration::from_secs(60);
 
 impl Client {
     /// `renewed` gets each new sign-in before it is used. Save it there: the server may not take the old
@@ -233,6 +237,34 @@ impl Client {
 
     // ---- for api.rs ----
 
+    /// Writes the answer to a file. When it does not come whole, a file with that name stays as it was.
+    pub(crate) async fn get_file(&self, path_and_query: &str, target: &Path) -> Result<()> {
+        let day = Duration::from_secs(24 * 60 * 60);
+        let request = Request { limit: day, wait: Some(STALLED), ..Request::new(Method::GET, path_and_query) };
+        let target = target.to_owned();
+        self.fetch(request, |mut response| async move {
+            if !response.status().is_success() {
+                return Err(http::refused(response).await);
+            }
+            let mut file = Download::start(target).await?;
+            while let Some(bytes) = in_time(STALLED, async { response.chunk().await.map_err(http::transport) }).await? {
+                file.write(&bytes).await?;
+            }
+            file.finish().await
+        })
+        .await
+    }
+
+    pub(crate) async fn write_file(&self, bytes: Vec<u8>, target: &Path) -> Result<()> {
+        let target = target.to_owned();
+        on(&self.0.rt, async move {
+            let mut file = Download::start(target).await?;
+            file.write(&bytes).await?;
+            file.finish().await
+        })
+        .await
+    }
+
     pub(crate) fn tell(&self, command: Command) {
         let _ = self.0.commands.send(command);
     }
@@ -294,7 +326,7 @@ impl Client {
         let keeper = self.0.keeper.clone()?;
         let commands = self.0.commands.downgrade();
         on(&self.0.rt, async move {
-            let send = || keeper.send(|http| request.build(http));
+            let send = || in_time(request.wait.unwrap_or(request.limit), keeper.send(|http| request.build(http)));
             let mut response = send().await;
             // A kept-alive connection may have died unnoticed. Only reading is safe to repeat blindly.
             if request.method == Method::GET && matches!(response, Err(Error::Network(_))) {
@@ -311,17 +343,24 @@ impl Client {
     }
 }
 
+async fn in_time<T>(limit: Duration, work: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::time::timeout(limit, work).await.unwrap_or(Err(Error::Timeout))
+}
+
 struct Request {
     method: Method,
     path: String,
     body: Option<Value>,
     etag: Option<String>,
+    /// For the whole answer.
     limit: Duration,
+    /// Until the answer begins, when that is less.
+    wait: Option<Duration>,
 }
 
 impl Request {
     fn new(method: Method, path: &str) -> Request {
-        Request { method, path: path.to_owned(), body: None, etag: None, limit: USUAL }
+        Request { method, path: path.to_owned(), body: None, etag: None, limit: USUAL, wait: None }
     }
 
     fn build(&self, http: &Http) -> reqwest::RequestBuilder {

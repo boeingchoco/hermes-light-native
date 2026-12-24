@@ -689,3 +689,89 @@ async fn a_pasted_picture_is_read_from_a_server_that_locks_its_files() {
     assert_eq!(reason(client.file("work", "/etc/passwd").await), "http_403");
     assert_eq!(reason(client.file("work", "/tmp/gone.png").await), "http_404");
 }
+
+/// An empty folder that is deleted again.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        let path = std::env::temp_dir().join(format!("hermes-client-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        Folder(path)
+    }
+
+    /// The names in it and what the files hold.
+    fn files(&self) -> Vec<(String, String)> {
+        let entries = std::fs::read_dir(&self.0).unwrap().map(|entry| entry.unwrap());
+        let read = |entry: std::fs::DirEntry| {
+            (entry.file_name().into_string().unwrap(), std::fs::read_to_string(entry.path()).unwrap())
+        };
+        entries.map(read).collect()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn file(name: &str, text: &str) -> (String, String) {
+    (name.into(), text.into())
+}
+
+#[tokio::test]
+async fn a_download_replaces_a_file_only_when_it_is_whole() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        "GET /api/fs/download?path=%2Fa%20%EA%B0%80%2Epdf&profile=work" => (200, json!("whole")),
+        "GET /api/fs/download?path=%2Fcut&profile=work" => (200, json!({"part": "half"})),
+        "GET /api/fs/download?path=%2Flocked&profile=work" => (403, json!({"detail": "Path is outside"})),
+        "GET /api/fs/read-data-url?path=%2Flocked&profile=work" => {
+            (200, json!({"dataUrl": "data:image/png;base64,YWJj"}))
+        }
+        _ => (404, json!({"detail": "File not found"})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    let folder = Folder::new();
+    let target = folder.0.join("차트 1.pdf");
+    std::fs::write(&target, "old").unwrap();
+
+    assert_eq!(reason(client.download("work", "/gone", &target).await), "http_404");
+    assert_eq!(folder.files(), [file("차트 1.pdf", "old")]);
+    assert_eq!(reason(client.download("work", "/cut", &target).await), "unreachable");
+    assert_eq!(folder.files(), [file("차트 1.pdf", "old")], "nothing of the half file is left");
+
+    client.download("work", "/a 가.pdf", &target).await.unwrap();
+    assert_eq!(folder.files(), [file("차트 1.pdf", "\"whole\"")]);
+    client.download("work", "/locked", &target).await.unwrap();
+    assert_eq!(folder.files(), [file("차트 1.pdf", "abc")]);
+
+    let nowhere = folder.0.join("no folder").join("a.pdf");
+    assert_eq!(reason(client.download("work", "/a 가.pdf", &nowhere).await), "disk");
+}
+
+#[tokio::test]
+async fn a_download_that_stands_still_ends() {
+    let gateway = Gateway::with_rest(|_, _| (200, json!({"part": "half", "hangs": true}))).await;
+    let (client, _events) = gateway.client();
+    let folder = Folder::new();
+    let target = folder.0.join("a.pdf");
+    let load = tokio::spawn({
+        let (client, target) = (client.clone(), target.clone());
+        async move { client.download("work", "/a.pdf", &target).await }
+    });
+    pass(Duration::from_secs(50)).await;
+    assert!(!load.is_finished());
+    assert_eq!(folder.files().len(), 1, "it grows under another name");
+    assert!(!target.exists());
+    pass(Duration::from_secs(20)).await;
+    assert_eq!(reason(done(load).await), "timeout");
+    assert_eq!(folder.files(), []);
+
+    // The user closed the chat.
+    let load = tokio::spawn(async move { client.download("work", "/a.pdf", &target).await });
+    settle().await;
+    give_up(load).await;
+    assert_eq!(folder.files(), []);
+}

@@ -16,6 +16,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::time::{Duration, Instant};
 use url::form_urlencoded::Serializer;
 use uuid::Uuid;
@@ -491,15 +492,27 @@ impl Client {
 
     /// The bytes of a file on the server, such as the picture behind an `@image:` path.
     pub async fn file(&self, profile: &str, path: &str) -> Result<Vec<u8>> {
-        let query = format!("path={}&profile={}", encode(path), encode(profile));
-        match self.get_bytes(&format!("/api/fs/download?{query}")).await {
-            // A server that only gives out files below one folder still gives out pasted pictures this way.
+        match self.get_bytes(&download_path(profile, path)).await {
+            Err(Error::Http { status: 403, .. }) => self.locked_file(profile, path).await,
+            done => done,
+        }
+    }
+
+    /// Saves a file of the server on this computer, whatever its size. After a failure `target` is as it was.
+    pub async fn download(&self, profile: &str, path: &str, target: &Path) -> Result<()> {
+        match self.get_file(&download_path(profile, path), target).await {
             Err(Error::Http { status: 403, .. }) => {
-                let path = format!("/api/fs/read-data-url?{query}");
-                data_url(&self.rest(Method::GET, &path, None, Duration::from_secs(120)).await?)
+                let bytes = self.locked_file(profile, path).await?;
+                self.write_file(bytes, target).await
             }
             done => done,
         }
+    }
+
+    /// A server that only gives out files below one folder still gives out pasted pictures this way.
+    async fn locked_file(&self, profile: &str, path: &str) -> Result<Vec<u8>> {
+        let path = format!("/api/fs/read-data-url?path={}&profile={}", encode(path), encode(profile));
+        data_url(&self.rest(Method::GET, &path, None, Duration::from_secs(120)).await?)
     }
 
     // ---- prompts ----
@@ -901,6 +914,10 @@ fn given_answers(questions: &[Question], answers: Vec<Vec<String>>) -> Map<Strin
         Some((question.id.clone(), answer.into()))
     };
     given.filter_map(one).collect()
+}
+
+fn download_path(profile: &str, path: &str) -> String {
+    format!("/api/fs/download?path={}&profile={}", encode(path), encode(profile))
 }
 
 #[cfg(test)]
