@@ -231,6 +231,14 @@ impl Events {
         }
     }
 
+    /// The next state that was reported already.
+    pub fn waiting_state(&mut self) -> Option<ConnState> {
+        std::iter::from_fn(|| self.0.try_recv().ok()).find_map(|event| match event {
+            ClientEvent::State(state) => Some(state),
+            _ => None,
+        })
+    }
+
     /// Reads up to the first state that fits.
     pub async fn until(&mut self, wanted: impl Fn(&ConnState) -> bool) {
         while !wanted(&self.state().await) {}

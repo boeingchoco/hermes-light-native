@@ -6,7 +6,7 @@ use hermes_client::api::{NewSession, Opened};
 use hermes_client::model::SessionKey;
 use hermes_client::{Client, ConnState, Result};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 
 fn key(id: &str) -> SessionKey {
@@ -455,4 +455,60 @@ async fn a_repeated_create_does_not_reset_the_chat() {
         assert_eq!(events.chat().await, format!("chat {seq}"));
     }
     socket.silent().await;
+}
+
+// ---- connecting again ----
+
+#[tokio::test]
+async fn coming_back_to_the_window_does_not_hurry_a_starting_gateway() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events) = gateway.client();
+    gateway.dialled().await.close(4513, "gateway_unavailable: gateway_starting:deadline").await;
+    events.until(|state| matches!(state, ConnState::Offline { .. })).await;
+    client.nudge();
+    client.nudge();
+    gateway.left_alone().await;
+    // The user can.
+    client.reconnect_now();
+    gateway.connected().await;
+    events.until(|state| matches!(state, ConnState::Online { .. })).await;
+}
+
+#[tokio::test]
+async fn coming_back_to_the_window_does_not_dial_for_a_user_who_is_signed_out() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events) = gateway.client();
+    gateway.dialled().await.close(4401, "Signed out").await;
+    events.until(|state| *state == ConnState::SignInRequired).await;
+    client.nudge();
+    gateway.left_alone().await;
+    client.reconnect_now();
+    gateway.dialled().await;
+}
+
+#[tokio::test]
+async fn coming_back_to_the_window_ends_an_ordinary_wait() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events) = gateway.client();
+    loop {
+        drop(gateway.dialled().await);
+        let until = loop {
+            if let ConnState::Offline { retry_at, .. } = events.state().await {
+                break retry_at.unwrap();
+            }
+        };
+        // The waits are random. This one is long enough to be cut short.
+        if until > Instant::now() + Duration::from_millis(500) {
+            break;
+        }
+    }
+    let nudged = Instant::now();
+    client.nudge();
+    let mut socket = gateway.connected().await;
+    assert!(nudged.elapsed() < Duration::from_millis(500));
+
+    // A live connection has to prove itself.
+    events.until(|state| matches!(state, ConnState::Online { .. })).await;
+    client.nudge();
+    socket.request("gateway.ping").await;
 }

@@ -113,12 +113,12 @@ fn a_silent_connection_is_noticed_when_asked() {
         let (client, mut events) = connect(&rt, proxy.endpoint(), backend.credential());
         events.online().await;
         // A healthy socket survives the question.
-        client.reconnect_now();
+        client.nudge();
         pause(&rt, 6000).await;
         assert!(matches!(client.state(), ConnState::Online { .. }));
 
         proxy.freeze(true);
-        client.reconnect_now();
+        client.nudge();
         events.until(12, |e| matches!(e, ClientEvent::State(ConnState::Offline { .. })).then_some(())).await;
         proxy.freeze(false);
         events.online().await;
@@ -186,7 +186,7 @@ fn a_large_file_on_a_slow_line_does_not_end_the_connection() {
             for _ in 0..8 {
                 // The window comes to the front.
                 pause(&rt, 2000).await;
-                client.reconnect_now();
+                client.nudge();
             }
         };
         let (file, ()) = futures::join!(upload, looks);

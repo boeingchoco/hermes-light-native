@@ -63,7 +63,10 @@ pub(crate) enum Command {
     Watch {
         profiles: Vec<String>,
     },
+    /// The user wants a connection now.
     Reconnect,
+    /// A good moment to look after the connection.
+    Nudge,
     /// The REST side found out that the login is over.
     SignedOut,
 }
@@ -534,6 +537,7 @@ impl Driver {
         match command {
             Command::Close { id } => return self.close(&id),
             Command::Reconnect => return self.reconnect(),
+            Command::Nudge => return self.nudge(),
             Command::SignedOut => return self.down(Error::SignInRequired),
             Command::Open { key, reply } => return self.open(key, reply),
             Command::Watch { profiles } => {
@@ -610,6 +614,15 @@ impl Driver {
                 self.dial();
             }
             _ => {}
+        }
+    }
+
+    /// Nobody asked for a new try, so the long wait for a starting gateway goes on, and so does a stop that
+    /// only the user can end.
+    fn nudge(&mut self) {
+        let waits = matches!(self.link, Link::Down { .. }) && matches!(self.shared.error(), Some(Error::Starting));
+        if !waits && self.stopped().is_none() {
+            self.reconnect();
         }
     }
 
