@@ -157,6 +157,11 @@ impl<'de> Deserialize<'de> for Colors {
 }
 
 impl Theme {
+    /// Whether it was made from a skin of a server.
+    pub fn is_skin(&self) -> bool {
+        self.description == super::skin::ABOUT
+    }
+
     /// A theme with one look for both modes.
     pub fn single(name: String, label: String, description: String, colors: Colors) -> Self {
         Theme { name, label, description, light: colors, dark: Some(colors), accent_of: None }

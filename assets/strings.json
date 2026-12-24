@@ -1135,6 +1135,10 @@
   "Neon green on black, a matrix terminal",
   "검은 바탕에 네온 녹색, 매트릭스 터미널"
  ],
+ "theme.about.skin": [
+  "Skin of the Hermes server",
+  "Hermes 서버의 스킨"
+ ],
  "accent.own": [
   "The theme's own",
   "테마의 원래 색"

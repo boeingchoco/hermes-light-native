@@ -603,6 +603,9 @@ fn picture(t: &Tokens) -> impl IntoElement + use<> {
 
 /// Built-in themes are described in the language of the app.
 fn describe(theme: &Theme) -> String {
+    if theme.is_skin() {
+        return t("theme.about.skin").into();
+    }
     i18n::find(&format!("theme.about.{}", theme.name)).map_or_else(|| theme.description.clone(), str::to_owned)
 }
 

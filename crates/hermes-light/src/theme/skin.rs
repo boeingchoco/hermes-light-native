@@ -5,6 +5,9 @@ use super::color::{BLACK, Rgb, hex};
 use super::model::{Colors, Theme, is_dark};
 use serde_json::Value;
 
+/// The description of every skin, as in the desktop app. The settings show it in the language of the user.
+pub const ABOUT: &str = "Hermes skin";
+
 /// `None` for a skin without a name or without colours.
 pub fn to_theme(skin: &Value) -> Option<Theme> {
     let name = name_of(skin)?;
@@ -31,7 +34,7 @@ pub fn to_theme(skin: &Value) -> Option<Theme> {
     colors.user_bubble = background.mix(colors.primary, if dark { 0.18 } else { 0.12 });
     let mut letters = name.chars();
     let label = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
-    Some(Theme::single(name.to_owned(), label, "Hermes skin".into(), colors))
+    Some(Theme::single(name.to_owned(), label, ABOUT.into(), colors))
 }
 
 pub fn name_of(skin: &Value) -> Option<&str> {
