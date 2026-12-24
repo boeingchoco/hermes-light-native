@@ -13,6 +13,24 @@ use std::{
     rc::Rc,
 };
 
+/// What a popup of a plugin is. A dialog takes the whole window, the others hang on what they belong to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Popup {
+    Dialog,
+    Menu,
+    Card,
+}
+
+impl Popup {
+    pub fn of(n: &Node) -> Self {
+        match prop(n, "kind") {
+            "dialog" => Self::Dialog,
+            "menu" => Self::Menu,
+            _ => Self::Card,
+        }
+    }
+}
+
 /// How far a part of a page is scrolled, and the last wish of the plugin that was heard.
 #[derive(Default)]
 pub(super) struct Scroll {
@@ -50,8 +68,8 @@ pub(super) struct Kept {
     pub revealed: HashMap<u32, u64>,
     /// Where a right click has asked for a menu.
     pub pointer: Option<Point<Pixels>>,
-    /// Popups that a click of the user brought up. Only those lie over the rest of the window.
-    pub raised: HashSet<u32>,
+    /// Popups that a click of the user brought up, and as what. Only those lie over the rest of the window.
+    pub raised: HashMap<u32, Popup>,
     /// The last wish of the plugin for the keyboard that was heard.
     pub focused: Option<u64>,
     /// What the picture at hand answers. One that comes by itself must not move the keyboard.
@@ -65,10 +83,10 @@ pub(super) struct Kept {
 impl Kept {
     /// Takes what comes with a picture and forgets the elements that are gone. Returns those that are there.
     pub fn take(&mut self, tree: &Node, frame: &mut Frame) -> HashSet<u32> {
-        fn walk(n: &Node, ids: &mut HashSet<u32>, popups: &mut HashMap<u32, bool>) {
+        fn walk(n: &Node, ids: &mut HashSet<u32>, popups: &mut HashMap<u32, Popup>) {
             ids.insert(n.id);
             if n.tag == "popover" {
-                popups.insert(n.id, prop(n, "kind") == "menu");
+                popups.insert(n.id, Popup::of(n));
             }
             n.children.iter().for_each(|child| walk(child, ids, popups));
         }
@@ -84,10 +102,11 @@ impl Kept {
         self.places.retain(|id, _| ids.contains(id));
         self.scrolls.retain(|id, _| ids.contains(id));
         self.revealed.retain(|id, _| ids.contains(id));
-        self.raised.retain(|id| popups.contains_key(id));
+        // A menu that has become a dialog is not what the user asked for.
+        self.raised.retain(|id, kind| popups.get(id) == Some(kind));
         // A right click brings up a menu, but nothing that stands in the middle of the window.
-        let may = |menu: bool| self.cause == Cause::Choice || self.cause == Cause::Menu && menu;
-        self.raised.extend(popups.into_iter().filter(|(_, menu)| may(*menu)).map(|(id, _)| id));
+        let may = |kind| self.cause == Cause::Choice || self.cause == Cause::Menu && kind == Popup::Menu;
+        self.raised.extend(popups.into_iter().filter(|(_, kind)| may(*kind)));
         ids
     }
 
@@ -121,7 +140,7 @@ mod tests {
             let mut frame = Frame::default();
             frame.cause = event.cause();
             kept.take(&tree, &mut frame);
-            let mut raised: Vec<_> = kept.raised.iter().copied().collect();
+            let mut raised: Vec<_> = kept.raised.keys().copied().collect();
             raised.sort();
             raised
         };
@@ -156,5 +175,25 @@ mod tests {
             assert_eq!(after(&mut kept, event), [2, 3, 4]);
             assert_eq!(after(&mut kept, Event::Tick), [2, 3, 4], "what is up stays up");
         }
+    }
+
+    #[test]
+    fn a_menu_that_becomes_a_dialog_needs_another_click() {
+        let mut kept = Kept::default();
+        let mut raised = |kind: &str, event: Event| {
+            let popup = json!({"id": 2, "tag": "popover", "kind": kind});
+            let tree: Node = serde_json::from_value(json!({"id": 1, "tag": "root", "children": [popup]})).unwrap();
+            let mut frame = Frame::default();
+            frame.cause = event.cause();
+            kept.take(&tree, &mut frame);
+            kept.raised.get(&2).copied()
+        };
+        assert_eq!(raised("menu", Event::Menu { id: 9 }), Some(Popup::Menu));
+        assert_eq!(raised("menu", Event::Tick), Some(Popup::Menu));
+        assert_eq!(raised("dialog", Event::Tick), None);
+        assert_eq!(raised("menu", Event::Tick), None, "nor does it come back by itself");
+        assert_eq!(raised("dialog", Event::Menu { id: 9 }), None);
+        assert_eq!(raised("dialog", Event::Click { id: 9, count: 1 }), Some(Popup::Dialog));
+        assert_eq!(raised("popover", Event::Tick), None);
     }
 }

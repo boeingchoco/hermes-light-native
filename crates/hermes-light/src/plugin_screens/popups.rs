@@ -2,6 +2,7 @@
 //! question of the app, and always carry the name of their owner and a way out.
 use super::{
     draw::{Around, prop, scene},
+    kept::Popup,
     *,
 };
 use crate::ui::icon_button;
@@ -21,8 +22,8 @@ impl Screens {
         if window.has_active_dialog(cx) {
             return Empty.into_any_element();
         }
-        let raised = self.rows[i].kept.raised.contains(&n.id);
-        let dialog = prop(n, "kind") == "dialog";
+        let raised = self.rows[i].kept.raised.contains_key(&n.id);
+        let dialog = Popup::of(n) == Popup::Dialog;
         let tk = Tokens::get(cx);
         let id = n.id;
         let style = self.rows[i].kept.style(n, &scene(window, cx));
@@ -80,7 +81,7 @@ impl Screens {
             let place = anchored().position(point(px(0.), px(0.))).position_mode(AnchoredPositionMode::Window);
             return deferred(place.child(cover)).with_priority(1).into_any_element();
         }
-        let menu = prop(n, "kind") == "menu";
+        let menu = Popup::of(n) == Popup::Menu;
         let anchor = around.anchor;
         let panel = panel
             .shadow_lg()
@@ -117,7 +118,7 @@ impl Screens {
 
     /// Escape closes the popup that came last.
     pub(super) fn leave_last(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.rows.iter().enumerate().find_map(|(i, row)| Some((i, *row.kept.raised.iter().max()?)));
+        let open = self.rows.iter().enumerate().find_map(|(i, row)| Some((i, *row.kept.raised.keys().max()?)));
         let Some((i, id)) = open else { return false };
         self.leave(i, id, cx);
         true
