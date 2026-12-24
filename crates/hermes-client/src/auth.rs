@@ -230,16 +230,23 @@ pub async fn sign_out(rt: &Handle, ep: &Endpoint, cred: &Credential) {
     let ep = ep.clone();
     let done = on(rt, async move {
         let http = Http::new(&ep)?;
-        let body = json!({"login_id": login_id, "token": refresh, "access_token": access});
-        let _ = http.exchange(Method::POST, "/auth/native/logout", Some(&body)).await;
+        // Only the Webapp of a gateway gives its logins an id, and it takes no request without one.
+        if let Some(login_id) = login_id {
+            let body = json!({"login_id": login_id, "token": refresh, "access_token": access});
+            let (_, answer) = http.exchange(Method::POST, "/auth/native/logout", Some(&body)).await?;
+            if answer["revoked"] == true {
+                return Ok(());
+            }
+        }
         // `hermes serve` revokes only a login it finds in its cookies, whose names depend on the address.
         let prefix = match (ep.base.starts_with("https://"), ep.host().contains('/')) {
             (false, _) => "",
             (true, false) => "__Host-",
             (true, true) => "__Secure-",
         };
-        let cookies = format!("{prefix}hermes_session_rt={refresh}; {prefix}hermes_session_provider={provider}");
-        http::send_unchecked(http.request(Method::POST, "/auth/logout").header(COOKIE, cookies)).await
+        let cookies = [("at", access), ("rt", refresh), ("provider", provider)];
+        let cookies = cookies.map(|(name, value)| format!("{prefix}hermes_session_{name}={value}")).join("; ");
+        http::send_unchecked(http.request(Method::POST, "/auth/logout").header(COOKIE, cookies)).await.map(drop)
     });
     if let Err(error) = done.await {
         log::info!("sign-out on the server failed: {}", error.reason());
@@ -581,7 +588,7 @@ mod tests {
     type Requests = Arc<Mutex<Vec<String>>>;
 
     /// A gateway that answers each path with a status and a body, and the requests it got.
-    async fn gateway(answer: impl Fn(&str) -> (u16, Value) + Send + 'static) -> (Http, Requests) {
+    async fn gateway(answer: impl Fn(&str) -> (u16, Value) + Send + 'static) -> (Endpoint, Requests) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = Endpoint::parse(&listener.local_addr().unwrap().to_string()).unwrap();
         let requests = Requests::default();
@@ -598,7 +605,19 @@ mod tests {
                 stream.write_all(format!("{head}\r\n\r\n{body}").as_bytes()).await.unwrap();
             }
         });
-        (Http::new(&endpoint).unwrap(), requests)
+        (endpoint, requests)
+    }
+
+    fn keeper(
+        endpoint: &Endpoint,
+        login: Credential,
+        changed: impl Fn(Credential) + Send + Sync + 'static,
+    ) -> Arc<Keeper> {
+        Keeper::new(Http::new(endpoint).unwrap(), login, changed)
+    }
+
+    fn paths(requests: &Requests) -> Vec<String> {
+        requests.lock().iter().map(|request| request.split(' ').nth(1).unwrap().to_owned()).collect()
     }
 
     #[test]
@@ -638,8 +657,8 @@ mod tests {
     async fn a_login_without_a_refresh_token_lasts_as_long_as_its_access_token() {
         let body = json!({"access_token":"AT","refresh_token":"","expires_at":now() + 30,"provider":"oidc"});
         let login = bearer(&body, None).unwrap();
-        let (http, requests) = gateway(|_| (401, Value::Null)).await;
-        let keeper = Keeper::new(http, login.clone(), |_| {});
+        let (endpoint, requests) = gateway(|_| (401, Value::Null)).await;
+        let keeper = keeper(&endpoint, login.clone(), |_| {});
         assert_eq!(keeper.current(None).await.unwrap(), login, "it works to its end");
         assert_eq!(keeper.check().await.unwrap_err().reason(), "sign_in_required");
         assert_eq!(requests.lock().len(), 1, "there is nothing to renew it with");
@@ -652,7 +671,7 @@ mod tests {
                 "/api/auth/ws-ticket" => (ticket, json!({"ticket": "once"})),
                 _ => (me, Value::Null),
             };
-            let keeper = Keeper::new(gateway(answer).await.0, Credential::Token("a b".into()), |_| {});
+            let keeper = keeper(&gateway(answer).await.0, Credential::Token("a b".into()), |_| {});
             keeper.socket_path().await.map_err(|error| error.reason().to_owned())
         };
         assert_eq!(path(200, 200).await.unwrap(), "/api/ws?ticket=once");
@@ -662,23 +681,22 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_renewal_is_not_tried_again() {
-        let (http, requests) = gateway(|_| (401, Value::Null)).await;
-        let keeper = Keeper::new(http, login(now() + 3600), |_| panic!("nothing was renewed"));
+        let (endpoint, requests) = gateway(|_| (401, Value::Null)).await;
+        let keeper = keeper(&endpoint, login(now() + 3600), |_| panic!("nothing was renewed"));
         for _ in 0..3 {
             assert_eq!(keeper.check().await.unwrap_err().reason(), "sign_in_required");
         }
-        let requests: Vec<_> = requests.lock().iter().map(|r| r.split(' ').nth(1).unwrap().to_owned()).collect();
-        assert_eq!(requests, ["/api/auth/me", "/auth/native/refresh"]);
+        assert_eq!(paths(&requests), ["/api/auth/me", "/auth/native/refresh"]);
     }
 
     #[tokio::test]
     async fn a_renewed_login_is_saved_before_it_is_used() {
         let fresh = json!({"access_token":"A2","refresh_token":"R2","expires_at":now() + 3600});
-        let (http, _) = gateway(move |_| (200, fresh.clone())).await;
+        let (endpoint, _) = gateway(move |_| (200, fresh.clone())).await;
         let in_use = Arc::new(Mutex::new(None::<Arc<Keeper>>));
         let (watched, seen) = (in_use.clone(), Arc::new(Mutex::new(Vec::new())));
         let saving = seen.clone();
-        let keeper = Keeper::new(http, login(now() - 5), move |fresh| {
+        let keeper = keeper(&endpoint, login(now() - 5), move |fresh| {
             let used = watched.lock().as_ref().unwrap().state.lock().0.clone();
             saving.lock().push((fresh, used));
         });
@@ -725,6 +743,27 @@ mod tests {
         assert!(
             path.contains("provider=a+b") && path.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A5555%2Fcallback")
         );
+    }
+
+    #[tokio::test]
+    async fn signing_out_names_everything_the_server_needs() {
+        let sign_out = async |login_id: Option<&str>, revoked: bool| {
+            let mut login = login(5);
+            let Credential::Bearer { login_id: id, .. } = &mut login else { panic!() };
+            *id = login_id.map(str::to_owned);
+            let (endpoint, requests) = gateway(move |_| (200, json!({"revoked": revoked}))).await;
+            sign_out(&Handle::current(), &endpoint, &login).await;
+            (paths(&requests), requests.lock().last().unwrap().clone())
+        };
+        let (paths, request) = sign_out(None, false).await;
+        assert_eq!(paths, ["/auth/logout"]);
+        assert!(
+            request.contains("hermes_session_at=AT-secret; hermes_session_rt=RT-secret; hermes_session_provider=basic")
+        );
+        let (paths, request) = sign_out(Some("native:1"), true).await;
+        assert_eq!(paths, ["/auth/native/logout"]);
+        assert!(request.contains(r#""login_id":"native:1""#));
+        assert_eq!(sign_out(Some("native:1"), false).await.0, ["/auth/native/logout", "/auth/logout"]);
     }
 
     #[tokio::test]
