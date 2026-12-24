@@ -127,6 +127,9 @@ pub async fn probe(rt: &Handle, ep: &Endpoint) -> Result<Probe> {
                     supports_password: p["supports_password"] == true,
                 })
                 .collect();
+            if !probe.providers.is_empty() && !probe.native_pkce {
+                return Err(Error::Incompatible("This gateway has no sign-in for apps. Update Hermes there.".into()));
+            }
         }
         Ok(probe)
     })
@@ -651,6 +654,19 @@ mod tests {
         let fresh = bearer(&json!({"access_token":"A2","refresh_token":""}), Some(&old)).unwrap();
         assert!(matches!(fresh, Credential::Bearer { refresh, .. } if refresh == "RT-secret"));
         assert!(bearer(&json!({"access_token":"","refresh_token":"R2"}), Some(&old)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_gateway_without_a_sign_in_for_apps_is_too_old() {
+        let probe = async |flows: Value| {
+            let answer = move |path: &str| match path {
+                "/api/status" => (200, json!({"version": "1", "auth_required": true, "auth_flows": flows})),
+                _ => (200, json!({"providers": [{"name": "github"}]})),
+            };
+            probe(&Handle::current(), &gateway(answer).await.0).await.map(|probe| probe.providers.len())
+        };
+        assert_eq!(probe(json!(["cookie", "native_pkce"])).await.unwrap(), 1);
+        assert_eq!(probe(json!(["cookie"])).await.unwrap_err().reason(), "incompatible");
     }
 
     #[tokio::test]

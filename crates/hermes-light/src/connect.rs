@@ -525,8 +525,13 @@ impl Connect {
                                     .on_click(cx.listener(|this, _, window, cx| this.back(window, cx))),
                             )
                             .when(!probe.providers.is_empty(), |d| {
-                                let label =
-                                    if self.use_token { t("connect.use_password") } else { t("connect.use_token") };
+                                let label = if !self.use_token {
+                                    t("connect.use_token")
+                                } else if has_password(probe) {
+                                    t("connect.use_password")
+                                } else {
+                                    t("connect.use_browser")
+                                };
                                 d.child(quiet_button("use-token", cx).label(label).disabled(busy).on_click(
                                     cx.listener(|this, _, _, cx| {
                                         this.use_token = !this.use_token;

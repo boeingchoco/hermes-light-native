@@ -851,6 +851,10 @@
   "Use a password instead",
   "비밀번호로 로그인"
  ],
+ "connect.use_browser": [
+  "Use the browser instead",
+  "브라우저로 로그인"
+ ],
  "connect.advanced": [
   "Extra request headers",
   "추가 요청 헤더"
