@@ -71,7 +71,7 @@ impl Row {
     }
     fn send(&mut self, event: Event) {
         if let Some(worker) = &self.worker
-            && worker.send(event).is_err()
+            && worker.send(event).is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
         {
             self.stop()
         }

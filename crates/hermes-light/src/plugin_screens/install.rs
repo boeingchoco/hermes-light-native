@@ -11,7 +11,7 @@ fn inspect(code: String) -> Option<Declaration> {
         false
     })
     .ok()?;
-    rx.recv_timeout(Duration::from_secs(4)).ok()?
+    rx.recv_timeout(Duration::from_secs(11)).ok()?
 }
 
 impl Screens {

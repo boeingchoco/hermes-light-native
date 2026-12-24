@@ -151,7 +151,7 @@ impl Engine {
         let rt = Runtime::new()?;
         rt.set_memory_limit(64 << 20);
         rt.set_max_stack_size(768 << 10);
-        let deadline = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(1)));
+        let deadline = Arc::new(Mutex::new(Instant::now() + process::START));
         let clock = deadline.clone();
         rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > *clock.lock().unwrap())));
         let ctx = Context::full(&rt)?;
@@ -186,7 +186,7 @@ impl Engine {
     }
 
     fn step(&self, event: &str) -> rquickjs::Result<String> {
-        *self.deadline.lock().unwrap() = Instant::now() + Duration::from_millis(200);
+        *self.deadline.lock().unwrap() = Instant::now() + Duration::from_secs(1);
         self.ctx.with(|cx| {
             cx.globals().get::<_, Function>("step")?.call::<_, ()>((event,))?;
             cx.drain_jobs().map_err(|_| rquickjs::Error::Exception)?;

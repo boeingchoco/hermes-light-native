@@ -18,7 +18,7 @@ Problems in the agent or the server belong to [Hermes Agent](https://github.com/
 
 ## Desktop plugins
 
-Enable only local plugins you trust. Each runs in a separate QuickJS process with an empty environment,
+Enable only local plugins you trust. Each runs in a separate QuickJS process with only Windows system paths in its environment,
 bounded pipes and no direct access from JavaScript to files, processes or the network. This is crash and
 hang isolation plus "no doors". It is not an operating system sandbox. An engine vulnerability could give
 a plugin the privileges of your account. The app never executes plugin code served by a gateway or web app.

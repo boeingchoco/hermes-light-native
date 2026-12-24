@@ -117,7 +117,8 @@ crate. To regenerate the bundle, see `crates/hermes-plugin-host/js/rebuild.sh`.
 
 The parent owns up to twelve children. Each pipe starts a frame with a little-endian u32 length. The source is
 limited to 16 MiB, other frames to 512 KiB. At most one turn is in flight. The parent sleeps between events and
-timer deadlines, checks replies and kills a worker that misses a deadline. QuickJS separately limits heap, stack
+timer deadlines. It allows ten seconds for startup and two seconds for a turn. QuickJS interrupts a turn after one second.
+The parent coalesces pending edits and keeps shutdown independent of queue capacity. QuickJS separately limits heap, stack
 and execution time. This is crash and hang isolation plus "no doors". It is not an operating system sandbox.
 Only plugins on the user's own computer may run.
 
