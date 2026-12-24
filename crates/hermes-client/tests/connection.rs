@@ -691,6 +691,33 @@ async fn a_pasted_picture_is_read_from_a_server_that_locks_its_files() {
 }
 
 #[tokio::test]
+async fn a_plugin_only_gets_stored_chats_and_totals_of_its_agent() {
+    let gateway = Gateway::with_rest(|request, _| {
+        let mut body = json!({"sessions": [{"profile": "work", "id": "a"}], "total": 2, "profile_totals":{"work":2}});
+        if request.ends_with("profile=mixed") {
+            body["sessions"] = json!([{"profile":"mixed"}, {"profile":"home"}]);
+            body["profile_totals"] = json!({"mixed":2});
+        } else if request.ends_with("profile=unknown") {
+            body["sessions"] = json!([{"id":"b"}]);
+            body["profile_totals"] = json!({"unknown":2});
+        } else if request.ends_with("profile=home") {
+            body["sessions"] = json!([]);
+        } else if !request.ends_with("profile=work") {
+            body = json!({"sessions":[], "total":0, "profile_totals":{}});
+        }
+        (200, body)
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    for profile in ["all", "", " ", "mixed", "unknown", "home"] {
+        assert!(client.plugin_sessions(profile, 5).await.is_err(), "{profile}");
+    }
+    let own = client.plugin_sessions("work", 5).await.unwrap();
+    assert_eq!(own["sessions"][0]["id"], "a");
+    assert_eq!(own["total"], 2);
+}
+
+#[tokio::test]
 async fn plugin_writes_are_sent_once_and_responses_are_limited() {
     use hermes_client::screen::Rest;
     use std::sync::{

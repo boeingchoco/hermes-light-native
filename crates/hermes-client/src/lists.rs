@@ -359,6 +359,10 @@ impl Client {
 
     /// The stored chats of the agent, for `host.listPersistedSessions`.
     pub async fn plugin_sessions(&self, profile: &str, limit: u64) -> Result<Value> {
+        // This endpoint reads every profile for either spelling, even for an agent named "all".
+        if matches!(profile.trim(), "" | "all") {
+            return Err(Error::Protocol("expected one agent".into()));
+        }
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("limit", &limit.min(MOST as u64).to_string())
             .append_pair("offset", "0")
@@ -368,6 +372,11 @@ impl Client {
             .append_pair("profile", profile)
             .finish();
         let body = self.get(&format!("/api/profiles/sessions?{query}")).await?;
+        if !body["sessions"].as_array().is_some_and(|rows| rows.iter().all(|row| row["profile"] == profile))
+            || body["profile_totals"].as_object().is_some_and(|counts| counts.keys().any(|name| name != profile))
+        {
+            return Err(Error::Protocol("not a list of this agent's chats".into()));
+        }
         let mut out = fields(&body, &["limit", "offset", "total"]);
         out["sessions"] = sessions(&body["sessions"]);
         Ok(out)
