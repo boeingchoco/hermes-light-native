@@ -53,6 +53,7 @@ struct Row {
     missing: Vec<String>,
     page: Option<u32>,
     fields: HashMap<u32, (Entity<InputState>, Subscription)>,
+    pictures: media::Pictures,
     store: Option<Store>,
     /// Its last values did not get to the disk.
     unsaved: bool,
@@ -79,6 +80,7 @@ impl Row {
             missing: Vec::new(),
             page: None,
             fields: HashMap::new(),
+            pictures: Default::default(),
             store: None,
             unsaved: false,
             key: None,
@@ -196,7 +198,8 @@ impl Screens {
         self.reload(cx);
     }
     fn clear(&mut self, cx: &mut App) {
-        for row in self.rows.drain(..) {
+        for mut row in self.rows.drain(..) {
+            row.pictures.clear(cx);
             if !row.duplicate {
                 crate::theme::contribute(&row.item.name, vec![], cx)
             }
@@ -206,6 +209,7 @@ impl Screens {
     fn halt(&mut self, i: usize, cx: &mut Context<Self>) {
         let row = &mut self.rows[i];
         row.stop();
+        row.pictures.clear(cx);
         crate::theme::contribute(&row.item.name, vec![], cx);
         self.route.take_if(|open| open.row == i);
         self.sheet.take_if(|open| open.row == i);
@@ -343,6 +347,7 @@ impl Screens {
         let drawn = frame.tree.is_some();
         if let Some(mut root) = frame.tree {
             media::trim(&mut root, &mut 12);
+            row.pictures.trim(&root, cx);
             row.fields.retain(|id, _| draw::contains(&root, *id));
             let themes = root
                 .children

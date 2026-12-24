@@ -1,9 +1,13 @@
 //! Never give an image loader a plugin-controlled path, URL or XML document.
 //! Build a fresh SVG from a small set of shapes, attributes and paint values.
-use super::draw::prop;
-use gpui_kit::{AnyElement, Image, ImageFormat, IntoElement, Rgba, Styled, img, px};
+use super::draw::{contains, prop};
+use super::{Row, Screens};
+use gpui_kit::{
+    AnyElement, App, AppContext as _, Context, Image, ImageFormat, IntoElement, RenderImage, Rgba, Styled, Task, div,
+    img, px,
+};
 use hermes_plugin_host::Node;
-use std::{fmt::Write, sync::Arc};
+use std::{collections::HashMap, fmt::Write, sync::Arc};
 
 pub(super) fn trim(node: &mut Node, left: &mut usize) {
     if matches!(node.tag.as_str(), "svg" | "img") {
@@ -27,14 +31,76 @@ struct Picture {
     height: f32,
 }
 
-pub(super) fn element(node: &Node, ink: Rgba) -> Option<AnyElement> {
-    let pic = match node.tag.as_str() {
-        "svg" => svg(node, u32::from(ink) >> 8)?,
-        "img" => raster(node)?,
-        _ => return None,
-    };
-    let data = Arc::new(Image::from_bytes(pic.format, pic.bytes));
-    Some(img(data).w(px(pic.width)).h(px(pic.height)).into_any_element())
+/// The decoded pictures of one plugin, by element. GPUI keeps each picture it has drawn until it is told to drop it,
+/// and a live chart is a new one with every frame.
+#[derive(Default)]
+pub(super) struct Pictures(HashMap<u32, Shown>);
+
+#[derive(Default)]
+struct Shown {
+    /// The bytes that `image` was made of. Without an image they were no picture.
+    made_of: Option<u64>,
+    image: Option<Arc<RenderImage>>,
+    work: Option<Task<()>>,
+}
+
+impl Pictures {
+    /// Drops the pictures of elements that are gone.
+    pub(super) fn trim(&mut self, root: &Node, cx: &mut App) {
+        for (_, shown) in self.0.extract_if(|id, _| !contains(root, *id)) {
+            drop_image(shown.image, cx);
+        }
+    }
+
+    pub(super) fn clear(&mut self, cx: &mut App) {
+        for (_, shown) in self.0.drain() {
+            drop_image(shown.image, cx);
+        }
+    }
+}
+
+fn drop_image(image: Option<Arc<RenderImage>>, cx: &mut App) {
+    if let Some(image) = image {
+        cx.drop_image(image, None);
+    }
+}
+
+impl Screens {
+    /// A picture is decoded beside the window's thread, one at a time per element. Until then the one before stays.
+    pub(super) fn picture(&mut self, i: usize, n: &Node, ink: Rgba, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pic = match n.tag.as_str() {
+            "svg" => svg(n, u32::from(ink) >> 8)?,
+            "img" => raster(n)?,
+            _ => return None,
+        };
+        let (id, source) = (n.id, Image::from_bytes(pic.format, pic.bytes));
+        let key = source.id();
+        let shown = self.rows[i].pictures.0.entry(id).or_default();
+        if shown.made_of == Some(key) && shown.image.is_none() {
+            return None;
+        }
+        if shown.made_of != Some(key) && shown.work.is_none() {
+            let svg = cx.svg_renderer();
+            let decode = cx.background_spawn(async move { source.to_image_data(svg).ok() });
+            // The row owns the task, so it still exists when the picture is ready.
+            shown.work = Some(cx.spawn(async move |this, cx| {
+                let image = decode.await;
+                let _ = this.update(cx, |s, cx| {
+                    let Row { pictures, .. } = &mut s.rows[i];
+                    let shown = pictures.0.entry(id).or_default();
+                    shown.work = None;
+                    shown.made_of = Some(key);
+                    drop_image(std::mem::replace(&mut shown.image, image), cx);
+                    cx.notify();
+                });
+            }));
+        }
+        let (width, height) = (px(pic.width), px(pic.height));
+        Some(match shown.image.clone() {
+            Some(image) => img(image).w(width).h(height).into_any_element(),
+            None => div().w(width).h(height).into_any_element(),
+        })
+    }
 }
 
 fn raster(n: &Node) -> Option<Picture> {

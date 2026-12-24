@@ -214,7 +214,7 @@ impl Screens {
             return div().into_any_element();
         }
         if matches!(tag, "svg" | "img")
-            && let Some(view) = media::element(n, tk.text.into())
+            && let Some(view) = self.picture(i, n, tk.text.into(), cx)
         {
             return view;
         }
