@@ -21,6 +21,8 @@ pub struct Prefs {
     pub notify: Notify,
     /// x, y, width, height, maximised.
     pub window: Option<(f32, f32, f32, f32, bool)>,
+    /// The screen with that window. Its scaling is the unit of the position.
+    pub screen: Option<String>,
     pub last_profile: HashMap<String, String>,
     pub last_chat: HashMap<String, String>,
     /// Unsent text by `connection/profile/chat`.
@@ -54,6 +56,7 @@ impl Default for Prefs {
             sidebar_open: true,
             notify: Notify::default(),
             window: None,
+            screen: None,
             last_profile: HashMap::new(),
             last_chat: HashMap::new(),
             drafts: HashMap::new(),

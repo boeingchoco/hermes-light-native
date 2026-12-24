@@ -10,6 +10,7 @@ mod fatal;
 mod i18n;
 mod log_file;
 mod model_menu;
+mod place;
 mod prefs;
 mod prompts;
 mod rows;
@@ -25,7 +26,6 @@ mod workspace;
 
 use chat::Unsent;
 use connect::{Connect, ConnectEvent};
-use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use hermes_client::store::{Connection, Store};
 use i18n::{ta, tab};
@@ -64,7 +64,7 @@ impl Root {
                 theme::apply(prefs.appearance, prefs.text_size, cx);
                 cx.refresh_windows();
             }),
-            cx.observe_window_bounds(window, |_, window, cx| remember_bounds(window, cx)),
+            cx.observe_window_bounds(window, |_, window, cx| place::remember(window, cx)),
             cx.on_app_quit(|this, cx| {
                 // Windows logs off without closing the window first.
                 if let Screen::Workspace(workspace) = &this.screen {
@@ -170,44 +170,6 @@ fn has_sign_in(connection: &Connection) -> bool {
     connection.credential != hermes_client::auth::Credential::None
 }
 
-fn remember_bounds(window: &mut Window, cx: &mut App) {
-    let (bounds, maximised) = match window.window_bounds() {
-        WindowBounds::Windowed(bounds) => (bounds, false),
-        WindowBounds::Maximized(bounds) => (bounds, true),
-        WindowBounds::Fullscreen(_) => return,
-    };
-    let saved = (
-        f32::from(bounds.origin.x),
-        f32::from(bounds.origin.y),
-        f32::from(bounds.size.width),
-        f32::from(bounds.size.height),
-        maximised,
-    );
-    if Env::get(cx).prefs.window != Some(saved) {
-        Env::edit(cx, |prefs| prefs.window = Some(saved));
-    }
-}
-
-/// The window where it was, if that place still is on a screen.
-fn window_options(prefs: &prefs::Prefs, cx: &App) -> WindowOptions {
-    let saved = prefs.window.and_then(|(x, y, width, height, maximised)| {
-        let bounds = Bounds::new(point(px(x), px(y)), size(px(width.max(480.)), px(height.max(360.))));
-        // Windows takes a place on a second screen only together with that screen.
-        let display = cx.displays().into_iter().find(|display| display.bounds().contains(&bounds.center()))?;
-        let bounds = if maximised { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) };
-        Some((bounds, Some(display.id())))
-    });
-    let (bounds, display_id) =
-        saved.unwrap_or_else(|| (WindowBounds::centered(None, size(px(1180.), px(800.)), cx), None));
-    WindowOptions {
-        window_bounds: Some(bounds),
-        display_id,
-        window_min_size: Some(size(px(480.), px(360.))),
-        app_id: Some("HermesLightNative".into()),
-        ..TitleBar::window_options()
-    }
-}
-
 fn load_fonts(cx: &App) -> Result<()> {
     macro_rules! font {
         ($name:literal) => {
@@ -257,9 +219,17 @@ fn main() {
             gpui_kit::init(cx);
             actions::bind(cx);
             theme::apply(prefs.appearance, prefs.text_size, cx);
-            let options = window_options(&prefs, cx);
+            let options = place::options(&prefs, cx);
+            #[cfg(windows)]
+            let wanted = options.window_bounds.filter(|_| prefs.window.is_some());
             cx.set_global(Env { rt: handle, dir, prefs });
-            let window = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Root::new(store, window, cx)));
+            let window = gpui_kit::open_window(options, cx, move |window, cx| {
+                #[cfg(windows)]
+                if let Some(wanted) = wanted {
+                    place::undo_scaling(wanted, window);
+                }
+                cx.new(|cx| Root::new(store, window, cx))
+            });
             cx.spawn(async move |_| {
                 if let Err(error) = window.await {
                     fatal::quit(&ta("start.no_window", format!("{error:#}")));
