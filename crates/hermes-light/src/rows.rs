@@ -8,7 +8,7 @@ use crate::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::clipboard::Clipboard;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::text::TextViewStyle;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -122,7 +122,7 @@ impl Chat {
                         .when(user.delivery != Delivery::Sent, |d| d.opacity(0.7))
                         .text_size(rems(0.875))
                         .line_height(relative(1.6))
-                        .child(TextView::new(&self.plain_text(row.id, &text, cx)).selectable(true)),
+                        .child(ui::text_view(&self.plain_text(row.id, &text, cx))),
                 )
             })
             .child(
@@ -228,15 +228,13 @@ impl Chat {
             .py_1p5()
             .text_size(rems(0.9375))
             .line_height(relative(1.65))
-            .child(TextView::new(&state).selectable(true).style(text_style(tk)).code_block_actions(
-                move |block, _, cx| {
-                    let code = block.code();
-                    icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
-                        .xsmall()
-                        .icon(icon(IconName::Copy, 14.).text_color(code_color.text_soft2))
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
-                },
-            ))
+            .child(ui::text_view(&state).style(text_style(tk)).code_block_actions(move |block, _, cx| {
+                let code = block.code();
+                icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
+                    .xsmall()
+                    .icon(icon(IconName::Copy, 14.).text_color(code_color.text_soft2))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
+            }))
             .when(last, |d| {
                 d.child(
                     h_flex()
@@ -318,7 +316,7 @@ impl Chat {
                         .text_size(rems(0.8125))
                         .line_height(relative(1.6))
                         .text_color(tk.text_soft2)
-                        .child(TextView::new(&state).selectable(true).style(text_style(tk))),
+                        .child(ui::text_view(&state).style(text_style(tk))),
                 )
             })
             .into_any_element()

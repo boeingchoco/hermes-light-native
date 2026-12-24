@@ -3531,6 +3531,7 @@ dependencies = [
  "smallvec",
  "sys-locale",
  "tokio",
+ "url",
  "uuid",
  "windows 0.62.2",
 ]

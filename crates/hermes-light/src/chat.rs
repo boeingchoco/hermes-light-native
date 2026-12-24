@@ -13,7 +13,7 @@ use base64::Engine as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1983,7 +1983,7 @@ impl Chat {
                     .pr_8()
                     .text_size(rems(0.8125))
                     .line_height(relative(1.6))
-                    .child(TextView::new(&state).selectable(true).style(crate::rows::text_style(tk))),
+                    .child(ui::text_view(&state).style(crate::rows::text_style(tk))),
             )
             .child(div().absolute().top_1().right_1().child(
                 icon_button("close-note", IconName::X, t("common.close"), cx).xsmall().on_click(cx.listener(

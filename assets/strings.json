@@ -371,6 +371,18 @@
   "Copy output",
   "출력 복사"
  ],
+ "link.title": [
+  "This link was not opened",
+  "링크를 열지 않았어요"
+ ],
+ "link.body": [
+  "Only plain web links open from here. The real address of this one is:\n\n{A}",
+  "여기서는 일반 웹 주소만 열려요. 이 링크의 실제 주소는 다음과 같아요.\n\n{A}"
+ ],
+ "link.copy": [
+  "Copy address",
+  "주소 복사"
+ ],
  "thread.branch": [
   "Branch in new chat",
   "새 채팅으로 분기"
