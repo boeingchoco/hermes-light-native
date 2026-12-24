@@ -701,9 +701,14 @@ impl Screens {
         };
         let told = row.kept.sizes.get(&id).copied();
         let same = told.is_some_and(|old| size_only && (old.width, old.height) == (size.width, size.height));
-        if !same && told != Some(size) {
+        if same || told == Some(size) {
+            return;
+        }
+        if row.offer(Event::Size { id, value: size }) {
             row.kept.sizes.insert(id, size);
-            row.send(Event::Size { id, value: size });
+        } else {
+            // The box is measured again with the next frame of the window.
+            row.behind = true;
         }
     }
 

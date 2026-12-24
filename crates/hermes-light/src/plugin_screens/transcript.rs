@@ -108,13 +108,18 @@ impl Screens {
             let wanted = empty && row.surfaces().any(|n| prop(n, "area") == EMPTY);
             let ticket = wanted.then(|| format!("empty-{session}"));
             if row.slot.as_ref().is_some_and(|(old, id)| old != session || id.starts_with("empty-") != wanted) {
-                row.slot = None;
-                row.send(Event::Slot { value: Value::Null });
+                match row.offer(Event::Slot { value: Value::Null }) {
+                    true => row.slot = None,
+                    false => row.behind = true,
+                }
             }
             let Some(ticket) = ticket else { continue };
             if row.slot.is_none() {
-                row.slot = Some((session.into(), ticket.clone()));
-                row.send(Event::Slot { value: json!({"area":EMPTY,"ticket":ticket,"props":{"sessionId":session}}) });
+                let slot = json!({"area":EMPTY,"ticket":ticket,"props":{"sessionId":session}});
+                match row.offer(Event::Slot { value: slot }) {
+                    true => row.slot = Some((session.into(), ticket.clone())),
+                    false => row.behind = true,
+                }
             }
             let Some(root) = row.root.clone() else { continue };
             for n in &root.children {
