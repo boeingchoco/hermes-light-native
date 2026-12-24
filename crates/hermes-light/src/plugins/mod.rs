@@ -8,6 +8,7 @@ mod desktop;
 mod due;
 mod fields;
 mod install;
+mod listing;
 mod page;
 mod store;
 

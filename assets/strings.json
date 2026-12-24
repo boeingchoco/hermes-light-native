@@ -363,6 +363,10 @@
   "Updates could not be checked",
   "업데이트를 확인하지 못했어요"
  ],
+ "plug.not_refreshed": [
+  "This list may be out of date: {A}",
+  "목록이 최신이 아닐 수 있어요: {A}"
+ ],
  "plug.uncertain": [
   "The answer got lost, and the server may still be at work. Look at the list before you try again.",
   "응답을 받지 못했어요. 서버에서 작업이 계속되고 있을 수 있으니, 다시 시도하기 전에 목록을 확인하세요."

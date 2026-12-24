@@ -5,6 +5,7 @@
 use super::catalogue::Catalogue;
 use super::due::{AllDue, Due, Slot, Wait};
 use super::install;
+use super::listing::{Asked, Listing, Load};
 use super::page::short;
 use crate::dialogs;
 use crate::i18n::{t, ta, tab};
@@ -28,23 +29,6 @@ use std::time::Duration;
 /// The gateway looks for new entries every few hours.
 const CATALOGUE_AGE: Duration = Duration::from_secs(3600);
 const FINDINGS: usize = 8;
-
-#[derive(Default)]
-pub enum Load<T> {
-    #[default]
-    Waiting,
-    Ready(T),
-    Failed(String),
-}
-
-impl<T> Load<T> {
-    pub fn ready(&self) -> Option<&T> {
-        match self {
-            Load::Ready(value) => Some(value),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Work {
@@ -218,9 +202,11 @@ fn land<T>(
 pub struct PluginStore {
     server: Entity<Server>,
     pub profile: String,
-    /// Those of `profile`.
-    pub plugins: Load<Vec<Plugin>>,
+    /// The plugins of `profile`.
+    pub list: Listing,
     pub auto_update: Option<bool>,
+    /// The switch for `auto_update` was used, and the answer is not here yet.
+    pub switching_auto: bool,
     pub catalogue: Load<Rc<Catalogue>>,
     running: Running,
     due: AllDue,
@@ -231,6 +217,7 @@ pub struct PluginStore {
     /// The page is on the screen.
     shown: bool,
     reading: Task<()>,
+    reading_auto: Task<()>,
     reading_catalogue: Option<Task<()>>,
 }
 
@@ -239,8 +226,9 @@ impl PluginStore {
         Self {
             server,
             profile,
-            plugins: Load::Waiting,
+            list: Listing::default(),
             auto_update: None,
+            switching_auto: false,
             catalogue: Load::Waiting,
             running: Running::default(),
             due: AllDue::default(),
@@ -249,6 +237,7 @@ impl PluginStore {
             restarting: false,
             shown: false,
             reading: Task::ready(()),
+            reading_auto: Task::ready(()),
             reading_catalogue: None,
         }
     }
@@ -290,9 +279,10 @@ impl PluginStore {
             return;
         }
         self.profile = profile;
-        self.plugins = Load::Waiting;
+        self.list.clear();
         self.auto_update = None;
         self.reading = Task::ready(());
+        self.reading_auto = Task::ready(());
         if self.shown {
             self.reload(cx);
         }
@@ -315,53 +305,62 @@ impl PluginStore {
         cx.notify();
     }
 
-    /// Keeps what is on the screen until the answer is here.
+    /// Keeps what is on the screen until the answers are here, and shows each as soon as it is.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let (client, profile) = (self.client(cx), self.profile.clone());
+        let (client, profile, asked) = (self.client(cx), self.profile.clone(), self.list.ask());
         self.reading = cx.spawn(async move |this, cx| {
-            let (plugins, auto) = futures::join!(client.plugins(&profile), client.plugin_auto_update(&profile));
-            let _ = this.update(cx, |this, cx| {
-                match plugins {
-                    Ok(plugins) => this.set_plugins(plugins),
-                    Err(error) if this.plugins.ready().is_none() => this.plugins = Load::Failed(explain(&error)),
-                    Err(_) => {}
-                }
-                this.auto_update = auto.ok().or(this.auto_update);
-                cx.notify();
-            });
+            let answer = client.plugins(&profile).await;
+            let _ = this.update(cx, |this, cx| this.listed(asked, answer, cx));
         });
+        self.read_auto_update(cx);
         cx.notify();
     }
 
-    fn set_plugins(&mut self, plugins: Vec<Plugin>) {
-        self.due.follow(&self.profile, &plugins);
-        self.plugins = Load::Ready(plugins.into_iter().filter(Plugin::is_listed).collect());
+    fn read_auto_update(&mut self, cx: &mut Context<Self>) {
+        // The answer to the switch says it.
+        if self.switching_auto {
+            return;
+        }
+        let (client, profile) = (self.client(cx), self.profile.clone());
+        self.reading_auto = cx.spawn(async move |this, cx| {
+            let Ok(auto) = client.plugin_auto_update(&profile).await else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.auto_update = Some(auto);
+                cx.notify();
+            });
+        });
+    }
+
+    fn listed(&mut self, asked: Asked, answer: Result<Vec<Plugin>, Error>, cx: &mut Context<Self>) {
+        if self.list.is_late(asked) {
+            return self.reload(cx);
+        }
+        if let Ok(plugins) = &answer {
+            self.due.follow(&self.profile, plugins);
+        }
+        self.list.set(answer);
+        cx.notify();
     }
 
     /// The row as the gateway has it now.
     fn put(&mut self, profile: &str, plugin: Option<Plugin>, cx: &mut Context<Self>) {
-        let Load::Ready(plugins) = &mut self.plugins else { return };
-        if self.profile != profile {
-            return;
-        }
-        match plugin.and_then(|new| Some((plugins.iter_mut().find(|old| old.id() == new.id())?, new))) {
-            Some((old, new)) => *old = new,
-            None => self.reload(cx),
+        if self.profile == profile && !self.list.put(plugin) {
+            self.reload(cx);
         }
     }
 
     pub fn plugin(&self, id: &str) -> Option<&Plugin> {
-        self.plugins.ready()?.iter().find(|plugin| plugin.id() == id)
+        self.list.rows.ready()?.iter().find(|plugin| plugin.id() == id)
     }
 
     /// The copy that was installed from this entry of the catalogue.
     pub fn installed(&self, entry: &str) -> Option<&Plugin> {
-        self.plugins.ready()?.iter().find(|plugin| is_from(plugin, entry))
+        self.list.rows.ready()?.iter().find(|plugin| is_from(plugin, entry))
     }
 
     /// Another plugin that has the name of this entry.
     pub fn namesake(&self, entry: &str) -> Option<&Plugin> {
-        self.plugins.ready()?.iter().find(|plugin| plugin.name == entry && !is_from(plugin, entry))
+        self.list.rows.ready()?.iter().find(|plugin| plugin.name == entry && !is_from(plugin, entry))
     }
 
     pub fn need_catalogue(&mut self, again: bool, cx: &mut Context<Self>) {
@@ -455,6 +454,7 @@ impl PluginStore {
             let gone = |result| left_behind(&server, &result).into_notification(title);
             land(&this, cx, result, gone, |this, result, window, cx| {
                 this.running.0.remove(&slot);
+                this.list.changed();
                 if result.as_ref().is_err_and(is_uncertain) && this.profile == slot.0 {
                     this.reload(cx);
                 }
@@ -699,7 +699,7 @@ impl PluginStore {
         told: impl FnOnce(&Result<Landed, Error>, &mut Window, &mut App) -> bool + 'static,
     ) {
         let (label, name) = (id.to_owned(), install.reviewed.name.clone());
-        let own = self.plugins.ready().filter(|_| self.profile == profile);
+        let own = self.list.rows.ready().filter(|_| self.profile == profile);
         let known = own.map(|plugins| plugins.iter().any(|plugin| plugin.name == name));
         let call = move |client: Client, profile: String| async move {
             let why = match client.install_plugin(&profile, &install).await {
@@ -773,7 +773,7 @@ impl PluginStore {
         if std::mem::replace(&mut self.checking, true) {
             return;
         }
-        let (client, profile) = (self.client(cx), self.profile.clone());
+        let (client, profile, asked) = (self.client(cx), self.profile.clone(), self.list.ask());
         cx.spawn_in(window, async move |this, cx| {
             let answer = client.check_plugins(&profile).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -783,7 +783,7 @@ impl PluginStore {
                         if let Some(note) = found(&checked).filter(|_| this.shown) {
                             window.push_notification(note.into_notification(t("plug.check")), cx);
                         }
-                        this.set_plugins(checked.plugins);
+                        this.listed(asked, Ok(checked.plugins), cx);
                     }
                     Ok(_) => {}
                     Err(error) => fail(&error, t("plug.fail_check"), window, cx),
@@ -809,6 +809,7 @@ impl PluginStore {
             };
             land(&this, cx, answer, gone, |this, answer, window, cx| {
                 this.updating_all = false;
+                this.list.changed();
                 match answer {
                     Ok(all) => {
                         window.push_notification(all_done(&all).into_notification(t("plug.update_all")), cx);
@@ -823,13 +824,20 @@ impl PluginStore {
     }
 
     pub fn set_auto_update(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.switching_auto, true) {
+            return;
+        }
+        self.reading_auto = Task::ready(());
         let before = self.auto_update.replace(on);
         let (client, profile) = (self.client(cx), self.profile.clone());
         cx.spawn_in(window, async move |this, cx| {
             let answer = client.set_plugin_auto_update(&profile, on).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.switching_auto = false;
                 if this.profile == profile {
                     this.auto_update = answer.as_ref().ok().copied().or(before);
+                } else {
+                    this.read_auto_update(cx);
                 }
                 if let Err(error) = answer {
                     fail(&error, t("plug.auto_update"), window, cx);

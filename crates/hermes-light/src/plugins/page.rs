@@ -5,8 +5,9 @@ use super::desktop;
 use super::due::{Due, Wait};
 use super::fields::FieldForm;
 use super::install::{self, facts, line};
+use super::listing::Load;
 use super::soft_button;
-use super::store::{Load, PluginStore, Work};
+use super::store::{PluginStore, Work};
 use crate::dialogs::{self, main_button};
 use crate::i18n::{t, ta};
 use crate::theme::{FONT_MONO, Tokens};
@@ -182,7 +183,7 @@ impl PluginPage {
             let words = [&plugin.name, &plugin.description];
             self.show.fits(plugin) && words.into_iter().any(|text| text.to_lowercase().contains(&query))
         };
-        let plugins = self.store.read(cx).plugins.ready();
+        let plugins = self.store.read(cx).list.rows.ready();
         plugins.into_iter().flatten().filter(fits).cloned().collect()
     }
 
@@ -272,7 +273,7 @@ impl PluginPage {
     fn render_top(&self, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let store = self.store.read(cx);
         let counts = [
-            (Tab::Installed, "plug.installed_tab", store.plugins.ready().map(Vec::len)),
+            (Tab::Installed, "plug.installed_tab", store.list.rows.ready().map(Vec::len)),
             (Tab::Catalogue, "plug.catalogue_tab", store.catalogue.ready().map(|catalogue| catalogue.len())),
         ];
         let tabs = counts.map(|(tab, label, count)| {
@@ -350,11 +351,22 @@ impl PluginPage {
         )
     }
 
+    /// The list on the screen is older than it should be.
+    fn render_old(&self, tk: &Tokens, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let error = self.store.read(cx).list.old.as_ref()?;
+        let text = line(IconName::CircleAlert, tk.warn, ta("plug.not_refreshed", error));
+        Some(h_flex().gap_3().child(div().flex_1().min_w_0().child(text)).child(
+            soft_button("refresh", cx).label(t("common.retry")).on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |store, cx| store.reload(cx));
+            })),
+        ))
+    }
+
     // ---- the installed plugins ----
 
     fn render_own_tools(&self, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let store = self.store.read(cx);
-        let updates = store.plugins.ready().into_iter().flatten().filter(|plugin| plugin.update.is_some()).count();
+        let updates = store.list.rows.ready().into_iter().flatten().filter(|plugin| plugin.update.is_some()).count();
         let busy = store.checking || store.updating_all;
         let auto = store.auto_update;
         let this = cx.entity().downgrade();
@@ -405,6 +417,7 @@ impl PluginPage {
                                         .small()
                                         .accessibility_label(t("plug.auto_update"))
                                         .checked(on)
+                                        .disabled(store.switching_auto)
                                         .on_change(cx.listener(|this, on: &bool, window, cx| {
                                             let on = *on;
                                             this.store.update(cx, |store, cx| store.set_auto_update(on, window, cx));
@@ -432,7 +445,7 @@ impl PluginPage {
     }
 
     fn render_own(&self, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
-        match &self.store.read(cx).plugins {
+        match &self.store.read(cx).list.rows {
             Load::Waiting => return waiting(tk).into_any_element(),
             Load::Failed(error) => {
                 let error = error.clone();
@@ -445,7 +458,7 @@ impl PluginPage {
         let words = self.own_search.read(cx).value();
         let here = desktop::rows(&words, cx);
         if plugins.is_empty() && here.is_empty() {
-            let none = self.store.read(cx).plugins.ready().is_some_and(Vec::is_empty);
+            let none = self.store.read(cx).list.rows.ready().is_some_and(Vec::is_empty);
             return empty(t(if none { "plug.none" } else { "plug.no_hits" }), tk).into_any_element();
         }
         let rows: Vec<_> =
@@ -885,7 +898,7 @@ impl PluginPage {
             return row.child(div().child(done)).child(see).children(self.render_update(0, &plugin, cx));
         }
         // Without the list nobody knows whether it is there already.
-        let ready = store.plugins.ready().is_some();
+        let ready = store.list.rows.ready().is_some();
         let namesake = store.namesake(&entry.name).map(|plugin| plugin.id().to_owned());
         let picked = entry.clone();
         let install =
@@ -943,6 +956,7 @@ impl Render for PluginPage {
                     .gap_3()
                     .when(self.open.is_none(), |d| d.child(self.render_top(&tk, cx)))
                     .children(self.render_due(&tk, cx))
+                    .children(self.render_old(&tk, cx))
                     .child(body),
             )
     }
