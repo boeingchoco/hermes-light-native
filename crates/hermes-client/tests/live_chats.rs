@@ -81,12 +81,26 @@ fn skin_and_font_of_a_profile() {
         assert!(events.until(20, ready).await["skin"].is_object());
         events.online().await;
 
-        let before = client.config("default", None, "reasoning").await.unwrap();
+        // A neighbour that the user has set, next to the font in the file.
+        let config = format!("{}/api/config?profile=default", backend.url);
+        let neighbour = json!({"config": {"desktop": {"repo_scan_exclude_paths": ["/tmp/none"]}}});
+        let request = reqwest::Client::builder().no_proxy().build().unwrap().put(config);
+        let request = request.header("X-Hermes-Session-Token", &backend.token).body(neighbour.to_string());
+        let sent = rt.spawn(request.header("content-type", "application/json").send()).await.unwrap().unwrap();
+        assert!(sent.status().is_success());
+
+        let config = async || {
+            let mut config = client.get("/api/config?include_defaults=false&profile=default").await.unwrap();
+            let font = config["desktop"].as_object_mut().unwrap().remove("font_family");
+            (config, font)
+        };
+        let (before, none) = config().await;
+        assert_eq!((&before["desktop"]["repo_scan_exclude_paths"][0], none), (&json!("/tmp/none"), None));
         for font in ["'IBM Plex Sans', Inter", ""] {
             client.set_font("default", font).await.unwrap();
             assert_eq!(client.font("default").await.unwrap(), font);
+            assert_eq!(config().await.0, before, "nothing else changes");
         }
-        assert_eq!(client.config("default", None, "reasoning").await.unwrap(), before, "nothing else changes");
     });
 }
 
