@@ -138,6 +138,10 @@ pub(super) fn is_session(id: &str) -> bool {
 pub(super) fn same_profile(profile: &str, target: &Value) -> bool {
     target == profile || target == &json!({"profile":profile})
 }
+pub(super) fn same_route(connection: &str, profile: &str, target: &Value) -> bool {
+    same_profile(profile, target)
+        || (target["connectionId"] == connection && target["profile"] == profile && target["targetProfile"] == profile)
+}
 
 // Reserve a narrow chord family for extension actions, outside app and editor shortcuts.
 pub(super) fn chord(combo: &str) -> Option<char> {

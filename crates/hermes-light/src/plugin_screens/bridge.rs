@@ -60,7 +60,7 @@ enum Reading {
 }
 
 impl Reading {
-    fn parse(op: &str, args: &Value, profile: &str) -> Option<Self> {
+    fn parse(op: &str, args: &Value, profile: &str, connection: &str) -> Option<Self> {
         match op {
             "rest" => Some(Self::Rest(args["path"].as_str()?.into(), Rest::parse(args["options"].clone())?)),
             "sessions" => {
@@ -68,7 +68,7 @@ impl Reading {
                 own.then(|| Self::Sessions(args["limit"].as_u64().unwrap_or(200)))
             }
             _ => {
-                if op == "requestProfile" && !policy::same_profile(profile, &args["target"]) {
+                if op == "requestProfile" && !policy::same_route(connection, profile, &args["target"]) {
                     return None;
                 }
                 let (name, params) = (args["method"].as_str()?, &args["params"]);
@@ -178,7 +178,7 @@ impl Screens {
                 }
             }
             "rest" | "request" | "requestProfile" | "sessions" => {
-                if let Some(reading) = Reading::parse(&op, &args, &self.profile) {
+                if let Some(reading) = Reading::parse(&op, &args, &self.profile, &self.server.read(cx).id) {
                     return self.read(i, id, reading, cx);
                 }
             }
@@ -218,25 +218,42 @@ mod tests {
     use std::prelude::v1::test;
 
     #[test]
+    fn a_profile_route_must_name_the_active_connection_and_agent() {
+        let route = json!({"connectionId":"c1","mode":"remote","primary":true,"profile":"work","targetProfile":"work"});
+        let accepts = |target: Value| {
+            let args = json!({"target":target,"method":"session.list","params":{}});
+            matches!(Reading::parse("requestProfile", &args, "work", "c1"), Some(Reading::List(_)))
+        };
+        assert!(accepts(route.clone()));
+        for field in ["connectionId", "profile", "targetProfile"] {
+            let mut other = route.clone();
+            other[field] = "elsewhere".into();
+            assert!(!accepts(other.clone()));
+            other.as_object_mut().unwrap().remove(field);
+            assert!(!accepts(other));
+        }
+    }
+
+    #[test]
     fn a_request_is_checked_before_it_goes_out() {
         let args =
             |method: &str, params: Value| json!({"method": method, "params": params, "target": {"profile": "work"}});
         for op in ["request", "requestProfile"] {
-            assert!(matches!(Reading::parse(op, &args("ping", json!({})), "work"), Some(Reading::Simple(_))));
+            assert!(matches!(Reading::parse(op, &args("ping", json!({})), "work", "c1"), Some(Reading::Simple(_))));
             assert!(matches!(
-                Reading::parse(op, &args("session.list", json!({"limit": 5})), "work"),
+                Reading::parse(op, &args("session.list", json!({"limit": 5})), "work", "c1"),
                 Some(Reading::List(_))
             ));
-            assert!(Reading::parse(op, &args("session.history", json!({"session_id": "a"})), "work").is_none());
-            assert!(Reading::parse(op, &args("session.list", json!({"profile": "home"})), "work").is_none());
+            assert!(Reading::parse(op, &args("session.history", json!({"session_id": "a"})), "work", "c1").is_none());
+            assert!(Reading::parse(op, &args("session.list", json!({"profile": "home"})), "work", "c1").is_none());
         }
-        assert!(Reading::parse("requestProfile", &args("ping", json!({})), "home").is_none(), "another agent");
+        assert!(Reading::parse("requestProfile", &args("ping", json!({})), "home", "c1").is_none(), "another agent");
         assert!(matches!(
-            Reading::parse("sessions", &json!({"profile": "work", "limit": 9}), "work"),
+            Reading::parse("sessions", &json!({"profile": "work", "limit": 9}), "work", "c1"),
             Some(Reading::Sessions(9))
         ));
-        assert!(Reading::parse("sessions", &json!({"profile": "home"}), "work").is_none());
-        assert!(Reading::parse("rest", &json!({"path": "/x", "options": {"method": "TRACE"}}), "work").is_none());
+        assert!(Reading::parse("sessions", &json!({"profile": "home"}), "work", "c1").is_none());
+        assert!(Reading::parse("rest", &json!({"path": "/x", "options": {"method": "TRACE"}}), "work", "c1").is_none());
     }
 
     #[test]
