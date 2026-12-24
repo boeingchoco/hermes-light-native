@@ -1,6 +1,7 @@
 //! Drawing of single transcript rows. State lives in [`Chat`]; this file only reads it.
 
 use crate::{
+    callout::callouts,
     chat::Chat,
     i18n::{t, ta},
     theme::{FONT_MONO, Tokens},
@@ -229,13 +230,15 @@ impl Chat {
             .py_1p5()
             .text_size(rems(0.9375))
             .line_height(relative(1.65))
-            .child(ui::text_view(&state).style(text_style(tk)).code_block_actions(move |block, _, cx| {
-                let code = block.code();
-                icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
-                    .xsmall()
-                    .icon(icon(IconName::Copy, 14.).text_color(code_color.text_soft2))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
-            }))
+            .child(ui::text_view(&state).style(text_style(tk)).markdown_extensions(callouts()).code_block_actions(
+                move |block, _, cx| {
+                    let code = block.code();
+                    icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
+                        .xsmall()
+                        .icon(icon(IconName::Copy, 14.).text_color(code_color.text_soft2))
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
+                },
+            ))
             .when(last, |d| {
                 d.child(
                     h_flex()

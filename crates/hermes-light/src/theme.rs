@@ -51,6 +51,8 @@ pub struct Tokens {
     pub ok: Hsla,
     pub warn: Hsla,
     pub bad: Hsla,
+    /// The callout "Important".
+    pub magenta: Hsla,
     pub bad_solid: Hsla,
     pub error_fill: Hsla,
     pub error_line: Hsla,
@@ -70,6 +72,11 @@ fn ca(hex: u32) -> Hsla {
 impl Tokens {
     pub fn get(cx: &App) -> Tokens {
         *cx.global::<Tokens>()
+    }
+
+    #[cfg(test)]
+    pub fn both() -> [(&'static str, Self); 2] {
+        [("light", Self::light()), ("dark", Self::dark())]
     }
 
     fn light() -> Self {
@@ -102,6 +109,7 @@ impl Tokens {
             ok: c(0x0f6d4a),
             warn: c(0x8a4b00),
             bad: c(0xa22a20),
+            magenta: c(0x8a1a8f),
             bad_solid: c(0xa22a20),
             error_fill: ca(0xb3264014),
             error_line: ca(0xb4283c66),
@@ -139,6 +147,7 @@ impl Tokens {
             ok: ca(0x00f27a99),
             warn: c(0xf2c230),
             bad: c(0xff7373),
+            magenta: c(0xe58bf5),
             bad_solid: c(0xa22a20),
             error_fill: ca(0xf299a614),
             error_line: ca(0xf0949e66),

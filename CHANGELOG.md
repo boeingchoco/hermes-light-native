@@ -5,6 +5,8 @@ The app has the version of the Hermes Agent release it is made for.
 
 ## [Unreleased]
 
+- Notes, tips and warnings in answers (`> [!NOTE]` and the like) have an icon, a title and a colour.
+
 ## [1.1.0] - not released yet
 
 The first version, for Hermes Agent 1.1.0.

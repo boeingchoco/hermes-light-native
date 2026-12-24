@@ -315,6 +315,26 @@
   "Paste image",
   "이미지 붙여넣기"
  ],
+ "callout.note": [
+  "Note",
+  "참고"
+ ],
+ "callout.tip": [
+  "Tip",
+  "팁"
+ ],
+ "callout.important": [
+  "Important",
+  "중요"
+ ],
+ "callout.warning": [
+  "Warning",
+  "경고"
+ ],
+ "callout.caution": [
+  "Caution",
+  "주의"
+ ],
  "thread.loading": [
   "Loading chat",
   "채팅을 불러오는 중"
