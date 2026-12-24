@@ -44,6 +44,8 @@ Two reviews of the first build led to the changes below. "Before" means that bui
 - A chat is not read-only for ever after one failed attempt to open it.
 - Several fixes for lost, doubled or misplaced lines after a reconnect.
 - An answer that repeated itself and was stopped keeps its "stopped" mark.
+- "Send again" for a message the server did not keep gives the text back when files were attached to it. Before, it did
+  nothing.
 
 ### Windows
 

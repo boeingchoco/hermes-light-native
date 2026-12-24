@@ -1718,9 +1718,18 @@ impl Chat {
             });
             if let Some((id, user)) = last
                 && self.transcript.is_unsaved(id)
-                && user.attachments.is_empty()
             {
-                self.send(Outgoing::text(user.text, Mode::Now), window, cx);
+                if user.attachments.is_empty() {
+                    self.send(Outgoing::text(user.text, Mode::Now), window, cx);
+                    return;
+                }
+                // The files went with the first try, and nobody kept them.
+                self.composer.update(cx, |composer, cx| {
+                    if !composer.text(cx).starts_with(&user.text) {
+                        composer.restore(&user.text, Vec::new(), window, cx);
+                    }
+                });
+                window.push_notification(Notification::warning(t("attach.again")), cx);
             }
         }
     }
