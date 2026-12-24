@@ -1045,6 +1045,113 @@ fn an_answer_the_server_could_not_store_stays_even_in_a_new_chat() {
 }
 
 #[test]
+fn rows_that_are_stored_later_are_not_drawn_twice() {
+    let user = |id: i64, submission: &str| json!({"id": id, "role": "user", "content": "질문", "display_metadata": {"submission_id": submission}});
+    let answer = |id: i64, text: &str| json!({"id": id, "role": "assistant", "content": text});
+    let ask = |s: &mut Shadow, id: &str, complete: Value| {
+        let changes = s.transcript.local_send(id, "질문", vec![]);
+        s.check(&changes);
+        let pending = json!([{"admission_id": id, "input_id": id, "status": "started", "text": "질문"}]);
+        s.apply(&e("session.info", json!({"pending": pending, "running": true})));
+        s.apply(&e("message.start", json!({"turn_id": id})));
+        s.apply(&e("message.complete", complete));
+    };
+    let words = |s: &Shadow| -> Vec<String> {
+        let word = |r: &Row| match &r.kind {
+            RowKind::User(u) => u.submission_id.clone().unwrap(),
+            RowKind::Text { markdown, .. } => markdown.clone(),
+            RowKind::Notice { title, .. } => format!("({title})"),
+            other => format!("{other:?}"),
+        };
+        s.rows.iter().map(word).collect()
+    };
+    let unsaved = json!({"status": "complete", "text": "첫 답", "unsaved": "locked", "warning": "저장 못 함"});
+    let saved = json!({"status": "complete", "text": "둘째 답"});
+
+    // The question was stored at the start of its turn, or nothing of the turn was.
+    for first in [vec![user(1, "a")], vec![]] {
+        let mut s = Shadow::default();
+        ask(&mut s, "a", unsaved.clone());
+        s.reconcile(first);
+        assert_eq!(words(&s), ["a", "첫 답", "(저장 못 함)"]);
+        // The next turn is stored, and the server writes the rest of the first one with it.
+        ask(&mut s, "b", saved.clone());
+        let all = vec![user(1, "a"), answer(2, "첫 답\n"), user(3, "b"), answer(4, "둘째 답")];
+        s.reconcile(all.clone());
+        let once = ["a", "첫 답\n", "(저장 못 함)", "b", "둘째 답"];
+        assert_eq!(words(&s), once);
+        s.load(all, &Value::Null, &[]);
+        assert_eq!(words(&s), once);
+    }
+
+    // The next turn is stored without the first one. The same question is another message.
+    let mut s = Shadow::default();
+    ask(&mut s, "a", unsaved);
+    s.reconcile(vec![]);
+    ask(&mut s, "b", saved);
+    s.reconcile(vec![user(3, "b"), answer(4, "둘째 답")]);
+    assert_eq!(words(&s), ["a", "첫 답", "(저장 못 함)", "b", "둘째 답"]);
+}
+
+#[test]
+fn an_answer_that_is_not_stored_outlives_a_load_without_a_reconcile() {
+    let row = |id: i64, role: &str, text: &str| json!({"id": id, "role": role, "content": text});
+    let first = vec![row(1, "user", "첫 질문"), row(2, "assistant", "첫 답")];
+    let turn = |s: &mut Shadow, persisted: Value| {
+        let changes = s.transcript.local_send("b", "질문", vec![]);
+        s.check(&changes);
+        let pending = json!([{"admission_id": "b", "input_id": "b", "status": "started", "text": "질문"}]);
+        s.apply(&json!({"type": "session.info", "seq": 1, "payload": {"pending": pending, "running": true}}));
+        s.apply(&json!({"type": "message.start", "seq": 2, "payload": {"turn_id": "b"}}));
+        let end = json!({"status": "complete", "text": "답", "unsaved": "locked", "warning": "저장 못 함", "persisted_turn": persisted});
+        s.apply(&json!({"type": "message.complete", "seq": 3, "payload": end}));
+        s.apply(&json!({"type": "btw.complete", "seq": 4, "payload": {"question": "몇 시야?", "text": "세 시"}}));
+    };
+    let persisted = json!({"submission_id": "b", "complete": true, "user_row_id": 3});
+    let mut question = row(3, "user", "질문");
+    question["display_metadata"] = json!({"submission_id": "b"});
+    let stored = [first.clone(), vec![question]].concat();
+
+    // The rows could not be read after the turn, so everything is loaded again. The log of the server still
+    // has the last turn and what came after it.
+    let mut s = Shadow::default();
+    s.load(first.clone(), &Value::Null, &[]);
+    turn(&mut s, persisted.clone());
+    let before: Vec<_> = s.rows.iter().map(|r| r.kind.clone()).collect();
+    assert_eq!(before.len(), 6);
+    let log = [
+        json!({"type": "message.start", "seq": 2, "payload": {"turn_id": "b"}}),
+        json!({"type": "message.complete", "seq": 3, "payload": {"status": "complete", "text": "답"}}),
+        json!({"type": "btw.complete", "seq": 4, "payload": {"question": "몇 시야?", "text": "세 시"}}),
+    ];
+    s.load(stored.clone(), &json!({"running": false, "last_sequence": 4}), &log);
+    assert_eq!(s.rows.iter().map(|r| r.kind.clone()).collect::<Vec<_>>(), before);
+    assert!(s.reconcile(stored).is_empty());
+
+    // A question was taken back: what followed it goes with it.
+    let mut s = Shadow::default();
+    s.load(first.clone(), &Value::Null, &[]);
+    turn(&mut s, persisted);
+    s.load(first, &Value::Null, &[]);
+    assert_eq!(s.rows.len(), 2);
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "a"})));
+    s.apply(&e("message.complete", json!({"status": "complete", "text": "첫 답"})));
+    s.reconcile(vec![row(2, "assistant", "첫 답")]);
+    turn(&mut s, Value::Null);
+    s.load(vec![], &Value::Null, &[]);
+    assert_eq!(s.rows.len(), 0, "{:?}", s.rows);
+
+    // The same error again is news.
+    let mut s = Shadow::default();
+    for seq in 1..3 {
+        s.apply(&json!({"type": "error", "seq": seq, "payload": {"message": "끊김"}}));
+        s.load(vec![], &json!({"last_sequence": seq}), &[]);
+        assert_eq!(s.rows.len(), seq);
+    }
+}
+
+#[test]
 fn a_stored_notice_does_not_take_the_place_of_a_side_answer() {
     let mut s = Shadow::default();
     s.load(vec![json!({"id": 1, "role": "user", "content": "시작"})], &Value::Null, &[]);

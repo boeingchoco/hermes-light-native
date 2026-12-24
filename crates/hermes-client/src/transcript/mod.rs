@@ -54,6 +54,8 @@ pub struct Transcript {
     notes: Vec<Note>,
     /// Live rows that become notes when the stored rows arrive without them.
     loose: HashSet<RowId>,
+    /// Epoch and number of events with such a row. A load keeps the row and can read the event again.
+    asides: HashSet<(Option<String>, u64)>,
     turn: live::Turn,
     started: HashSet<String>,
     running: bool,

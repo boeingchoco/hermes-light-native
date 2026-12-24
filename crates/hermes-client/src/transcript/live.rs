@@ -167,15 +167,13 @@ impl Transcript {
             }
             "error" => {
                 if let Some(s) = field(p, "message") {
-                    let row = self.insert(self.turn_end(), text::error(s, p), &mut out);
-                    self.loose.insert(row);
+                    self.aside(event, text::error(s, p), &mut out);
                 }
             }
             "background.complete" | "btw.complete" => {
                 if let Some(s) = field(p, "text") {
                     let title = field(p, "question").unwrap_or("Background task completed").into();
-                    let row = self.insert(self.turn_end(), RowKind::Notice { title, body: Some(s.into()) }, &mut out);
-                    self.loose.insert(row);
+                    self.aside(event, RowKind::Notice { title, body: Some(s.into()) }, &mut out);
                 }
             }
             "message.start" | "message.delta" | "reasoning.delta" | "message.interim" | "message.complete"
@@ -200,6 +198,15 @@ impl Transcript {
             _ => {}
         }
         out
+    }
+
+    /// Adds a row that the server does not store.
+    fn aside(&mut self, event: &Value, kind: RowKind, out: &mut Vec<Change>) {
+        if event["seq"].as_u64().is_some_and(|seq| !self.asides.insert((self.epoch.clone(), seq))) {
+            return;
+        }
+        let row = self.insert(self.turn_end(), kind, out);
+        self.loose.insert(row);
     }
 
     fn start(&mut self, p: &Value, admission: Option<&str>, generation: u64, out: &mut Vec<Change>) {

@@ -8,11 +8,18 @@ impl Transcript {
     /// `replay` holds the log of the running turn and may go on with events that came in since. They can be
     /// applied again without harm.
     pub fn load(&mut self, stored: Vec<Value>, snapshot: &Value, replay: &[Value]) -> Vec<Change> {
-        let raw = unique(stored);
+        self.raw = unique(stored);
+        self.drop_taken_back();
+        self.keep_loose();
+        let (raw, mut asides) = (take(&mut self.raw), take(&mut self.asides));
+        if self.running {
+            // The rows of this turn come back with its log.
+            asides.clear();
+        }
         let known: HashSet<_> = raw.iter().filter_map(stored::identity).collect();
         let mut notes = take(&mut self.notes);
         notes.retain(|note| note.after.as_ref().is_none_or(|after| known.contains(after)));
-        *self = Self { next: self.next, raw, notes, ..Self::default() };
+        *self = Self { next: self.next, raw, notes, asides, ..Self::default() };
         self.epoch = field(snapshot, "replay_epoch").map(str::to_owned);
         self.running = snapshot["running"] == true;
         self.refold(false);
@@ -177,6 +184,7 @@ impl Transcript {
             // Not even the first turn of this chat was stored.
             if self.raw.is_empty() && self.rows.iter().all(|r| self.loose.contains(&r.id) || self.is_unsaved(r.id)) {
                 self.keep_loose();
+                return self.refold(true);
             }
             return vec![];
         }
@@ -231,11 +239,50 @@ impl Transcript {
         }
     }
 
+    /// A stored row that is missing behind the last known one was taken back, with all that came after it.
+    fn drop_taken_back(&mut self) {
+        let known: HashSet<_> = self.raw.iter().filter_map(|r| r["id"].as_i64()).collect();
+        let ids: Vec<_> = self.rows.iter().map(|row| self.stored_id(row.id)).collect();
+        let next = ids.iter().rposition(|id| id.is_some_and(|id| known.contains(&id))).map_or(0, |i| i + 1);
+        if let Some(gone) = ids[next..].iter().position(Option::is_some) {
+            self.loose.retain(|id| self.positions.get(id).is_some_and(|&i| i < next + gone));
+        }
+    }
+
+    /// The next turn that the server can store brings along what it could not store before. As notes those
+    /// rows would be drawn a second time.
+    fn drop_stored_notes(&mut self) {
+        if self.notes.is_empty() {
+            return;
+        }
+        let stored::Fold { rows, keys, .. } = stored::Fold::build(&self.raw, &[], false);
+        let own = |kind: &RowKind| matches!(kind, RowKind::User(user) if !user.steer);
+        // Per place of the notes, where the search goes on. They were written in this order.
+        let mut places = HashMap::new();
+        self.notes.retain_mut(|note| {
+            let (at, after) = places.entry(note.after.clone()).or_insert_with(|| {
+                let place = |after: &String| keys.iter().rposition(|key| key.stored() == Some(after));
+                let at = note.after.as_ref().map_or(Some(0), |after| Some(place(after)? + 1));
+                (at.unwrap_or(rows.len()), note.after.clone())
+            });
+            // Only the turn that comes next there. A later one can hold the same words.
+            let next = rows[*at..].iter().position(|row| own(&row.kind));
+            let end = next.map_or(rows.len(), |i| *at + i + usize::from(own(&note.kind)));
+            if let Some(i) = (*at..end).find(|&i| same_row(&note.kind, &rows[i].kind)) {
+                (*at, *after) = (i + 1, keys[i].stored().map(str::to_owned));
+                return false;
+            }
+            note.after.clone_from(after);
+            true
+        });
+    }
+
     fn note_ids(&self) -> HashSet<RowId> {
         self.notes.iter().map(|note| note.id).collect()
     }
 
     fn refold(&mut self, reconcile: bool) -> Vec<Change> {
+        self.drop_stored_notes();
         let folded = stored::Fold::build(&self.raw, &self.notes, self.running);
         let mut rows = folded.rows;
         let old = take(&mut self.rows);
@@ -350,7 +397,8 @@ fn match_rows(
         if slot.is_none()
             && stored(key)
             && let Some(queue) = rest.get_mut(&discriminant(&row.kind))
-            && let Some(at) = queue.iter().position(|&i| !loose.contains(&old[i].id) || same_row(&old[i], row))
+            && let Some(at) =
+                queue.iter().position(|&i| !loose.contains(&old[i].id) || same_row(&old[i].kind, &row.kind))
         {
             *slot = queue.remove(at);
         }
@@ -360,14 +408,19 @@ fn match_rows(
 
 /// Whether a stored row can be a row that is perhaps not stored at all. If it only has the same kind, the
 /// words on the screen would be lost.
-fn same_row(live: &Row, stored: &Row) -> bool {
-    match (&live.kind, &stored.kind) {
-        (RowKind::Notice { .. }, _) => false,
+fn same_row(live: &RowKind, stored: &RowKind) -> bool {
+    match (live, stored) {
+        (RowKind::User(live), RowKind::User(stored)) => match (&live.submission_id, &stored.submission_id) {
+            (Some(live), Some(stored)) => live == stored,
+            _ => live.text == stored.text,
+        },
+        (RowKind::Tool(live), RowKind::Tool(stored)) => live.call_id == stored.call_id,
+        (RowKind::Notice { title: live, .. }, RowKind::Notice { title: stored, .. }) => live == stored,
         (RowKind::Text { markdown: live, .. }, RowKind::Text { markdown: stored, .. }) => {
             let (live, stored) = (live.trim(), stored.trim());
             live.starts_with(stored) || stored.starts_with(live)
         }
-        _ => true,
+        _ => discriminant(live) == discriminant(stored),
     }
 }
 
