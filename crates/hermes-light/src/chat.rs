@@ -516,7 +516,8 @@ impl Chat {
                     self.phase = Phase::Ready;
                 } else {
                     self.phase = Phase::Failed(line);
-                    if opened.is_err_and(|error| error.reason() == "not_found") {
+                    // The server also says so about a chat that it has but cannot open. That one can be read.
+                    if !error.is_transient() && opened.is_err_and(|error| error.reason() == "not_found") {
                         cx.emit(ChatEvent::Lost);
                     }
                 }
@@ -664,21 +665,19 @@ impl Chat {
         !self.outbox.is_empty()
     }
 
-    /// Hands over all that was written for this chat and is not on the server.
-    pub fn take_words(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Vec<LocalFile>)> {
-        let (mut words, mut files) = (Vec::new(), Vec::new());
-        for outgoing in std::mem::take(&mut self.outbox) {
-            words.push(outgoing.message.text);
-            files.extend(outgoing.files);
-        }
-        words.push(self.words(cx));
+    /// Hands over all that was written for this chat and is not on the server, for a new chat.
+    pub fn take_words(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(String, Unsent)> {
+        let words = self.words(cx);
         self.held_words.clear();
-        self.composer.update(cx, |composer, cx| {
-            files.extend(composer.take_files());
+        let files = self.composer.update(cx, |composer, cx| {
             composer.set_text("", window, cx);
+            composer.take_files()
         });
-        words.retain(|words| !words.trim().is_empty());
-        (!words.is_empty() || !files.is_empty()).then(|| (words.join("\n"), files))
+        let outbox: Vec<_> = std::mem::take(&mut self.outbox).into_iter().map(Outgoing::moved).collect();
+        if words.trim().is_empty() && files.is_empty() && outbox.is_empty() {
+            return None;
+        }
+        Some((words, Unsent { key: None, profile: self.profile.clone(), creating: None, files, outbox }))
     }
 
     /// Closing the window now would lose files. Words are in the settings.
@@ -1301,9 +1300,28 @@ impl Chat {
         let (client, profile, id) = (self.client(cx), self.profile.clone(), submission.to_owned());
         cx.spawn_in(window, async move |this, cx| {
             let stored = message.stored.clone();
-            let typed = cx.background_spawn(async move { as_typed(&client, &profile, &stored).await }).await;
+            let typed = cx.background_spawn(async move {
+                let (mut files, mut lines, mut missing) = (Vec::new(), String::new(), Vec::new());
+                for chip in stored {
+                    match as_typed(&client, &profile, std::slice::from_ref(&chip)).await {
+                        Ok((file, line)) => {
+                            files.extend(file);
+                            lines.push_str(&line);
+                        }
+                        // A picture goes with the chat that had it. The words do not have to.
+                        Err(Error::Http { status: 404, .. }) => missing.push(chip.name),
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok((files, lines, missing))
+            });
+            let typed = typed.await;
             let _ = this.update_in(cx, |this, window, cx| match typed {
-                Ok((mut files, lines)) if this.failed(&id).is_some() => {
+                Ok((mut files, lines, missing)) if this.failed(&id).is_some() => {
+                    if !missing.is_empty() {
+                        let line = ta("thread.files_lost", missing.join(", "));
+                        window.push_notification(Notification::warning(line), cx);
+                    }
                     let changes = this.transcript.local_remove(&id);
                     this.apply_changes(changes, cx);
                     files.extend(local);

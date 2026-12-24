@@ -97,6 +97,15 @@ impl Outgoing {
         Self { message: Message { id, text, mode, ..Message::default() }, ..Self::default() }
     }
 
+    /// The same words and files for another chat, where the server has not seen them.
+    pub fn moved(self) -> Self {
+        let Message { text, display, stored, lost, .. } = self.message;
+        let id = uuid::Uuid::new_v4().to_string();
+        let message = Message { id, text, display, stored, lost, ..Message::default() };
+        let failed = self.failed.unwrap_or_else(|| t("thread.send_failed").into());
+        Self { message, failed: Some(failed), ..self }
+    }
+
     pub async fn upload(&self, client: &Client, key: &SessionKey) -> Result<Vec<Attachment>, Error> {
         let mut attachments = Vec::new();
         for chip in &self.message.stored {
@@ -251,6 +260,25 @@ mod tests {
         assert_eq!(outbox[0].message, goal.message);
         assert_eq!(outbox[1].message.text, "다음");
         assert!(outbox.iter().all(|message| message.failed.is_some()));
+    }
+
+    #[test]
+    fn a_message_moves_to_another_chat_with_its_files() {
+        let mut message = Outgoing::text("[IMPORTANT] …".into(), Mode::Interrupt);
+        message.message.display = Some("/skill x".into());
+        message.message.interrupts = Some("a1".into());
+        message.message.goal = Some(json!({"id": 1}));
+        let chip = AttachmentChip { name: "report.pdf".into(), image: false, reference: "/up/report.pdf".into() };
+        message.message.stored = vec![chip.clone()];
+        message.message.lost = vec!["big.zip".into()];
+        message.files = vec![file("local.txt")];
+
+        let moved = message.clone().moved();
+        assert_ne!(moved.message.id, message.message.id, "the old name belongs to the old chat");
+        assert_eq!((moved.message.shown(), moved.message.mode), ("/skill x", Mode::Now));
+        assert_eq!((moved.message.stored, moved.message.lost), (vec![chip], vec!["big.zip".to_owned()]));
+        assert_eq!((moved.message.interrupts, moved.message.goal), (None, None));
+        assert_eq!((moved.files.len(), moved.failed.is_some()), (1, true));
     }
 
     #[test]

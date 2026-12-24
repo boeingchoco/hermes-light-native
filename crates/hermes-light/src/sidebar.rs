@@ -67,6 +67,8 @@ pub struct Sidebar {
     watch: ListWatch,
     /// Chats that the user is deleting here.
     deleting: HashSet<SessionKey>,
+    /// Deleted ones that came up meanwhile. They may be older parts of the same chats: the answer tells.
+    unclear: Vec<SessionKey>,
     pub active: Option<SessionKey>,
     folded: HashSet<&'static str>,
     search: Entity<InputState>,
@@ -127,6 +129,7 @@ impl Sidebar {
             newer: HashSet::new(),
             watch: ListWatch::default(),
             deleting: HashSet::new(),
+            unclear: Vec::new(),
             active: None,
             folded: HashSet::from(["messaging", "cron"]),
             search,
@@ -224,8 +227,13 @@ impl Sidebar {
         for key in change.deleted {
             self.remove(&key, cx);
             // The news can come before the answer to the user's own request.
-            let ours = self.deleting.contains(&key);
-            cx.emit(if ours { SidebarEvent::Gone(key) } else { SidebarEvent::Lost(key) });
+            if self.deleting.contains(&key) {
+                cx.emit(SidebarEvent::Gone(key));
+            } else if self.deleting.is_empty() {
+                cx.emit(SidebarEvent::Lost(key));
+            } else {
+                self.unclear.push(key);
+            }
         }
         if change.refresh_all || !change.changed.is_empty() {
             self.reload(false, Duration::from_millis(250), cx);
@@ -434,11 +442,19 @@ impl Sidebar {
                         let _ = this.update_in(cx, |this, window, cx| {
                             this.deleting.remove(&key);
                             match result {
-                                Ok(_) => {
-                                    this.remove(&key, cx);
-                                    cx.emit(SidebarEvent::Gone(key));
+                                Ok(gone) => {
+                                    this.unclear.retain(|key| !gone.contains(key));
+                                    for key in gone {
+                                        this.remove(&key, cx);
+                                        cx.emit(SidebarEvent::Gone(key));
+                                    }
                                 }
                                 Err(error) => toast(&error, t("error.title"), window, cx),
+                            }
+                            if this.deleting.is_empty() {
+                                for key in std::mem::take(&mut this.unclear) {
+                                    cx.emit(SidebarEvent::Lost(key));
+                                }
                             }
                         });
                     })
