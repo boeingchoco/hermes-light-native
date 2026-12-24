@@ -31,7 +31,11 @@ const ROOM: f64 = 0.06;
 /// Longer, larger and fuller formulas stay text. Drawing one of them would hold up the window.
 const MOST_BYTES: usize = 4096;
 const MOST_GLYPHS: usize = 2000;
-const LARGEST: f64 = 300.;
+/// GPUI draws nothing sharp that is wider.
+const WIDEST: f64 = 150.;
+const TALLEST: f64 = 60.;
+/// Square em of all layers together. Each has the size of the formula.
+const MOST_AREA: f64 = 5000.;
 /// Lists and quotes leave this much less room than the column has.
 const INSET: f32 = 56.;
 /// Formulas that are kept, also those that cannot be drawn.
@@ -74,21 +78,26 @@ pub fn drawing(tex: &str, own: bool) -> Option<Arc<Drawing>> {
 }
 
 fn draw(tex: &str, own: bool) -> Option<Drawing> {
+    if has_comment(tex) {
+        return None;
+    }
     let style = if own { MathStyle::Display } else { MathStyle::Text };
     let formula = layout(&ratex_parser::parse(tex).ok()?, &LayoutOptions { style, ..Default::default() });
     validate_layout(&formula).ok()?;
     let list = to_display_list(&formula);
-    let fits = |length: f64| (0. ..=LARGEST).contains(&length);
+    let fits = |length: f64, most: f64| (0. ..=most).contains(&length);
     if list.items.is_empty()
         || list.items.len() > MOST_GLYPHS
-        || !(fits(list.width) && fits(list.height) && fits(list.depth))
+        || !(fits(list.width, WIDEST) && fits(list.height, TALLEST) && fits(list.depth, TALLEST))
+        || !fits(list.height + list.depth, TALLEST)
     {
         return None;
     }
     let ground = list.items.iter().any(|item| matches!(item, DisplayItem::Rect { .. }));
-    let mut layers: Vec<(Color, String)> = Vec::new();
-    for item in &list.items {
+    let mut layers: Vec<(Option<Color>, String)> = Vec::new();
+    for (item, own_color) in list.items.iter().zip(own_colors(&list.items)) {
         let (color, shape) = shape(item)?;
+        let color = own_color.then_some(color);
         // Nothing lies over anything else unless there is a coloured ground, so the order matters only then.
         let known = layers.iter().rposition(|(known, _)| *known == color);
         match known.filter(|ix| !ground || ix + 1 == layers.len()) {
@@ -98,9 +107,12 @@ fn draw(tex: &str, own: bool) -> Option<Drawing> {
     }
     let width = list.width + 2. * ROOM;
     let height = list.height + list.depth + 2. * ROOM;
+    if width * height * layers.len() as f64 > MOST_AREA {
+        return None;
+    }
     let (w, h) = (width * UNITS, height * UNITS);
     let layers = layers.into_iter().enumerate().map(|(ix, (color, shapes))| Layer {
-        color: (color != Color::BLACK).then(|| Rgba { r: color.r, g: color.g, b: color.b, a: color.a }.into()),
+        color: color.map(|color| Rgba { r: color.r, g: color.g, b: color.b, a: color.a }.into()),
         key: format!("formula/{ix}/{own}/{tex}").into(),
         svg: format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w:.2}\" height=\"{h:.2}\" \
@@ -112,9 +124,46 @@ fn draw(tex: &str, own: bool) -> Option<Drawing> {
     Some(Drawing { width: width as f32, above: above as f32, below: below as f32, layers: layers.collect() })
 }
 
+/// TeX leaves out what is behind a bare `%`. Agents mean the sign itself, and nothing may be missing without a trace.
+fn has_comment(tex: &str) -> bool {
+    let mut chars = tex.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => drop(chars.next()),
+            '%' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Which of the items are drawn in their own colour. Black stands for that of the text, but not on a coloured ground.
+fn own_colors(items: &[DisplayItem]) -> Vec<bool> {
+    let parts = |item: &DisplayItem| match item {
+        DisplayItem::GlyphPath { x, y, color, .. }
+        | DisplayItem::Line { x, y, color, .. }
+        | DisplayItem::Rect { x, y, color, .. }
+        | DisplayItem::Path { x, y, color, .. } => (*x, *y, *color),
+    };
+    let mut own = items.iter().map(|item| parts(item).2 != Color::BLACK).collect::<Vec<_>>();
+    for (ix, ground) in items.iter().enumerate() {
+        let DisplayItem::Rect { x, y, width, height, color } = ground else { continue };
+        let on_it = (ix + 1..items.len()).filter(|other| {
+            let (left, top, _) = parts(&items[*other]);
+            (*x..=x + width).contains(&left) && (*y..=y + height).contains(&top)
+        });
+        let on_it = on_it.collect::<Vec<_>>();
+        if *color != Color::BLACK || on_it.iter().any(|other| parts(&items[*other]).2 != *color) {
+            own[ix] = true;
+            on_it.into_iter().for_each(|other| own[other] = true);
+        }
+    }
+    own
+}
+
 /// The colour and the SVG of one item. `None`: it has a glyph that no font of the app has, or lies far off.
 fn shape(item: &DisplayItem) -> Option<(Color, String)> {
-    let near = |x: f64, y: f64| x.abs() <= LARGEST && y.abs() <= LARGEST;
+    let near = |x: f64, y: f64| x.abs() <= WIDEST && y.abs() <= WIDEST;
     let units = |em: f64| (em + ROOM) * UNITS;
     let rect = |x: f64, y: f64, width: f64, height: f64| {
         let (width, height) = (width * UNITS, height * UNITS);
@@ -288,6 +337,13 @@ fn sideways(place: usize, element: impl IntoElement) -> Stateful<Div> {
     div().id(("formula", place)).flex().overflow_x_scroll().restrict_scroll_to_axis().child(element)
 }
 
+/// Whether the parser found all of a formula on its own. The end of the answer ends one too, and words behind the first
+/// signs are not in its value.
+fn is_whole(written: &str, meta: Option<&str>) -> bool {
+    let last = written.trim_end().lines().skip(1).last().unwrap_or_default().trim_start_matches([' ', '\t', '>']);
+    last.len() > 1 && last.bytes().all(|b| b == b'$') && meta.is_none_or(|meta| meta.trim().is_empty())
+}
+
 /// Formulas on their own.
 struct Own;
 
@@ -303,11 +359,7 @@ impl MarkdownPlugin for Own {
     fn parse(&self, node: &Node, cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
         match node {
             Node::Math(math) => {
-                let written = cx.node_source(node).unwrap_or_default();
-                let last = written.trim_end().lines().skip(1).last().unwrap_or_default();
-                let last = last.trim_start_matches([' ', '\t', '>']);
-                // The end of the answer ends it too. Then it is not yet, or never, a whole formula.
-                let whole = last.len() > 1 && last.bytes().all(|b| b == b'$');
+                let whole = is_whole(cx.node_source(node).unwrap_or_default(), math.meta.as_deref());
                 let source = format!("$${}\n{}", math.meta.as_deref().unwrap_or_default(), math.value);
                 Some(if whole {
                     self::node(self.name(), &math.value, true, source + "\n$$")
@@ -394,6 +446,13 @@ mod tests {
             "\\def\\a{\\a\\a}\\a",
             "\\includegraphics{/etc/passwd}",
             "\\rule{99999em}{1em}",
+            "\\rule{250em}{250em}",
+            "\\rule{100em}{58em}",
+            "\\rule{1em}{100em}",
+            // The rest of the line would be missing.
+            "50%",
+            "a % b\n+ c",
+            "x \\\\% y",
             "\\hspace{99999em}x",
             // No font of the app has it.
             "\\text{\u{12000}}",
@@ -423,10 +482,42 @@ mod tests {
         assert_eq!(colors("\\textcolor{black}{x}+y"), [None], "black would not show in the dark theme");
         let red = Some(Hsla::from(rgb(0xff0000)));
         assert_eq!(colors("\\textcolor{red}{x}+y"), [red, None]);
-        // What is on a coloured ground is drawn after it.
-        let boxed = colors("a \\colorbox{red}{b}");
-        assert_eq!(boxed.last(), Some(&None));
-        assert!(boxed.contains(&red));
+    }
+
+    #[test]
+    fn what_is_on_a_coloured_ground_stays_readable_in_the_dark_theme() {
+        let colors = |tex| drawing(tex, false).unwrap().layers.iter().map(|layer| layer.color).collect::<Vec<_>>();
+        let (black, white) = (Some(Hsla::from(rgb(0))), Some(Hsla::from(rgb(0xffffff))));
+        assert_eq!(colors("\\colorbox{white}{x}"), [white, black]);
+        assert_eq!(colors("a+\\colorbox{white}{x}+b"), [None, white, black, None]);
+        assert_eq!(colors("\\colorbox{black}{\\textcolor{white}{x}}"), [black, white]);
+        assert_eq!(colors("\\rule{1em}{1em}+x"), [None]);
+    }
+
+    #[test]
+    fn many_colours_do_not_make_a_formula_too_large() {
+        let tall = |colours: usize| {
+            let item = |ix| format!("\\textcolor{{#0000{ix:02x}}}{{\\rule{{30em}}{{1em}}}}");
+            (1..=colours).map(item).collect::<Vec<_>>().join("\\\\")
+        };
+        let array = |colours| format!("\\begin{{matrix}}{}\\end{{matrix}}", tall(colours));
+        assert!(drawing(&array(5), true).is_some());
+        assert!(drawing(&array(25), true).is_none());
+    }
+
+    #[test]
+    fn a_formula_on_its_own_is_only_drawn_as_a_whole() {
+        for (written, meta, whole) in [
+            ("$$\nx\n$$", None, true),
+            ("$$\nx\n  $$\n", None, true),
+            ("> $$\n> x\n> $$", None, true),
+            ("$$\nx", None, false),
+            ("$$\nx\n$", None, false),
+            // The parser keeps what is behind the first signs for itself.
+            ("$$x =\n\n1\n$$", Some("x ="), false),
+        ] {
+            assert_eq!(is_whole(written, meta), whole, "{written:?}");
+        }
     }
 
     #[test]

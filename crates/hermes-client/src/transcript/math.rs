@@ -16,14 +16,16 @@ const OWN: &str = "M:";
 type Draws<'a> = dyn FnMut(&str, bool) -> bool + 'a;
 
 /// The answer with its formulas in the form that [`formula`] understands. One that `draws` refuses stays as the agent
-/// wrote it. While the answer is `streaming`, a formula on lines of its own can still get its end.
+/// wrote it. While the answer is `streaming`, more can follow that decides what a dollar sign means.
 pub fn with_math<'a>(markdown: &'a str, streaming: bool, draws: &mut Draws) -> Cow<'a, str> {
     if !markdown.contains('$') {
         return markdown.into();
     }
     let (markdown, chosen) = with_blocks(markdown, streaming, draws);
-    let mut edits =
-        inlines(&markdown).iter().flat_map(|part| edits(&markdown, part, &chosen, draws)).collect::<Vec<_>>();
+    let mut edits = inlines(&markdown)
+        .iter()
+        .flat_map(|part| edits(&markdown, part, &chosen, streaming, draws))
+        .collect::<Vec<_>>();
     if edits.is_empty() {
         return markdown;
     }
@@ -202,7 +204,13 @@ fn hidden(text: &str) -> Option<Vec<Range<usize>>> {
     hidden.iter().all(known).then_some(hidden)
 }
 
-fn edits(markdown: &str, part: &Inline, chosen_before: &[Range<usize>], draws: &mut Draws) -> Vec<Edit> {
+fn edits(
+    markdown: &str,
+    part: &Inline,
+    chosen_before: &[Range<usize>],
+    streaming: bool,
+    draws: &mut Draws,
+) -> Vec<Edit> {
     if !part.lines.iter().any(|line| markdown[line.clone()].contains('$')) {
         return Vec::new();
     }
@@ -235,7 +243,8 @@ fn edits(markdown: &str, part: &Inline, chosen_before: &[Range<usize>], draws: &
         let length = run(&text[start..]);
         let words = &text[..before.iter().copied().find(|next| *next > start).unwrap_or(text.len())];
         let end = match length {
-            1 => end_in_line(words, start, &hidden),
+            // `$AAPL/$` can go on with `TSLA`.
+            1 => end_in_line(words, start, &hidden).filter(|end| !streaming || place(end - 1) + 1 < markdown.len()),
             2 => end_of_own(words, start, &hidden),
             _ => None,
         };
@@ -267,41 +276,54 @@ fn end_in_line(text: &str, start: usize, hidden: &[Range<usize>]) -> Option<usiz
     if text[..start].ends_with(|c: char| c.is_ascii_alphanumeric()) {
         return None;
     }
-    let line = &text[..text[start..].find('\n').map_or(text.len(), |end| start + end)];
     let mut close = start + 1;
     loop {
-        close += line[close..].find('$')?;
-        if !escaped(line, close) {
+        close += text[close..].find(['$', '\n'])?;
+        if text[close..].starts_with('\n') {
+            return None;
+        } else if !escaped(text, close) {
             break;
         }
         close += 1;
     }
-    let tex = &line[start + 1..close];
-    let next = line[close + 1..].chars().next();
+    let tex = &text[start + 1..close];
+    let next = text[close + 1..].chars().next();
     let edges = !tex.is_empty() && !tex.starts_with(char::is_whitespace) && !tex.ends_with(char::is_whitespace);
     if !edges || next.is_some_and(|c| c == '$' || c.is_numeric()) || hidden.iter().any(|range| range.contains(&close)) {
         return None;
     }
     // `$AAPL/$TSLA`
-    if next.is_some_and(|c| c.is_ascii_alphabetic()) && tex.ends_with(|c| "/,-+~(:;&=|.".contains(c)) {
+    if next.is_some_and(char::is_alphabetic) && !ends_well(tex) {
         return None;
     }
     is_math(tex).then_some(close + 1)
 }
 
+/// Whether the last sign can be that of a formula. What stands between two prices or names is something else.
+fn ends_well(tex: &str) -> bool {
+    let power = |sign| tex.strip_suffix(sign).is_some_and(|tex| tex.ends_with(['^', '_']));
+    tex.ends_with(|c: char| c.is_alphanumeric() || ")]}'!*".contains(c))
+        || tex.ends_with('|') && tex.matches('|').count().is_multiple_of(2)
+        || power('+')
+        || power('-')
+}
+
 /// Words that begin with a number are only a formula when they look like one.
 fn is_math(tex: &str) -> bool {
+    const OPERATORS: &str = "+-*/×·÷−±";
+    const RELATIONS: &str = "=<>≤≥≠≈";
     let number = tex.trim_start_matches(['+', '-', '.']);
     if !number.starts_with(|c: char| c.is_ascii_digit()) || tex.contains(['\\', '^', '_']) {
         return true;
     }
-    if !tex.is_ascii() {
+    let sign = |c: char| OPERATORS.contains(c) || RELATIONS.contains(c) || ('Α'..='ω').contains(&c);
+    if !tex.chars().all(|c| c.is_ascii() && c != '~' || sign(c)) || !ends_well(tex) {
         return false;
     }
-    let operator = |at: usize| tex[at + 1..].trim_start().starts_with(|c: char| c.is_ascii_alphanumeric() || c == '(');
+    let operand = |rest: &str| rest.trim_start().starts_with(|c: char| c.is_alphanumeric() || c == '(');
     !tex.contains(' ')
-        || tex.contains(['=', '<', '>'])
-        || tex.char_indices().any(|(at, c)| at > 0 && "+-*/".contains(c) && operator(at))
+        || tex.contains(|c| RELATIONS.contains(c))
+        || tex.char_indices().any(|(at, c)| at > 0 && OPERATORS.contains(c) && operand(&tex[at + c.len_utf8()..]))
 }
 
 /// The end of the formula that the two dollar signs at `start` begin.
@@ -365,6 +387,8 @@ mod tests {
             ("# $x$\n\n- $y$\n\n> $z$", "# ⟨x⟩\n\n- ⟨y⟩\n\n> ⟨z⟩"),
             ("$f[x](y)$ and $a<b c>d$", "⟨f[x](y)⟩ and ⟨a<b c>d⟩"),
             ("\\\\$x$", "\\\\⟨x⟩"),
+            ("$2πr$, $2 × 3 = 6$, $3 ≤ x$", "⟨2πr⟩, ⟨2 × 3 = 6⟩, ⟨3 ≤ x⟩"),
+            ("$|x|$는 $x^*$와 $n!$, $f'$가 $x^+$로", "⟨|x|⟩는 ⟨x^*⟩와 ⟨n!⟩, ⟨f'⟩가 ⟨x^+⟩로"),
         ]);
     }
 
@@ -382,6 +406,10 @@ mod tests {
             ("$5 *and* [fees](https://example.org) $10", "\\$5 *and* [fees](https://example.org) \\$10"),
             ("$AAPL/$TSLA, $AAPL and $TSLA", "\\$AAPL/\\$TSLA, \\$AAPL and \\$TSLA"),
             ("only $5", "only \\$5"),
+            ("$NVDA(+3%)·$AMD(+2%)가 올랐다", "\\$NVDA(+3%)·\\$AMD(+2%)가 올랐다"),
+            ("$NVDA·$AMD, $NVDA|$AMD, $NVDA→$AMD", "\\$NVDA·\\$AMD, \\$NVDA|\\$AMD, \\$NVDA→\\$AMD"),
+            ("$0.50-$.75.", "\\$0.50-\\$.75."),
+            ("$5~10$, $5 · 10달러$", "\\$5~10\\$, \\$5 · 10달러\\$"),
             ("$$ and $$$ a $$$", "\\$\\$ and \\$\\$\\$ a \\$\\$\\$"),
             ("| a | b |\n|---|---|\n| $5 | $10 |", "| a | b |\n|---|---|\n| \\$5 | \\$10 |"),
         ]);
@@ -443,6 +471,28 @@ mod tests {
         // The end can still come.
         assert_eq!(read("$$\nx\n", true), "$$\nx\n");
         assert_eq!(read("a\n\n$$ x = 1\n", true), "a\n\n$$ x = 1\n");
+    }
+
+    #[test]
+    fn the_last_sign_of_an_unfinished_answer_ends_nothing_yet() {
+        for (text, now, done) in [
+            ("$AAPL/$", "\\$AAPL/\\$", "⟨AAPL/⟩"),
+            ("a $x$", "a \\$x\\$", "a ⟨x⟩"),
+            ("a $x$ ", "a ⟨x⟩ ", "a ⟨x⟩ "),
+            ("- $x$\n- b", "- ⟨x⟩\n- b", "- ⟨x⟩\n- b"),
+            ("$$x$$", "⟪x⟫", "⟪x⟫"),
+        ] {
+            assert_eq!(read(text, true), now, "{text:?}");
+            assert_eq!(read(text, false), done, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_text_that_the_parser_cannot_read_stays_as_it_is() {
+        for text in ["$$x$$\n=\n=\n$y$\n-", "--\n=\n=\n$$y$$\n=", "[a]:.\n-\n$x$\n-", "a\n===\n---\n$x$\n==="] {
+            assert_eq!(read(text, false), text);
+        }
+        check(&[("a\n===\n$x$\n---\n$y$", "a\n===\n⟨x⟩\n---\n⟨y⟩"), ("a\n---\n\n---\n\n$x$", "a\n---\n\n---\n\n⟨x⟩")]);
     }
 
     #[test]
