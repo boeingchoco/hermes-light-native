@@ -480,15 +480,18 @@ impl Sidebar {
                         };
                         let undo = std::rc::Rc::new(undo);
                         window.push_notification(
-                            Notification::info(t("list.archived_toast")).action(move |_, _, cx| {
-                                let undo = undo.clone();
-                                quiet_button("undo", cx).label(t("common.undo")).on_click(cx.listener(
-                                    move |note, _, window, cx| {
-                                        undo(window, cx);
-                                        note.dismiss(window, cx);
-                                    },
-                                ))
-                            }),
+                            Notification::info(t("list.archived_toast"))
+                                .action(move |_, _, cx| {
+                                    let undo = undo.clone();
+                                    quiet_button("undo", cx).label(t("common.undo")).on_click(cx.listener(
+                                        move |note, _, window, cx| {
+                                            undo(window, cx);
+                                            note.dismiss(window, cx);
+                                        },
+                                    ))
+                                })
+                                // A note with a button stays until it is closed by hand.
+                                .autohide(true),
                             cx,
                         );
                     }
