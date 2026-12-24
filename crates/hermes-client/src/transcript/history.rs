@@ -69,7 +69,17 @@ impl Transcript {
             let by_words = || field(&e["payload"], "text").is_some_and(|text| texts.contains(text.trim()));
             step.filter_map(call_is_stored).next().unwrap_or_else(by_words)
         };
-        let stored = (0..log.len()).rev().find(is_stored);
+        let mut stored = (0..log.len()).rev().find(is_stored);
+        // A turn that waits for a card at its end has stored its answer already.
+        let is_step = |e: &&Value| matches!(field(e, "type"), Some("message.interim" | "tool.start" | "tool.complete"));
+        let last_step = log.iter().rposition(is_step).map_or(0, |i| i + 1);
+        let deltas = log[last_step..].iter().filter(|e| e["type"] == "message.delta");
+        let streamed: String = deltas.filter_map(|e| field(&e["payload"], "text")).collect();
+        let answer = turn.last().filter(|r| r["role"] == "assistant" && array(&r["tool_calls"]).is_empty());
+        let answer = answer.and_then(|r| field(r, "content"));
+        if !streamed.trim().is_empty() && answer.is_some_and(|text| text.trim().ends_with(streamed.trim())) {
+            stored = log.iter().rposition(|e| e["type"] == "message.delta");
+        }
         let tools: HashMap<_, _> = self
             .rows
             .iter()

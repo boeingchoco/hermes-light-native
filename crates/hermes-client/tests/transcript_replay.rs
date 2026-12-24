@@ -824,6 +824,46 @@ fn steps_that_are_stored_already_are_not_drawn_again() {
 }
 
 #[test]
+fn an_answer_that_is_stored_before_its_turn_ends_is_drawn_once() {
+    let call = json!([{"id": "c1", "function": {"name": "cronjob_manage", "arguments": "{}"}}]);
+    let mut stored = vec![
+        json!({"id": 1, "role": "user", "content": "매일 알려 줘"}),
+        json!({"id": 2, "role": "assistant", "content": "", "tool_calls": call}),
+        json!({"id": 3, "role": "tool", "tool_call_id": "c1", "content": "ok"}),
+        json!({"id": 4, "role": "assistant", "content": "예약할게.\n"}),
+    ];
+    let mut log = vec![
+        e("message.start", json!({"turn_id": "t"})),
+        e("tool.start", json!({"tool_id": "c1", "name": "cronjob_manage"})),
+        e("tool.complete", json!({"tool_id": "c1", "result": "ok"})),
+        e("message.delta", json!({"segment": 0, "offset": 0, "text": "예약"})),
+        e("message.delta", json!({"segment": 0, "offset": 2, "text": "할게."})),
+        e("approval.request", json!({"prompt_id": "p1", "approval_kind": "schedule", "choices": ["once", "deny"]})),
+    ];
+    for (seq, e) in (1..).zip(&mut log) {
+        e["seq"] = json!(seq);
+    }
+    let snapshot = json!({"running": true, "last_sequence": log.len()});
+    let mut end = e("message.complete", json!({"status": "complete", "text": "예약할게."}));
+    end["seq"] = json!(log.len() + 1);
+    // From the start of the turn, and from the middle of the answer.
+    for from in [0, 4] {
+        let mut s = Shadow::default();
+        s.load(stored.clone(), &snapshot, &log[from..]);
+        assert_eq!(s.texts().len(), 1, "{:?}", s.texts());
+        assert_eq!(s.transcript.prompts().len(), 1);
+        s.apply(&end);
+        assert_eq!(s.texts().len(), 1, "{:?}", s.texts());
+    }
+
+    // The same words before the answer is stored are still news.
+    stored.pop();
+    let mut s = Shadow::default();
+    s.load(stored, &snapshot, &log);
+    assert_eq!(s.texts(), ["예약할게."]);
+}
+
+#[test]
 fn steps_that_say_the_same_words_are_told_apart() {
     let call = |id: &str| json!([{"id": id, "function": {"name": "terminal", "arguments": "{\"command\":\"ls\"}"}}]);
     let step = |n: i64| {
