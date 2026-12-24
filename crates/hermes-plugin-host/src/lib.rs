@@ -291,11 +291,11 @@ fn failure(cx: &Ctx, error: rquickjs::Error) -> String {
 type Outcome<T> = Result<T, String>;
 
 impl Engine {
-    fn fresh() -> rquickjs::Result<Self> {
+    fn fresh(start: Duration) -> rquickjs::Result<Self> {
         let rt = Runtime::new()?;
         rt.set_memory_limit(64 << 20);
         rt.set_max_stack_size(768 << 10);
-        let deadline = Arc::new(Mutex::new(Instant::now() + process::START));
+        let deadline = Arc::new(Mutex::new(Instant::now() + start));
         let clock = deadline.clone();
         rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > *clock.lock().unwrap())));
         rt.set_host_promise_rejection_tracker(Some(Box::new(|cx, promise, reason, handled| {
@@ -317,11 +317,11 @@ impl Engine {
     }
 
     fn inspect(source: &str) -> rquickjs::Result<String> {
-        Self::fresh()?.ctx.with(|cx| host(&cx, "inspect")?.call((source,)))
+        Self::fresh(process::READ)?.ctx.with(|cx| host(&cx, "inspect")?.call((source,)))
     }
 
     fn new(source: &str, config: &str) -> Outcome<Self> {
-        let engine = Self::fresh().map_err(|e| e.to_string())?;
+        let engine = Self::fresh(process::START).map_err(|e| e.to_string())?;
         let ctx = &engine.ctx;
         let loader = ctx.with(|cx| {
             let load = || {

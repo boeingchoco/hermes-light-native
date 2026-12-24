@@ -57,6 +57,8 @@ enum Message {
 }
 
 pub(super) const START: Duration = Duration::from_secs(10);
+/// Reading a declaration parses the whole file, which takes seconds for a megabyte. Nothing waits for it but a dialog.
+pub(super) const READ: Duration = Duration::from_secs(30);
 const TURN: Duration = Duration::from_secs(2);
 
 fn command(exe: &Path) -> Command {
@@ -184,11 +186,12 @@ impl Worker {
         config: Value,
         deliver: impl FnMut(Frame) -> bool + Send + 'static,
     ) -> io::Result<Self> {
-        Self::begin(&RUNNING, exe, source, config, deliver)
+        Self::begin(&RUNNING, START, exe, source, config, deliver)
     }
 
     fn begin(
         places: &'static Places,
+        start: Duration,
         exe: &Path,
         source: impl FnOnce() -> io::Result<String>,
         config: Value,
@@ -230,7 +233,7 @@ impl Worker {
         let shared = queue.clone();
         thread::Builder::new().spawn(move || {
             let _running = running;
-            let mut deadline = Some(Instant::now() + START);
+            let mut deadline = Some(Instant::now() + start);
             let mut timer = None;
             let mut ticked = false;
             let (mut click, mut cause) = (None, Cause::Nothing);
@@ -314,6 +317,7 @@ pub fn inspect(exe: &Path, source: String) -> Option<Declaration> {
     let config = serde_json::json!({"inspect":true});
     let _worker = Worker::begin(
         &READING,
+        READ,
         exe,
         || Ok(source),
         config,
@@ -323,7 +327,7 @@ pub fn inspect(exe: &Path, source: String) -> Option<Declaration> {
         },
     )
     .ok()?;
-    rx.recv_timeout(START + Duration::from_secs(1)).ok()?
+    rx.recv_timeout(READ + Duration::from_secs(1)).ok()?
 }
 
 #[cfg(test)]

@@ -135,13 +135,13 @@ crate. To regenerate the bundle, see `crates/hermes-plugin-host/js/rebuild.sh`.
 
 The parent owns up to twelve children. Each pipe starts a frame with a little-endian u32 length. The source is limited
 to 16 MiB, other frames to 1 MiB. At most one turn is in flight. The parent sleeps between events and timer deadlines.
-It allows ten seconds for startup and two seconds for a turn. QuickJS interrupts a turn after one second. The next turn
-begins only when the window has taken the last frame, so a busy window slows a plugin down and loses no frame. Up to 32
-events and 32 replies wait. Edits of a field replace each other, and changes of the state are merged field by field. A
-change that finds no place is told later, and a reply always has one, so a promise settles. Timers run in turns of their
-own that never carry a click. Shutdown does not depend on the queue. QuickJS separately limits heap, stack and execution
-time. This is crash and hang isolation plus "no doors". It is not an operating system sandbox. Only plugins on
-the user's own computer may run.
+It allows ten seconds for startup, thirty for reading a declaration and two for a turn. QuickJS interrupts a turn after
+one second. The next turn begins only when the window has taken the last frame, so a busy window slows a plugin down and
+loses no frame. Up to 32 events and 32 replies wait. Edits of a field replace each other, and changes of the state are
+merged field by field. A change that finds no place is told later, and a reply always has one, so a promise settles.
+Timers run in turns of their own that never carry a click. Shutdown does not depend on the queue. QuickJS separately
+limits heap, stack and execution time. This is crash and hang isolation plus "no doors". It is not an operating system
+sandbox. Only plugins on the user's own computer may run.
 
 The workspace owns `plugin_screens`. `hermes-client::screen::local` holds the files and rules, so that the tests of the
 client run them on Windows too. It discovers the app's own `desktop-plugins` before the read-only one of the full app.

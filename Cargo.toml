@@ -32,6 +32,10 @@ debug = 1
 opt-level = 1
 debug = false
 
+# Tests and the development window run megabytes of JavaScript through it, and there are time limits.
+[profile.dev.package.rquickjs-sys]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "thin"
