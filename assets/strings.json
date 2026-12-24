@@ -481,7 +481,7 @@
  ],
  "approval.draft_for": [
   "Draft for",
-  "초안 받는 곳"
+  "초안 수신자"
  ],
  "approval.deletes_in": [
   "Deletes in",
@@ -672,7 +672,7 @@
   "이 웹사이트를 항상 허용할까요?"
  ],
  "approval.always_site_desc": [
-  "The website is added to the allowed ones of this profile. The agent won't ask again for it in any chat.",
+  "The website is added to the allowed websites of this profile. The agent won't ask again for it in any chat.",
   "이 프로필의 허용 목록에 웹사이트를 추가해요. 앞으로 어떤 채팅에서도 이 웹사이트를 다시 묻지 않아요."
  ],
  "approval.always_jobs": [

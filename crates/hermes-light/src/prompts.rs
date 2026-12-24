@@ -90,15 +90,16 @@ impl Chat {
         }
     }
 
-    pub(crate) fn render_prompts(&self, tk: &Tokens, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(crate) fn render_prompts(&self, tk: &Tokens, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let height = body_height(window.viewport_size().height, window.rem_size());
         self.transcript
             .prompts()
             .iter()
             .map(|prompt| {
                 let body = match &prompt.kind {
-                    PromptKind::Approval { .. } => self.render_approval(prompt, tk, cx).into_any_element(),
+                    PromptKind::Approval { .. } => self.render_approval(prompt, height, tk, cx).into_any_element(),
                     PromptKind::Clarify { questions } => {
-                        self.render_questions(&prompt.id, questions, tk, cx).into_any_element()
+                        self.render_questions(&prompt.id, questions, height, tk, cx).into_any_element()
                     }
                     PromptKind::Secret { title, detail } => {
                         self.render_secret(&prompt.id, title, detail, tk, cx).into_any_element()
@@ -120,7 +121,13 @@ impl Chat {
             .collect()
     }
 
-    fn render_approval(&self, prompt: &Prompt, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_approval(
+        &self,
+        prompt: &Prompt,
+        height: Pixels,
+        tk: &Tokens,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let (PromptKind::Approval { command, description, choices, jobs }, Some(ui)) =
             (&prompt.kind, self.prompt_ui.get(&prompt.id))
         else {
@@ -150,7 +157,7 @@ impl Chat {
             div()
                 .id(name)
                 .flex_none()
-                .max_h(rems(12.))
+                .max_h(height * 0.5)
                 .overflow_y_scroll()
                 .p_3()
                 .rounded(px(6.))
@@ -184,7 +191,7 @@ impl Chat {
         let body = v_flex()
             .id("approval")
             .gap_3()
-            .max_h(rems(26.))
+            .max_h(height)
             .overflow_y_scroll()
             .track_scroll(&ui.scroll)
             .when(show_command, |d| {
@@ -389,6 +396,7 @@ impl Chat {
         &self,
         id: &str,
         questions: &[Question],
+        height: Pixels,
         tk: &Tokens,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -411,13 +419,8 @@ impl Chat {
                     .child(head),
             )
             .child(
-                v_flex()
-                    .id("questions")
-                    .gap_4()
-                    .max_h(rems(24.))
-                    .overflow_y_scroll()
-                    .track_scroll(&ui.scroll)
-                    .children(questions.iter().enumerate().map(|(n, question)| {
+                v_flex().id("questions").gap_4().max_h(height).overflow_y_scroll().track_scroll(&ui.scroll).children(
+                    questions.iter().enumerate().map(|(n, question)| {
                         if let Some(answer) = &question.locked {
                             return render_locked(question, answer, tk);
                         }
@@ -487,7 +490,8 @@ impl Chat {
                                     )
                             }))
                             .child(Input::new(&ui.fields[n]).small().disabled(ui.sending))
-                    })),
+                    }),
+                ),
             )
             .child(
                 h_flex()
@@ -656,6 +660,11 @@ impl Chat {
     }
 }
 
+/// The height of the part of a card that scrolls. Its buttons must stay in a low window, also with large text.
+fn body_height(window: Pixels, rem: Pixels) -> Pixels {
+    (window - rem * 15.).min(rem * 26.).max(rem * 5.)
+}
+
 /// The next question without an answer after `from`, or from the start again.
 fn next_open(answered: &[bool], from: usize) -> Option<usize> {
     (1..=answered.len()).map(|step| (from + step) % answered.len()).find(|n| !answered[*n])
@@ -682,6 +691,14 @@ mod tests {
     use super::*;
     // GPUI has a `test` of its own.
     use std::prelude::v1::test;
+
+    #[test]
+    fn the_buttons_of_a_card_stay_in_the_window() {
+        assert_eq!(body_height(px(800.), px(16.)), px(416.));
+        assert_eq!(body_height(px(440.), px(16.)), px(200.));
+        assert_eq!(body_height(px(800.), px(28.)), px(380.));
+        assert_eq!(body_height(px(360.), px(28.)), px(140.));
+    }
 
     #[test]
     fn enter_goes_to_the_next_question_without_an_answer() {

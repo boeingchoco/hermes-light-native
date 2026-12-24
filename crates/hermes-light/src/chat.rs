@@ -2362,7 +2362,7 @@ impl Chat {
 }
 
 impl Render for Chat {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tk = Tokens::get(cx);
         let landing = self.phase == Phase::New && self.transcript.rows().is_empty();
         let body = match &self.phase {
@@ -2396,7 +2396,7 @@ impl Render for Chat {
             _ if landing => div().into_any_element(),
             _ => div().flex_1().min_h_0().child(self.render_transcript(&tk, cx)).into_any_element(),
         };
-        let prompts = self.render_prompts(&tk, cx);
+        let prompts = self.render_prompts(&tk, window, cx);
         let note = self.note.clone().map(|state| self.render_note(state, &tk, cx));
         let queue = self.render_queue(&tk, cx);
         let todo = self.render_todo(&tk);
