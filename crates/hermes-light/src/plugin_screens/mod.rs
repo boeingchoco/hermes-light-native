@@ -112,6 +112,11 @@ fn gateway(server: &Server) -> &'static str {
     }
 }
 
+/// A busy window holds back the next turn of a plugin. Frames are neither lost nor piled up.
+fn hand_over(to: mpsc::Sender<Frame>) -> impl FnMut(Frame) -> bool {
+    move |frame| to.blocking_send(frame).is_ok()
+}
+
 impl Screens {
     pub(crate) fn new(server: Entity<Server>, profile: String, cx: &mut Context<Self>) -> Self {
         let subs = vec![
@@ -210,15 +215,17 @@ impl Screens {
         let store = item.store(&self.server.read(cx).id, &self.profile);
         let profile = self.profile.clone();
         let gateway = self.gateway;
-        let (tx, mut rx) = mpsc::channel(8);
+        let (tx, mut rx) = mpsc::channel(1);
+        let owner = tx.clone();
         let launch = Env::get(cx).rt.spawn_blocking(move || {
             let config =
                 json!({"id":item.name,"profile":profile,"gateway":gateway,"language":language(),"values":store.get()});
             let worker = Worker::launch_from(
                 &std::env::current_exe().ok()?,
-                || item.source(),
+                // It may have waited for a place while another scan took over.
+                || if owner.is_closed() { Err(std::io::ErrorKind::Interrupted.into()) } else { item.source() },
                 config,
-                move |frame| tx.try_send(frame).is_ok(),
+                hand_over(tx),
             )
             .ok()?;
             Some((worker, store))
@@ -443,5 +450,37 @@ impl Render for Screens {
             .map(|(i, _)| i)
             .collect();
         v_flex().gap_2().text_size(rems(0.84)).children(pages.into_iter().map(|i| self.settings(i, window, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+    use std::time::Duration;
+
+    fn frame(value: serde_json::Value) -> Frame {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn a_window_that_stalls_gets_every_frame_afterwards() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let worker = std::thread::spawn(move || {
+            let mut deliver = hand_over(tx);
+            (0..40).all(|n| deliver(frame(json!({"listens":[n.to_string()]}))))
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        for n in 0..40 {
+            assert_eq!(rx.blocking_recv().unwrap().listens, [n.to_string()]);
+        }
+        assert!(worker.join().unwrap());
+        assert!(rx.blocking_recv().is_none());
+        // The plugin was switched off while the worker waited.
+        let (tx, rx) = mpsc::channel(1);
+        let mut deliver = hand_over(tx);
+        assert!(deliver(frame(json!({}))));
+        drop(rx);
+        assert!(!deliver(frame(json!({}))));
     }
 }
