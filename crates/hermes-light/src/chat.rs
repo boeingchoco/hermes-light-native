@@ -1158,7 +1158,7 @@ impl Chat {
         let parts: Vec<_> = rows[start..]
             .iter()
             .filter_map(|r| match &r.kind {
-                RowKind::Text { markdown, .. } => Some(markdown.trim()),
+                RowKind::Text { markdown, .. } => Some(without_edges(markdown)),
                 _ => None,
             })
             .collect();
@@ -2757,6 +2757,13 @@ fn keep_lines(text: &str) -> String {
     out
 }
 
+/// Without empty lines around it. The first line keeps its indentation, which can make it code.
+fn without_edges(text: &str) -> &str {
+    let text = text.trim_end();
+    let words = text.len() - text.trim_start().len();
+    &text[text[..words].rfind('\n').map_or(0, |end| end + 1)..]
+}
+
 /// Drops terminal colour codes.
 fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -2788,6 +2795,14 @@ mod tests {
         assert_eq!(escape_markdown("see https://a.b/c_d_e"), "see <https://a.b/c_d_e>");
         assert_eq!(escape_markdown("  x"), "\u{a0}\u{a0}x");
         assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m"), "red");
+    }
+
+    #[test]
+    fn a_copy_keeps_the_indentation_of_the_first_line() {
+        assert_eq!(without_edges("\n  \n    let a = 1;\n    b\n\n"), "    let a = 1;\n    b");
+        assert_eq!(without_edges("a\n\nb  "), "a\n\nb");
+        assert_eq!(without_edges("\r\n\ta"), "\ta");
+        assert_eq!(without_edges(" \n "), "");
     }
 
     #[test]

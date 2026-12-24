@@ -7,6 +7,7 @@ The app has the version of the Hermes Agent release it is made for.
 
 - Files that an answer names with `MEDIA:` appear where they are named: pictures in the text, other files as a chip that
   saves the file where you choose. Before, the path was shown as text.
+- Copying an answer that begins with indented code keeps the indentation of its first line.
 
 ## [1.1.0] - not released yet
 
