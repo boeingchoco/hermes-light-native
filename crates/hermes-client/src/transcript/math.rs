@@ -21,29 +21,45 @@ pub fn with_math<'a>(markdown: &'a str, streaming: bool, draws: &mut Draws) -> C
     if !markdown.contains('$') {
         return markdown.into();
     }
-    let (markdown, chosen) = with_blocks(markdown, streaming, draws);
-    let mut edits = inlines(&markdown)
-        .iter()
-        .flat_map(|part| edits(&markdown, part, &chosen, streaming, draws))
-        .collect::<Vec<_>>();
-    if edits.is_empty() {
-        return markdown;
-    }
-    // Without the marks of a formula the text around it can mean something else, such as the start of code.
-    loop {
-        let (text, places) = replace(&markdown, &edits);
-        let read = are_read(&text, &places);
+    let (changed, chosen) = with_blocks(markdown, streaming, draws);
+    let mut edits =
+        inlines(&changed).iter().flat_map(|part| edits(&changed, part, &chosen, streaming, draws)).collect::<Vec<_>>();
+    // Without the marks of a formula the text around it can mean something else, such as the start of code. And a line
+    // behind a table belongs to it only when the dollar sign at its start is escaped.
+    while !edits.is_empty() {
+        let (text, places) = replace(&changed, &edits);
         let mut good = true;
-        for ((range, new), read) in edits.iter_mut().zip(read) {
-            if !read && !new.starts_with('\\') {
-                *new = literal(&markdown[range.clone()]);
-                good = false;
+        let mut read = are_read(&text, &places).into_iter();
+        edits.retain_mut(|(range, new)| {
+            if read.next().unwrap_or_default() {
+                return true;
             }
-        }
+            good = false;
+            let formula = new.starts_with('$');
+            *new = literal(&changed[range.clone()]);
+            formula
+        });
         if good {
-            return text.into();
+            let moved = |place: &Range<usize>| {
+                let before = edits.partition_point(|(range, _)| range.end <= place.start);
+                let start =
+                    before.checked_sub(1).map_or(place.start, |ix| places[ix].end + place.start - edits[ix].0.end);
+                start..start + place.len()
+            };
+            let mut all = chosen.iter().map(moved).chain(places.iter().cloned()).collect::<Vec<_>>();
+            all.sort_unstable_by_key(|place| place.start);
+            return if is_settled(&text, &all) { text.into() } else { markdown.into() };
         }
     }
+    changed
+}
+
+/// Whether the parser reads all of these places, and finds no other dollar sign: one that was code before would take the
+/// first one of a formula for its partner.
+fn is_settled(text: &str, places: &[Range<usize>]) -> bool {
+    let parts = inlines(text);
+    let alone = |part: &Inline| !edits(text, part, places, false, &mut |_, _| false).is_empty();
+    !parts.iter().any(alone) && are_read(text, places).into_iter().all(|read| read)
 }
 
 /// The TeX behind the content of a formula of [`with_math`], and whether it stands on its own.
@@ -221,9 +237,12 @@ fn edits(
     };
     let Some(mut hidden) = hidden(&text) else { return Vec::new() };
     let mut before = Vec::new();
-    let of_part = |range: &&Range<usize>| part.lines.iter().any(|line| line.contains(&range.start));
-    for range in chosen_before.iter().filter(of_part) {
-        let ix = part.lines.iter().position(|line| line.contains(&range.start)).unwrap_or_default();
+    let first = chosen_before.partition_point(|range| part.lines.first().is_some_and(|line| range.start < line.start));
+    for range in &chosen_before[first..] {
+        if part.lines.last().is_none_or(|line| range.start >= line.end) {
+            break;
+        }
+        let Some(ix) = part.lines.iter().position(|line| line.contains(&range.start)) else { continue };
         let start = starts[ix] + range.start - part.lines[ix].start;
         hidden.push(start..start + range.len());
         before.push(start);
@@ -518,6 +537,12 @@ mod tests {
         check(&[
             ("| a | b |\n|---|---|\n| $x_1$ | $\\|v\\|$ |", "| a | b |\n|---|---|\n| ⟨x_1⟩ | ⟨|v|⟩ |"),
             ("| $x$ | b |\n|---|---|\n| 1 | 2 |", "| ⟨x⟩ | b |\n|---|---|\n| 1 | 2 |"),
+            // For the parser a row cannot begin with a dollar sign, but it can with an escaped one.
+            ("a | b\n--|--\n$5 | $10", "a | b\n--|--\n\\$5 | \\$10"),
+            ("a | b\n--|--\n$5 | $10\n    echo $HOME", "a | b\n--|--\n\\$5 | \\$10\n    echo $HOME"),
+            ("a|b\n-|-\n$\n1.     $$x\n$$", "a|b\n-|-\n$\n1.     ⟪x\n⟫"),
+            ("a|b\n-|-\n$\n1. <", "a|b\n-|-\n$\n1. <"),
+            ("- |\n\n$\n1.     $\n$x$", "- |\n\n$\n1.     $\n$x$"),
         ]);
         let text = with_math("| a |\n|---|\n| $\\|v\\|$ |", false, &mut |_, _| true);
         assert_eq!(text.lines().last().unwrap().matches('|').count(), 2, "a formula must not split its cell: {text}");
