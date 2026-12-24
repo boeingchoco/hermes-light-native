@@ -265,6 +265,8 @@ fn main() {
             .detach();
             cx.activate(true);
         });
+        // Not longer: a look-up of a server name can take many seconds, and the next start would have to wait for it.
+        rt.shutdown_timeout(std::time::Duration::from_secs(1));
     };
     // Without a usable graphics device GPUI panics before there is a window.
     if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start)) {
