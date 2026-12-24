@@ -8,11 +8,18 @@ impl Transcript {
     /// `replay` holds the log of the running turn and may go on with events that came in since. They can be
     /// applied again without harm.
     pub fn load(&mut self, stored: Vec<Value>, snapshot: &Value, replay: &[Value]) -> Vec<Change> {
-        let raw = unique(stored);
+        self.raw = unique(stored);
+        self.drop_taken_back();
+        self.keep_loose();
+        let (raw, mut asides) = (take(&mut self.raw), take(&mut self.asides));
+        if self.running {
+            // The rows of this turn come back with its log.
+            asides.clear();
+        }
         let known: HashSet<_> = raw.iter().filter_map(stored::identity).collect();
         let mut notes = take(&mut self.notes);
-        notes.retain(|note| note.after.as_ref().is_some_and(|after| known.contains(after)));
-        *self = Self { next: self.next, raw, notes, ..Self::default() };
+        notes.retain(|note| note.after.as_ref().is_none_or(|after| known.contains(after)));
+        *self = Self { next: self.next, raw, notes, asides, ..Self::default() };
         self.epoch = field(snapshot, "replay_epoch").map(str::to_owned);
         self.running = snapshot["running"] == true;
         self.refold(false);
@@ -53,14 +60,33 @@ impl Transcript {
         let calls: HashSet<_> = calls.filter_map(|c| field(c, "id").or_else(|| field(c, "call_id"))).collect();
         let texts = turn.iter().filter(|r| r["role"] == "assistant").filter_map(|r| field(r, "content"));
         let texts: HashSet<_> = texts.map(str::trim).collect();
-        let is_stored = |e: &&Value| match field(e, "type") {
+        let call_is_stored = |e: &&Value| match field(e, "type") {
             Some("tool.start" | "tool.complete") => {
-                field(&e["payload"], "tool_id").is_some_and(|id| calls.contains(id))
+                Some(field(&e["payload"], "tool_id").is_some_and(|id| calls.contains(id)))
             }
-            Some("message.interim") => field(&e["payload"], "text").is_some_and(|text| texts.contains(text.trim())),
-            _ => false,
+            _ => None,
         };
-        let stored = log.iter().rposition(is_stored);
+        let is_stored = |i: &usize| {
+            let e = log[*i];
+            if e["type"] != "message.interim" {
+                return call_is_stored(&e) == Some(true);
+            }
+            // Two steps can say the same words. The calls behind them tell which one this is.
+            let step = log[i + 1..].iter().take_while(|e| e["type"] != "message.interim");
+            let by_words = || field(&e["payload"], "text").is_some_and(|text| texts.contains(text.trim()));
+            step.filter_map(call_is_stored).next().unwrap_or_else(by_words)
+        };
+        let mut stored = (0..log.len()).rev().find(is_stored);
+        // A turn that waits for a card at its end has stored its answer already.
+        let is_step = |e: &&Value| matches!(field(e, "type"), Some("message.interim" | "tool.start" | "tool.complete"));
+        let last_step = log.iter().rposition(is_step).map_or(0, |i| i + 1);
+        let deltas = log[last_step..].iter().filter(|e| e["type"] == "message.delta");
+        let streamed: String = deltas.filter_map(|e| field(&e["payload"], "text")).collect();
+        let answer = turn.last().filter(|r| r["role"] == "assistant" && array(&r["tool_calls"]).is_empty());
+        let answer = answer.and_then(|r| field(r, "content"));
+        if !streamed.trim().is_empty() && answer.is_some_and(|text| text.trim().ends_with(streamed.trim())) {
+            stored = log.iter().rposition(|e| e["type"] == "message.delta");
+        }
         let tools: HashMap<_, _> = self
             .rows
             .iter()
@@ -77,7 +103,8 @@ impl Transcript {
             let seq = e["seq"].as_u64().unwrap_or_default();
             match field(e, "type") {
                 Some("session.info") if is_covered(e) => {}
-                Some("message.delta" | "reasoning.delta" | "message.interim") if done => {
+                Some(kind @ ("message.delta" | "reasoning.delta" | "message.interim")) if done => {
+                    self.turn.skip(kind, &e["payload"]);
                     self.seq = self.seq.max(seq);
                 }
                 Some("message.start") if done => {
@@ -154,6 +181,11 @@ impl Transcript {
     pub fn reconcile(&mut self, newest: Vec<Value>) -> Vec<Change> {
         let mut newest = unique(newest);
         if newest.is_empty() {
+            // Not even the first turn of this chat was stored.
+            if self.raw.is_empty() && self.rows.iter().all(|r| self.loose.contains(&r.id) || self.is_unsaved(r.id)) {
+                self.keep_loose();
+                return self.refold(true);
+            }
             return vec![];
         }
         // A latest page replaces only the overlapping suffix. Numeric ids and
@@ -191,7 +223,8 @@ impl Transcript {
             return;
         }
         let folded = stored::Fold::build(&self.raw, &self.notes, false);
-        let matched = match_rows(self.keys.clone(), &folded.keys, &self.rows, &folded.rows, true);
+        let notes = self.note_ids();
+        let matched = match_rows(self.keys.clone(), &folded.keys, &self.rows, &folded.rows, &notes, Some(&loose));
         let claimed: HashMap<_, _> =
             matched.into_iter().zip(&folded.keys).filter_map(|(i, key)| Some((i?, key))).collect();
         let mut after = None;
@@ -206,12 +239,56 @@ impl Transcript {
         }
     }
 
+    /// A stored row that is missing behind the last known one was taken back, with all that came after it.
+    fn drop_taken_back(&mut self) {
+        let known: HashSet<_> = self.raw.iter().filter_map(|r| r["id"].as_i64()).collect();
+        let ids: Vec<_> = self.rows.iter().map(|row| self.stored_id(row.id)).collect();
+        let next = ids.iter().rposition(|id| id.is_some_and(|id| known.contains(&id))).map_or(0, |i| i + 1);
+        if let Some(gone) = ids[next..].iter().position(Option::is_some) {
+            self.loose.retain(|id| self.positions.get(id).is_some_and(|&i| i < next + gone));
+        }
+    }
+
+    /// The next turn that the server can store brings along what it could not store before. As notes those
+    /// rows would be drawn a second time.
+    fn drop_stored_notes(&mut self) {
+        if self.notes.is_empty() {
+            return;
+        }
+        let stored::Fold { rows, keys, .. } = stored::Fold::build(&self.raw, &[], false);
+        let own = |kind: &RowKind| matches!(kind, RowKind::User(user) if !user.steer);
+        // Per place of the notes, where the search goes on. They were written in this order.
+        let mut places = HashMap::new();
+        self.notes.retain_mut(|note| {
+            let (at, after) = places.entry(note.after.clone()).or_insert_with(|| {
+                let place = |after: &String| keys.iter().rposition(|key| key.stored() == Some(after));
+                let at = note.after.as_ref().map_or(Some(0), |after| Some(place(after)? + 1));
+                (at.unwrap_or(rows.len()), note.after.clone())
+            });
+            // Only the turn that comes next there. A later one can hold the same words.
+            let next = rows[*at..].iter().position(|row| own(&row.kind));
+            let end = next.map_or(rows.len(), |i| *at + i + usize::from(own(&note.kind)));
+            if let Some(i) = (*at..end).find(|&i| same_row(&note.kind, &rows[i].kind)) {
+                (*at, *after) = (i + 1, keys[i].stored().map(str::to_owned));
+                return false;
+            }
+            note.after.clone_from(after);
+            true
+        });
+    }
+
+    fn note_ids(&self) -> HashSet<RowId> {
+        self.notes.iter().map(|note| note.id).collect()
+    }
+
     fn refold(&mut self, reconcile: bool) -> Vec<Change> {
+        self.drop_stored_notes();
         let folded = stored::Fold::build(&self.raw, &self.notes, self.running);
         let mut rows = folded.rows;
         let old = take(&mut self.rows);
         let prefix = self.keys.len();
-        let matched = match_rows(take(&mut self.keys), &folded.keys, &old, &rows, reconcile);
+        let live = reconcile.then_some(&self.loose);
+        let matched = match_rows(take(&mut self.keys), &folded.keys, &old, &rows, &self.note_ids(), live);
         self.bindings.clear();
         let mut updated = HashSet::new();
         let mut claimed = HashSet::new();
@@ -276,30 +353,33 @@ fn anchor(kind: &RowKind) -> Option<&str> {
     }
 }
 
-// Reserve exact matches first. A server-only commentary row must not take
-// the identity of an unchanged answer further down the same page.
+/// Finds the row on the screen that belongs to each stored row. With `loose` the live rows take part.
+/// Exact matches are reserved first: a server-only commentary row must not take the identity of an
+/// unchanged answer further down the same page.
 fn match_rows(
     keys: Vec<stored::Key>,
     new_keys: &[stored::Key],
     old: &[Row],
     rows: &[Row],
-    reconcile: bool,
+    notes: &HashSet<RowId>,
+    loose: Option<&HashSet<RowId>>,
 ) -> Vec<Option<usize>> {
     let start = keys.len();
     let known: HashMap<_, _> = keys.into_iter().zip(0..).collect();
     let mut matched: Vec<_> = new_keys.iter().map(|k| known.get(k).copied()).collect();
-    if !reconcile || start == old.len() {
-        return matched;
-    }
+    let Some(loose) = loose.filter(|_| start < old.len()) else { return matched };
+    let live = || old.iter().enumerate().skip(start).filter(|(_, r)| !notes.contains(&r.id));
     let mut exact = HashMap::<_, VecDeque<usize>>::new();
-    for (i, r) in old.iter().enumerate().skip(start) {
+    for (i, r) in live() {
         if let Some(key) = anchor(&r.kind) {
             exact.entry((discriminant(&r.kind), key)).or_default().push_back(i);
         }
     }
     let mut reserved = HashSet::new();
-    for (row, slot) in rows.iter().zip(&mut matched) {
+    let stored = |key: &stored::Key| key.note().is_none();
+    for ((row, key), slot) in rows.iter().zip(new_keys).zip(&mut matched) {
         if slot.is_none()
+            && stored(key)
             && let Some(key) = anchor(&row.kind)
             && let Some(i) = exact.get_mut(&(discriminant(&row.kind), key)).and_then(VecDeque::pop_front)
         {
@@ -308,17 +388,40 @@ fn match_rows(
         }
     }
     let mut rest = HashMap::<_, VecDeque<usize>>::new();
-    for (i, r) in old.iter().enumerate().skip(start) {
+    for (i, r) in live() {
         if !reserved.contains(&i) && !matches!(r.kind, RowKind::User(_) | RowKind::Tool(_)) {
             rest.entry(discriminant(&r.kind)).or_default().push_back(i);
         }
     }
-    for (row, slot) in rows.iter().zip(&mut matched) {
-        if slot.is_none() {
-            *slot = rest.get_mut(&discriminant(&row.kind)).and_then(VecDeque::pop_front);
+    for ((row, key), slot) in rows.iter().zip(new_keys).zip(&mut matched) {
+        if slot.is_none()
+            && stored(key)
+            && let Some(queue) = rest.get_mut(&discriminant(&row.kind))
+            && let Some(at) =
+                queue.iter().position(|&i| !loose.contains(&old[i].id) || same_row(&old[i].kind, &row.kind))
+        {
+            *slot = queue.remove(at);
         }
     }
     matched
+}
+
+/// Whether a stored row can be a row that is perhaps not stored at all. If it only has the same kind, the
+/// words on the screen would be lost.
+fn same_row(live: &RowKind, stored: &RowKind) -> bool {
+    match (live, stored) {
+        (RowKind::User(live), RowKind::User(stored)) => match (&live.submission_id, &stored.submission_id) {
+            (Some(live), Some(stored)) => live == stored,
+            _ => live.text == stored.text,
+        },
+        (RowKind::Tool(live), RowKind::Tool(stored)) => live.call_id == stored.call_id,
+        (RowKind::Notice { title: live, .. }, RowKind::Notice { title: stored, .. }) => live == stored,
+        (RowKind::Text { markdown: live, .. }, RowKind::Text { markdown: stored, .. }) => {
+            let (live, stored) = (live.trim(), stored.trim());
+            live.starts_with(stored) || stored.starts_with(live)
+        }
+        _ => discriminant(live) == discriminant(stored),
+    }
 }
 
 fn edits(positions: &HashMap<RowId, usize>, old_ids: &[RowId], rows: &[Row], updated: &HashSet<RowId>) -> Vec<Change> {

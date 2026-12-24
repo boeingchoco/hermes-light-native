@@ -36,7 +36,7 @@ pub struct SessionInfo {
 }
 
 /// Something that was on the screen and that the server does not store, such as the reason why it could
-/// not store the answer. It keeps its place behind the stored row `after`.
+/// not store the answer. It keeps its place behind the stored row `after`, or before all of them.
 struct Note {
     after: Option<String>,
     id: RowId,
@@ -54,6 +54,8 @@ pub struct Transcript {
     notes: Vec<Note>,
     /// Live rows that become notes when the stored rows arrive without them.
     loose: HashSet<RowId>,
+    /// Epoch and number of events with such a row. A load keeps the row and can read the event again.
+    asides: HashSet<(Option<String>, u64)>,
     turn: live::Turn,
     started: HashSet<String>,
     running: bool,
@@ -146,7 +148,7 @@ impl Transcript {
         let mut out = Vec::new();
         if !user.text.is_empty() || !user.attachments.is_empty() {
             self.turn.steered = true;
-            self.insert(self.rows.len(), RowKind::User(user), &mut out);
+            self.insert(self.turn_end(), RowKind::User(user), &mut out);
         }
         out
     }

@@ -699,13 +699,25 @@ fn diff_color(line: &str, tk: &Tokens) -> Option<Hsla> {
     }
 }
 
+pub(crate) fn diff_colors(text: &str, tk: &Tokens) -> Vec<(std::ops::Range<usize>, HighlightStyle)> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if let Some(color) = diff_color(line, tk) {
+            out.push((at..at + line.len(), HighlightStyle { color: Some(color), ..Default::default() }));
+        }
+        at += line.len();
+    }
+    out
+}
+
 /// Width of a line in the fixed-width font. Korean and similar characters take two places.
 fn columns(line: &str) -> usize {
     line.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
 }
 
 /// At most `max` bytes, cut at a line end when one is near.
-fn clip(text: &str, max: usize) -> &str {
+pub(crate) fn clip(text: &str, max: usize) -> &str {
     if text.len() <= max {
         return text;
     }

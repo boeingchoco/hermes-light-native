@@ -291,6 +291,39 @@ fn remote_answers_and_restore() {
 }
 
 #[test]
+fn answers_that_are_locked_come_with_the_question() {
+    let locked = |answers: Value| {
+        let questions =
+            json!([{"qid": "q0", "question": "언어는?"}, {"qid": "q1", "question": "테마는?", "multi_select": true}]);
+        let params = json!({"questions": questions, "answers": answers});
+        let mut s = Shadow::default();
+        s.load(
+            vec![],
+            &json!({"running": true, "open_requests": [{"id": "srq-1", "method": "clarify", "params": params}]}),
+            &[],
+        );
+        let PromptKind::Clarify { questions } = &s.transcript.prompts()[0].kind else { panic!() };
+        questions.iter().map(|q| q.locked.clone()).collect::<Vec<_>>()
+    };
+    let picks = |picks: &[&str]| Some(picks.iter().map(|pick| pick.to_string()).collect::<Vec<_>>());
+    assert_eq!(locked(Value::Null), [None, None]);
+    let several = json!({"q0": "[1]", "q1": "[\"밝게\", \"시스템\"]"});
+    assert_eq!(locked(several), [picks(&["[1]"]), picks(&["밝게", "시스템"])]);
+    assert_eq!(locked(json!({"q0": null, "q1": "직접 쓴 답"})), [picks(&[]), picks(&["직접 쓴 답"])]);
+}
+
+#[test]
+fn a_password_request_without_a_command_has_a_card() {
+    let mut s = Shadow::default();
+    s.apply(&json!({"id": "srq-1", "method": "sudo", "params": {"session_id": "s", "command": ""}}));
+    let detail = s.transcript.prompts().iter().map(|p| match &p.kind {
+        PromptKind::Secret { detail, .. } => detail.as_str(),
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(detail.collect::<Vec<_>>(), [""]);
+}
+
+#[test]
 fn attach_midturn_and_replayed_overlap() {
     let lines = fixture("session-attach-midturn");
     let snapshot = lines.iter().map(|v| &v["frame"]["result"]).find(|r| r["running"] == true).unwrap();
@@ -596,6 +629,169 @@ fn a_queued_message_moves_below_the_turn_it_waited_for() {
         matches!(&s.rows.last().unwrap().kind, RowKind::User(u) if u.text == "next" && u.delivery == Delivery::Sent)
     );
     assert_eq!(s.rows.len(), 3);
+
+    // The turn went on before the server said that the message waits.
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "t1"})));
+    let changes = s.transcript.local_send("s2", "next", vec![]);
+    s.check(&changes);
+    s.apply(&e("tool.start", json!({"tool_id": "c1", "name": "terminal", "args": {"command": "ls"}})));
+    s.apply(&info(true, "queued"));
+    assert!(matches!(&s.rows[0].kind, RowKind::User(_)));
+    s.apply(&info(true, "started"));
+    assert!(matches!(&s.rows[1].kind, RowKind::User(u) if u.delivery == Delivery::Sent));
+}
+
+#[test]
+fn waiting_messages_stay_below_the_turn_that_runs() {
+    let waiting = |first: &str| {
+        let row = |id: &str, status: &str| json!({"admission_id": id, "input_id": id, "status": status, "text": id});
+        e("session.info", json!({"running": true, "pending": [row("one", first), row("two", "queued")]}))
+    };
+    let mut s = Shadow::default();
+    let words = |s: &Shadow| -> Vec<String> {
+        let word = |r: &Row| match &r.kind {
+            RowKind::User(u) => u.text.clone(),
+            RowKind::Text { markdown, .. } => format!("({markdown})"),
+            other => format!("{:?}", std::mem::discriminant(other)),
+        };
+        s.rows.iter().map(word).collect()
+    };
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    s.apply(&waiting("queued"));
+    s.apply(&e("message.delta", json!({"text": "답"})));
+    let changes = s.transcript.local_steer("방향");
+    s.check(&changes);
+    s.apply(&e("message.interim", json!({"text": "답", "already_streamed": true, "segment": 0})));
+    s.apply(&e("message.delta", json!({"text": "이어서", "segment": 1, "offset": 0})));
+    assert_eq!(words(&s), ["(답)", "방향", "(이어서)", "one", "two"]);
+    s.apply(&e("message.complete", json!({"status": "complete", "outcome": "completed", "text": "이어서"})));
+    s.apply(&waiting("started"));
+    s.apply(&e("message.start", json!({"turn_id": "u"})));
+    s.apply(&e("message.delta", json!({"text": "둘째 답"})));
+    assert_eq!(words(&s), ["(답)", "방향", "(이어서)", "one", "(둘째 답)", "two"]);
+
+    // Another device steers the turn while a message waits here.
+    let row = |id: &str, steer: bool| json!({"admission_id": id, "input_id": id, "status": "queued", "steering": steer, "text": id});
+    s.apply(&e("session.info", json!({"pending": [row("two", false), row("steer", true)]})));
+    s.apply(&e("tool.start", json!({"tool_id": "c", "name": "terminal"})));
+    s.apply(&e("message.delta", json!({"text": "셋째 답"})));
+    assert_eq!(words(&s)[5..], ["steer", &words(&s)[6], "(셋째 답)", "two"]);
+
+    // The title of the running turn is stored and drawn. A message that waits below it does not hide that.
+    let notice = json!({"id": 1, "role": "user", "display_kind": "process_complete", "content": "", "display_metadata": {"display_text": "빌드 끝"}});
+    let snapshot = json!({"running": true, "last_sequence": 1, "info": {"pending": [row("two", false)]}});
+    let start = json!({"type": "message.start", "seq": 1, "payload": {"turn_id": "v", "display_text": "빌드 끝"}});
+    let mut s = Shadow::default();
+    s.load(vec![notice], &snapshot, &[start]);
+    assert_eq!(s.rows.len(), 2, "{:?}", s.rows);
+}
+
+#[test]
+fn a_repeated_final_answer_is_one_row() {
+    let turn = |steps: &[Value], complete: Value| {
+        let mut s = Shadow::default();
+        s.apply(&e("message.start", json!({"turn_id": "t"})));
+        for step in steps {
+            s.apply(step);
+        }
+        let mut end = json!({"status": "complete", "outcome": "completed"});
+        end.as_object_mut().unwrap().extend(complete.as_object().unwrap().clone());
+        s.apply(&e("message.complete", end));
+        s.texts().iter().map(|text| text.to_string()).collect::<Vec<_>>()
+    };
+    let said = e("message.delta", json!({"text": "저장했어", "segment": 0, "offset": 0}));
+    let sealed = e("message.interim", json!({"text": "저장했어", "already_streamed": true, "segment": 0}));
+    let tool = e("tool.start", json!({"tool_id": "c", "name": "memory"}));
+    let before_tool = [said.clone(), sealed.clone(), tool.clone()];
+
+    let reused = json!({"text": "저장했어", "response_reused": true, "response_previewed": true});
+    assert_eq!(turn(&before_tool, reused), ["저장했어"]);
+    // Without the mark the agent has said it twice.
+    assert_eq!(turn(&before_tool, json!({"text": "저장했어"})), ["저장했어", "저장했어"]);
+    // Shown as a step and then taken as the final answer, with other words.
+    let previewed = json!({"text": "정리해서 저장했어", "response_previewed": true});
+    assert_eq!(turn(&[said.clone(), sealed.clone()], previewed.clone()), ["정리해서 저장했어"]);
+    assert_eq!(turn(&before_tool, previewed), ["저장했어", "정리해서 저장했어"]);
+    // A plugin has rewritten the streamed text.
+    let transformed = json!({"text": "메모로 저장했어", "response_transformed": true});
+    assert_eq!(turn(&[said, sealed], transformed.clone()), ["메모로 저장했어"]);
+    let streamed = e("message.delta", json!({"text": "[이름]에게 저장했어"}));
+    assert_eq!(turn(&[streamed], transformed), ["메모로 저장했어"]);
+}
+
+#[test]
+fn several_picks_of_one_question_are_all_shown() {
+    let responses = json!([
+        {"question": "테마는?", "status": "answered", "user_response": ["밝게", "시스템"]},
+        {"question": "언어는?", "status": "answered", "user_response": "Rust"},
+        {"question": "더 있어?", "status": "skipped", "user_response": null},
+    ]);
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    let result = json!({"responses": responses, "outcome": "submitted"}).to_string();
+    s.apply(&e("tool.complete", json!({"tool_id": "c", "name": "clarify", "result": result})));
+    assert_eq!(
+        s.tools()[0].detail,
+        ToolDetail::Text("테마는?\n밝게, 시스템\n\n언어는?\nRust\n\n더 있어?\nskipped".into())
+    );
+}
+
+#[test]
+fn a_subagent_that_failed_shows_what_it_left() {
+    let body = |tail: &str| {
+        let content = format!("[ASYNC DELEGATION BATCH COMPLETE — d1]\nFor the model.\n\n{tail}");
+        let mut s = Shadow::default();
+        let title = json!({"display_text": "Subagent Task Failed"});
+        let row = json!({"id": 1, "role": "user", "display_kind": "async_delegation_complete", "content": content, "display_metadata": title});
+        s.load(vec![row], &Value::Null, &[]);
+        let RowKind::Notice { body, .. } = &s.rows[0].kind else { panic!("{:?}", s.rows) };
+        body.clone().unwrap_or_default()
+    };
+    assert_eq!(body("--- ✓ TASK 1/1: 인사  (status=completed) ---\n안녕"), "안녕");
+    let failed = "--- ✗ TASK 1/2: 조사 --- 둘  (status=failed, 3s) ---\n(failed: 끊김)\nPartial output:\n절반";
+    assert_eq!(body(failed), "(failed: 끊김)\nPartial output:\n절반");
+    let done = "\n\n--- ✓ TASK 2/2: 정리  (status=completed) ---\n끝";
+    assert!(body(&format!("{failed}{done}")).starts_with("(failed: 끊김)"), "the first task must not be left out");
+    assert_eq!(body("--- ⚠ TASK 1/1: 긴 일  (status=completed, TRUNCATED) ---\n중간까지"), "중간까지");
+    assert_eq!(body("--- ERROR ---\nThe batch did not complete"), "The batch did not complete");
+    assert!(body("Task: 조사\nStatus: failed").ends_with("Status: failed"));
+}
+
+#[test]
+fn attachments_of_other_clients_keep_their_whole_names() {
+    let user = |content: &str| {
+        let mut s = Shadow::default();
+        s.load(vec![json!({"id": 1, "role": "user", "content": content})], &Value::Null, &[]);
+        let RowKind::User(user) = &s.rows[0].kind else { panic!("{:?}", s.rows) };
+        user.clone()
+    };
+    let chip =
+        |name: &str, reference: &str, image| AttachmentChip { name: name.into(), reference: reference.into(), image };
+
+    // The path of a picture is asked for as it is.
+    let row = user("이거 봐\n@image:`/srv/Screenshot (1).png`");
+    assert_eq!(row.attachments, [chip("Screenshot (1).png", "/srv/Screenshot (1).png", true)]);
+    assert_eq!(row.text, "이거 봐");
+    let old = user("@image:C:\\Users\\John Doe\\photo.png");
+    assert_eq!(old.attachments[0].name, "photo.png");
+
+    // A file is named to the server again, so it keeps the quotes.
+    let row = user("@file:`up/최종 보고서 (1).pdf`\n@file:\"b`c.md\":3-9\n@file:notes.md\n\n요약해 줘");
+    let files = [
+        chip("최종 보고서 (1).pdf", "`up/최종 보고서 (1).pdf`", false),
+        chip("b`c.md", "\"b`c.md\":3-9", false),
+        chip("notes.md", "notes.md", false),
+    ];
+    assert_eq!(row.attachments, files);
+    assert_eq!(row.text, "요약해 줘");
+    let voice = user("들어 봐\nMEDIA:/srv/voice note.ogg");
+    assert_eq!(voice.attachments, [chip("voice note.ogg", "`/srv/voice note.ogg`", false)]);
+
+    // A file named in a sentence is not an attachment.
+    let row = user("@file:src/main.rs 이 파일 설명해 줘");
+    assert_eq!(row.text, "@file:src/main.rs 이 파일 설명해 줘");
+    assert!(row.attachments.is_empty());
 }
 
 #[test]
@@ -607,7 +803,23 @@ fn an_approval_without_a_command_shows_its_description() {
         "choices": ["once", "deny"], "execution_generation": 1}),
     ));
     assert!(matches!(&s.transcript.prompts()[0].kind,
-        PromptKind::Approval { command, description, choices } if command.is_empty() && description == "Read ~/Documents" && choices.len() == 2));
+        PromptKind::Approval { command, description, choices, .. } if command.is_empty() && description == "Read ~/Documents" && choices.len() == 2));
+}
+
+#[test]
+fn an_approval_for_several_jobs_lists_them() {
+    let mut s = Shadow::default();
+    let jobs = json!([{"index": 1, "name": "아침 브리핑", "summary": "\"아침 브리핑\" (every day at 08:00): 뉴스 요약"},
+        {"index": 2, "name": "백업", "summary": "\"백업\" (every Monday): 폴더 백업"}]);
+    let card = json!({"kind": "approval", "approval_kind": "schedule", "prompt_id": "p1", "command": "<cronjob_manage>",
+        "description": "Schedule these 2 jobs:", "jobs": jobs, "choices": ["once", "deny"], "execution_generation": 1});
+    s.apply(&e("approval.request", card));
+    let PromptKind::Approval { jobs, .. } = &s.transcript.prompts()[0].kind else { panic!() };
+    assert_eq!(
+        jobs.iter().map(|job| (job.index, job.name.as_str())).collect::<Vec<_>>(),
+        [(1, "아침 브리핑"), (2, "백업")]
+    );
+    assert!(jobs[1].summary.ends_with("폴더 백업"));
 }
 
 #[test]
@@ -638,6 +850,110 @@ fn steps_that_are_stored_already_are_not_drawn_again() {
 }
 
 #[test]
+fn an_answer_that_is_stored_before_its_turn_ends_is_drawn_once() {
+    let call = json!([{"id": "c1", "function": {"name": "cronjob_manage", "arguments": "{}"}}]);
+    let stored = vec![
+        json!({"id": 1, "role": "user", "content": "매일 알려 줘"}),
+        json!({"id": 2, "role": "assistant", "content": "", "tool_calls": call}),
+        json!({"id": 3, "role": "tool", "tool_call_id": "c1", "content": "ok"}),
+        json!({"id": 4, "role": "assistant", "content": "예약할게.\n"}),
+    ];
+    let mut log = vec![
+        e("message.start", json!({"turn_id": "t"})),
+        e("tool.start", json!({"tool_id": "c1", "name": "cronjob_manage"})),
+        e("tool.complete", json!({"tool_id": "c1", "result": "ok"})),
+        e("reasoning.delta", json!({"text": "다 됐다"})),
+        e("message.delta", json!({"segment": 0, "offset": 0, "text": "예약"})),
+        e("message.delta", json!({"segment": 0, "offset": 2, "text": "할게."})),
+        e("approval.request", json!({"prompt_id": "p1", "approval_kind": "schedule", "choices": ["once", "deny"]})),
+    ];
+    for (seq, e) in (1..).zip(&mut log) {
+        e["seq"] = json!(seq);
+    }
+    let snapshot = json!({"running": true, "last_sequence": log.len()});
+    let mut end = e("message.complete", json!({"status": "complete", "text": "예약할게.", "reasoning": "다 됐다"}));
+    end["seq"] = json!(log.len() + 1);
+    // From the start of the turn, and from the middle of the answer. The server repeats the last reasoning of
+    // the turn at its end, also when it belongs to an earlier step.
+    for (from, thought) in [(0, 3), (0, 1), (5, 3)] {
+        let mut stored = stored.clone();
+        stored[thought]["reasoning"] = json!("다 됐다");
+        let mut s = Shadow::default();
+        s.load(stored.clone(), &snapshot, &log[from..]);
+        assert_eq!(s.texts().len(), 1, "{:?}", s.texts());
+        assert_eq!(s.transcript.prompts().len(), 1);
+        let count = s.rows.len();
+        s.apply(&end);
+        assert_eq!(s.rows.len(), count, "{:?}", s.rows);
+    }
+
+    // The same words before the answer is stored are still news.
+    let mut s = Shadow::default();
+    s.load(stored[..3].to_vec(), &snapshot, &log);
+    assert_eq!(s.texts(), ["예약할게."]);
+}
+
+#[test]
+fn steps_that_say_the_same_words_are_told_apart() {
+    let call = |id: &str| json!([{"id": id, "function": {"name": "terminal", "arguments": "{\"command\":\"ls\"}"}}]);
+    let step = |n: i64| {
+        let id = format!("c{n}");
+        [
+            json!({"id": n * 2, "role": "assistant", "content": "다시 볼게", "tool_calls": call(&id)}),
+            json!({"id": n * 2 + 1, "role": "tool", "tool_call_id": id, "content": "ok"}),
+        ]
+    };
+    let user = json!({"id": 1, "role": "user", "content": "확인해 줘"});
+    let tool = |id: &str| {
+        [
+            e("tool.start", json!({"tool_id": id, "name": "terminal"})),
+            e("tool.complete", json!({"tool_id": id, "result": "ok"})),
+        ]
+    };
+    let delta = |segment: u64, offset: u64, text: &str| {
+        e("message.delta", json!({"segment": segment, "offset": offset, "text": text}))
+    };
+    let interim =
+        |segment: u64| e("message.interim", json!({"text": "다시 볼게", "already_streamed": true, "segment": segment}));
+    let start = e("message.start", json!({"turn_id": "t"}));
+    let load = |stored: &[Value], log: Vec<Value>| {
+        let mut s = Shadow::default();
+        let rows = [std::slice::from_ref(&user), stored].concat();
+        let log: Vec<_> = (1..)
+            .zip(log)
+            .map(|(seq, mut e)| {
+                e["seq"] = json!(seq);
+                e
+            })
+            .collect();
+        s.load(rows, &json!({"running": true, "last_sequence": log.len()}), &log);
+        s
+    };
+
+    // The second step runs and is not stored yet.
+    let log = [
+        vec![start.clone(), delta(0, 0, "다시 볼게"), interim(0)],
+        tool("c1").to_vec(),
+        vec![delta(1, 0, "다시 볼게"), interim(1)],
+        tool("c2")[..1].to_vec(),
+    ];
+    let s = load(&step(1), log.concat());
+    assert_eq!(s.texts(), ["다시 볼게", "다시 볼게"]);
+    assert_eq!(s.tools().len(), 2);
+
+    // The server seals the same words only once, so the third step goes on in the segment of the second.
+    let log = [
+        vec![start, delta(0, 0, "다시 볼게"), interim(0)],
+        tool("c1").to_vec(),
+        vec![delta(1, 0, "다시 볼게")],
+        tool("c2").to_vec(),
+        vec![delta(1, 5, "끝")],
+    ];
+    let s = load(&[step(1), step(2)].concat(), log.concat());
+    assert_eq!(s.texts(), ["다시 볼게", "다시 볼게", "끝"]);
+}
+
+#[test]
 fn what_the_server_could_not_store_stays_in_its_place() {
     let user = |id: i64, submission: &str, text: &str| json!({"id": id, "role": "user", "content": text, "display_metadata": {"submission_id": submission}});
     let first = vec![user(1, "a", "첫 질문"), json!({"id": 2, "role": "assistant", "content": "첫 답"})];
@@ -665,7 +981,7 @@ fn what_the_server_could_not_store_stays_in_its_place() {
 
     // The disk was full: only the event has the answer.
     let full = json!({"status": "complete", "outcome": "completed", "text": "답 b", "warning": "디스크가 가득 찼어요",
-                      "failure_reason": "disk_full"});
+                      "unsaved": "disk_full"});
     ask(&mut s, 2, "b", full);
     let kept = ["첫 질문", "첫 답", "질문 b", "답 b", "(디스크가 가득 찼어요)"];
     assert_eq!(words(&s), kept);
@@ -690,6 +1006,169 @@ fn what_the_server_could_not_store_stays_in_its_place() {
     assert_eq!(words(&s), [&kept[..], &["질문 d", "답 d"]].concat());
     s.load(vec![], &Value::Null, &[]);
     assert!(s.rows.is_empty());
+}
+
+#[test]
+fn an_answer_the_server_could_not_store_stays_even_in_a_new_chat() {
+    // The store was locked at the end: the question and the step are stored, the answer is not.
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    s.apply(&e("message.interim", json!({"text": "볼게", "already_streamed": false, "segment": 0})));
+    s.apply(&e("tool.start", json!({"tool_id": "c", "name": "terminal", "args": {"command": "ls"}})));
+    s.apply(&e("tool.complete", json!({"tool_id": "c", "result": "{\"output\":\"a\",\"exit_code\":0}"})));
+    s.apply(&e("message.delta", json!({"text": "다 봤어", "segment": 1, "offset": 0})));
+    let end = json!({"status": "complete", "outcome": "completed", "text": "다 봤어", "unsaved": "locked", "warning": "저장 못 함"});
+    s.apply(&e("message.complete", end));
+    let call = json!([{"id": "c", "function": {"name": "terminal", "arguments": "{\"command\":\"ls\"}"}}]);
+    s.reconcile(vec![
+        json!({"id": 1, "role": "assistant", "content": "볼게", "display_commentary": ["먼저"], "tool_calls": call}),
+        json!({"id": 2, "role": "tool", "tool_call_id": "c", "content": "{\"output\":\"a\",\"exit_code\":0}"}),
+    ]);
+    assert_eq!(s.texts(), ["먼저", "볼게", "다 봤어"], "stored commentary must not take the place of the answer");
+    assert!(matches!(&s.rows.last().unwrap().kind, RowKind::Notice { title, .. } if title == "저장 못 함"));
+
+    // Nothing at all is stored: the message can be sent again from what is on the screen.
+    let mut s = Shadow::default();
+    let changes = s.transcript.local_send("a", "질문", vec![]);
+    s.check(&changes);
+    s.apply(&e(
+        "session.info",
+        json!({"running": true, "pending": [{"input_id": "a", "status": "started", "text": "질문"}]}),
+    ));
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    s.apply(&e("message.complete", json!({"status": "error", "outcome": "failed", "text": "실패"})));
+    assert!(s.reconcile(vec![]).is_empty());
+    assert!(s.transcript.is_unsaved(s.rows[0].id));
+    let before = s.rows.clone();
+    s.load(vec![], &Value::Null, &[]);
+    assert_eq!(s.rows, before);
+}
+
+#[test]
+fn rows_that_are_stored_later_are_not_drawn_twice() {
+    let user = |id: i64, submission: &str| json!({"id": id, "role": "user", "content": "질문", "display_metadata": {"submission_id": submission}});
+    let answer = |id: i64, text: &str| json!({"id": id, "role": "assistant", "content": text});
+    let ask = |s: &mut Shadow, id: &str, complete: Value| {
+        let changes = s.transcript.local_send(id, "질문", vec![]);
+        s.check(&changes);
+        let pending = json!([{"admission_id": id, "input_id": id, "status": "started", "text": "질문"}]);
+        s.apply(&e("session.info", json!({"pending": pending, "running": true})));
+        s.apply(&e("message.start", json!({"turn_id": id})));
+        s.apply(&e("message.complete", complete));
+    };
+    let words = |s: &Shadow| -> Vec<String> {
+        let word = |r: &Row| match &r.kind {
+            RowKind::User(u) => u.submission_id.clone().unwrap(),
+            RowKind::Text { markdown, .. } => markdown.clone(),
+            RowKind::Notice { title, .. } => format!("({title})"),
+            other => format!("{other:?}"),
+        };
+        s.rows.iter().map(word).collect()
+    };
+    let unsaved = json!({"status": "complete", "text": "첫 답", "unsaved": "locked", "warning": "저장 못 함"});
+    let saved = json!({"status": "complete", "text": "둘째 답"});
+
+    // The question was stored at the start of its turn, or nothing of the turn was.
+    for first in [vec![user(1, "a")], vec![]] {
+        let mut s = Shadow::default();
+        ask(&mut s, "a", unsaved.clone());
+        s.reconcile(first);
+        assert_eq!(words(&s), ["a", "첫 답", "(저장 못 함)"]);
+        // The next turn is stored, and the server writes the rest of the first one with it.
+        ask(&mut s, "b", saved.clone());
+        let all = vec![user(1, "a"), answer(2, "첫 답\n"), user(3, "b"), answer(4, "둘째 답")];
+        s.reconcile(all.clone());
+        let once = ["a", "첫 답\n", "(저장 못 함)", "b", "둘째 답"];
+        assert_eq!(words(&s), once);
+        s.load(all, &Value::Null, &[]);
+        assert_eq!(words(&s), once);
+    }
+
+    // The next turn is stored without the first one. The same question is another message.
+    let mut s = Shadow::default();
+    ask(&mut s, "a", unsaved);
+    s.reconcile(vec![]);
+    ask(&mut s, "b", saved);
+    s.reconcile(vec![user(3, "b"), answer(4, "둘째 답")]);
+    assert_eq!(words(&s), ["a", "첫 답", "(저장 못 함)", "b", "둘째 답"]);
+}
+
+#[test]
+fn an_answer_that_is_not_stored_outlives_a_load_without_a_reconcile() {
+    let row = |id: i64, role: &str, text: &str| json!({"id": id, "role": role, "content": text});
+    let first = vec![row(1, "user", "첫 질문"), row(2, "assistant", "첫 답")];
+    let turn = |s: &mut Shadow, persisted: Value| {
+        let changes = s.transcript.local_send("b", "질문", vec![]);
+        s.check(&changes);
+        let pending = json!([{"admission_id": "b", "input_id": "b", "status": "started", "text": "질문"}]);
+        s.apply(&json!({"type": "session.info", "seq": 1, "payload": {"pending": pending, "running": true}}));
+        s.apply(&json!({"type": "message.start", "seq": 2, "payload": {"turn_id": "b"}}));
+        let end = json!({"status": "complete", "text": "답", "unsaved": "locked", "warning": "저장 못 함", "persisted_turn": persisted});
+        s.apply(&json!({"type": "message.complete", "seq": 3, "payload": end}));
+        s.apply(&json!({"type": "btw.complete", "seq": 4, "payload": {"question": "몇 시야?", "text": "세 시"}}));
+    };
+    let persisted = json!({"submission_id": "b", "complete": true, "user_row_id": 3});
+    let mut question = row(3, "user", "질문");
+    question["display_metadata"] = json!({"submission_id": "b"});
+    let stored = [first.clone(), vec![question]].concat();
+
+    // The rows could not be read after the turn, so everything is loaded again. The log of the server still
+    // has the last turn and what came after it.
+    let mut s = Shadow::default();
+    s.load(first.clone(), &Value::Null, &[]);
+    turn(&mut s, persisted.clone());
+    let before: Vec<_> = s.rows.iter().map(|r| r.kind.clone()).collect();
+    assert_eq!(before.len(), 6);
+    let log = [
+        json!({"type": "message.start", "seq": 2, "payload": {"turn_id": "b"}}),
+        json!({"type": "message.complete", "seq": 3, "payload": {"status": "complete", "text": "답"}}),
+        json!({"type": "btw.complete", "seq": 4, "payload": {"question": "몇 시야?", "text": "세 시"}}),
+    ];
+    s.load(stored.clone(), &json!({"running": false, "last_sequence": 4}), &log);
+    assert_eq!(s.rows.iter().map(|r| r.kind.clone()).collect::<Vec<_>>(), before);
+    assert!(s.reconcile(stored).is_empty());
+
+    // A question was taken back: what followed it goes with it.
+    let mut s = Shadow::default();
+    s.load(first.clone(), &Value::Null, &[]);
+    turn(&mut s, persisted);
+    s.load(first, &Value::Null, &[]);
+    assert_eq!(s.rows.len(), 2);
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "a"})));
+    s.apply(&e("message.complete", json!({"status": "complete", "text": "첫 답"})));
+    s.reconcile(vec![row(2, "assistant", "첫 답")]);
+    turn(&mut s, Value::Null);
+    s.load(vec![], &Value::Null, &[]);
+    assert_eq!(s.rows.len(), 0, "{:?}", s.rows);
+
+    // The same error again is news.
+    let mut s = Shadow::default();
+    for seq in 1..3 {
+        s.apply(&json!({"type": "error", "seq": seq, "payload": {"message": "끊김"}}));
+        s.load(vec![], &json!({"last_sequence": seq}), &[]);
+        assert_eq!(s.rows.len(), seq);
+    }
+}
+
+#[test]
+fn a_stored_notice_does_not_take_the_place_of_a_side_answer() {
+    let mut s = Shadow::default();
+    s.load(vec![json!({"id": 1, "role": "user", "content": "시작"})], &Value::Null, &[]);
+    s.apply(&e("btw.complete", json!({"question": "몇 시야?", "text": "세 시"})));
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    s.apply(&e("message.complete", json!({"status": "complete", "outcome": "completed", "text": "끝"})));
+    s.reconcile(vec![
+        json!({"id": 1, "role": "user", "content": "시작"}),
+        json!({"id": 2, "role": "user", "display_kind": "model_switch", "content": "", "display_metadata": {"display_text": "모델 변경"}}),
+        json!({"id": 3, "role": "assistant", "content": "끝"}),
+    ]);
+    let notices = s.rows.iter().filter_map(|r| match &r.kind {
+        RowKind::Notice { title, .. } => Some(title.as_str()),
+        _ => None,
+    });
+    let notices: HashSet<_> = notices.collect();
+    assert_eq!(notices, HashSet::from(["몇 시야?", "모델 변경"]));
 }
 
 #[test]

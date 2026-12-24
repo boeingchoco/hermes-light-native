@@ -3,7 +3,7 @@
 
 use crate::client::{Client, USUAL};
 use crate::error::{Error, Result};
-use crate::model::{Activity, ApprovalChoice, Prompt, PromptKind, SessionKey, SessionSummary};
+use crate::model::{Activity, ApprovalChoice, Prompt, PromptKind, Question, SessionKey, SessionSummary};
 use crate::rpc::{Command, with_profile};
 use crate::wire::{
     INTERNAL, MESSAGING, applied, config_params, encode, integer, is_listed, is_request, list, merge, models, optional,
@@ -13,7 +13,7 @@ use crate::wire::{
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use reqwest::Method;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use url::form_urlencoded::Serializer;
@@ -487,39 +487,32 @@ impl Client {
 
     // ---- prompts ----
 
-    pub async fn answer_approval(&self, key: &SessionKey, prompt: &Prompt, choice: ApprovalChoice) -> Result<()> {
-        let mut params = json!({"choice": match choice {
-            ApprovalChoice::Once => "once",
-            ApprovalChoice::Session => "session",
-            ApprovalChoice::Always => "always",
-            ApprovalChoice::Deny => "deny",
-        }});
-        // A card that lists several jobs wants to know which ones are allowed.
-        let jobs: Vec<&Value> = list(&prompt.raw["jobs"]).iter().map(|job| &job["index"]).collect();
-        if !jobs.is_empty() && choice != ApprovalChoice::Deny {
-            params["include"] = json!(jobs);
+    /// `kept` holds the numbers of the jobs that are allowed, for a card that lists several.
+    pub async fn answer_approval(
+        &self,
+        key: &SessionKey,
+        prompt: &Prompt,
+        choice: ApprovalChoice,
+        kept: &[i64],
+    ) -> Result<()> {
+        let answer = approval_answer(prompt, choice, kept);
+        if is_request(prompt) {
+            return self.answer_server_request(&prompt.id, answer).await;
         }
-        self.answer_event("approval.respond", key, prompt, params).await
+        self.answer_event("approval.respond", key, prompt, answer).await
     }
 
-    /// `answers` holds the picked labels or the typed text per question, in order. Empty means skipped.
+    /// `answers` holds the picked labels or the typed text per question, in order. A question without one
+    /// counts as skipped, unless another device has answered it.
     pub async fn answer_clarify(&self, key: &SessionKey, prompt: &Prompt, answers: Vec<Vec<String>>) -> Result<()> {
         let PromptKind::Clarify { questions } = &prompt.kind else {
             return Err(Error::Invalid("This is not a question.".into()));
         };
-        let answers = questions.iter().zip(answers).map(|(question, picked)| {
-            // The server reads several picks from a JSON text. A real array would count as skipped.
-            let answer = match question.multiple && !picked.is_empty() {
-                true => json!(picked).to_string(),
-                false => picked.into_iter().next().unwrap_or_default(),
-            };
-            (question.id.clone(), Value::from(answer))
-        });
+        let answers = given_answers(questions, answers);
         if is_request(prompt) {
-            let answers: serde_json::Map<String, Value> = answers.collect();
             return self.answer_server_request(&prompt.id, json!({"answers": answers, "outcome": "submitted"})).await;
         }
-        let answer = answers.map(|(_, answer)| answer).next().unwrap_or_else(|| "".into());
+        let answer = answers.into_iter().next().map_or_else(|| "".into(), |(_, answer)| answer);
         self.answer_event("clarify.respond", key, prompt, json!({"answer": answer})).await
     }
 
@@ -830,9 +823,37 @@ impl ListWatch {
     }
 }
 
+fn approval_answer(prompt: &Prompt, choice: ApprovalChoice, kept: &[i64]) -> Value {
+    let mut answer = json!({"choice": match choice {
+        ApprovalChoice::Once => "once",
+        ApprovalChoice::Session => "session",
+        ApprovalChoice::Always => "always",
+        ApprovalChoice::Deny => "deny",
+    }});
+    // The server takes the numbers only with a yes to a card that lists jobs, and then it wants them.
+    let lists_jobs = matches!(&prompt.kind, PromptKind::Approval { jobs, .. } if !jobs.is_empty());
+    if lists_jobs && choice != ApprovalChoice::Deny {
+        answer["include"] = json!(kept);
+    }
+    answer
+}
+
+/// The answers by question. What the user left alone is not in it: an empty answer would take the place of
+/// one that another device gave meanwhile, and nobody tells this client about those.
+fn given_answers(questions: &[Question], answers: Vec<Vec<String>>) -> Map<String, Value> {
+    let given = questions.iter().zip(answers).filter(|(q, picked)| q.locked.is_none() && !picked.is_empty());
+    let one = |(question, picked): (&Question, Vec<String>)| {
+        // The server reads several picks from a JSON text. A real array would count as skipped.
+        let answer = if question.multiple { json!(picked).to_string() } else { picked.into_iter().next()? };
+        Some((question.id.clone(), answer.into()))
+    };
+    given.filter_map(one).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Job;
 
     fn key(id: &str) -> SessionKey {
         SessionKey { profile: "work".into(), id: id.into() }
@@ -853,6 +874,42 @@ mod tests {
         assert!(watch.digest(&notice(1, "p2:1")).refresh_all, "another process");
         assert!(!watch.digest(&notice(2, "p2:2")).refresh_all);
         assert!(watch.digest(&json!({})).refresh_all);
+    }
+
+    #[test]
+    fn only_the_ticked_jobs_are_allowed() {
+        let job = |index| Job { index, name: String::new(), summary: String::new() };
+        let card = |jobs| Prompt {
+            id: "p1".into(),
+            kind: PromptKind::Approval { command: String::new(), description: String::new(), choices: vec![], jobs },
+            raw: Value::Null,
+        };
+        let several = card(vec![job(1), job(2), job(3)]);
+        let answer = approval_answer(&several, ApprovalChoice::Once, &[1, 3]);
+        assert_eq!(answer, json!({"choice": "once", "include": [1, 3]}));
+        assert_eq!(approval_answer(&several, ApprovalChoice::Deny, &[1, 3]), json!({"choice": "deny"}));
+        assert_eq!(approval_answer(&card(vec![]), ApprovalChoice::Always, &[]), json!({"choice": "always"}));
+    }
+
+    #[test]
+    fn untouched_and_locked_questions_are_not_answered() {
+        let question = |id: &str, multiple, locked: Option<&str>| Question {
+            id: id.into(),
+            text: String::new(),
+            choices: vec![],
+            multiple,
+            locked: locked.map(|answer| vec![answer.into()]),
+        };
+        let questions = [
+            question("q0", false, None),
+            question("q1", true, None),
+            question("q2", false, None),
+            question("q3", false, Some("전에 한 답")),
+        ];
+        let answers = [&["Rust"][..], &["밝게", "시스템"], &[], &["다른 답"]];
+        let answers = answers.map(|picks| picks.iter().map(|pick| pick.to_string()).collect()).to_vec();
+        let given = Value::Object(given_answers(&questions, answers));
+        assert_eq!(given, json!({"q0": "Rust", "q1": "[\"밝게\",\"시스템\"]"}));
     }
 
     /// The UI spawns these on other executors.

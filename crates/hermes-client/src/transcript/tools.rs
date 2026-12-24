@@ -158,11 +158,13 @@ fn detail(tool: &ToolRow, r: &Value, p: &Value) -> ToolDetail {
             answers
                 .iter()
                 .map(|a| {
-                    format!(
-                        "{}\n{}",
-                        field(a, "question").unwrap_or_default(),
-                        field(a, "user_response").or_else(|| field(a, "status")).unwrap_or_default()
-                    )
+                    let picks = match &a["user_response"] {
+                        Value::Array(picks) => picks.iter().filter_map(Value::as_str).collect(),
+                        _ => Vec::from_iter(field(a, "user_response")),
+                    };
+                    let answer =
+                        if picks.is_empty() { field(a, "status").unwrap_or_default() } else { &picks.join(", ") };
+                    format!("{}\n{answer}", field(a, "question").unwrap_or_default())
                 })
                 .collect::<Vec<_>>()
                 .join("\n\n"),
