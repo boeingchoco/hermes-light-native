@@ -706,7 +706,7 @@ async fn plugin_writes_are_sent_once_and_responses_are_limited() {
             (401, json!({}))
         }
         "GET /api/plugins/demo/large?profile=test" => (200, json!({"text":"x".repeat(300000)})),
-        "GET /api/plugins/demo/read?profile=test" => (200, json!({"answer":42,"token":"test"})),
+        "GET /api/plugins/demo/read?profile=test" => (200, json!({"input_tokens":42,"data":[{"token":3}]})),
         _ => (404, json!({})),
     })
     .await;
@@ -716,5 +716,8 @@ async fn plugin_writes_are_sent_once_and_responses_are_limited() {
     assert_eq!(count.load(Ordering::SeqCst), 1);
     let get = || Rest::parse(json!({})).unwrap();
     assert!(client.plugin_rest("demo", "test", "large", get()).await.is_err());
-    assert_eq!(client.plugin_rest("demo", "test", "read", get()).await.unwrap(), json!({"answer":42}));
+    assert_eq!(
+        client.plugin_rest("demo", "test", "read", get()).await.unwrap(),
+        json!({"input_tokens":42,"data":[{"token":3}]})
+    );
 }

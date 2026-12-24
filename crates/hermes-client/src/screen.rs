@@ -156,34 +156,6 @@ impl Rest {
     }
 }
 
-fn redact(value: &mut Value) {
-    match value {
-        Value::Object(fields) => fields.retain(|key, v| {
-            let name = key.to_ascii_lowercase().replace(['-', '_'], "");
-            if [
-                "password",
-                "token",
-                "secret",
-                "credential",
-                "authorization",
-                "cookie",
-                "apikey",
-                "headers",
-                "privatekey",
-            ]
-            .iter()
-            .any(|s| name.contains(s))
-            {
-                return false;
-            }
-            redact(v);
-            true
-        }),
-        Value::Array(items) => items.iter_mut().for_each(redact),
-        _ => {}
-    }
-}
-
 pub enum ReadMethod {
     Ping,
     Heartbeat,
@@ -221,10 +193,8 @@ impl Client {
                 if data.is_empty() {
                     return Ok(Value::Null);
                 }
-                let mut value =
-                    serde_json::from_slice(&data).map_err(|_| Error::Protocol("invalid plugin response".into()))?;
-                redact(&mut value);
-                Ok(value)
+                // As it is: a plugin owns its server part, and names like `input_tokens` are not secrets.
+                serde_json::from_slice(&data).map_err(|_| Error::Protocol("invalid plugin response".into()))
             };
             tokio::time::timeout(request.timeout, work).await.map_err(|_| Error::Timeout)?
         })
@@ -357,9 +327,5 @@ mod access_tests {
             assert!(Rest::parse(data).is_none());
         }
         assert!(Rest::parse(json!({"method":"POST","body":{"hello":true}})).is_some());
-        let mut body = json!({"ok":true,"data":[{"access_token":"private","headers":["private"],"text":"fine","password":"private"}]});
-        redact(&mut body);
-        assert!(!body.to_string().contains("private"));
-        assert_eq!(body["data"][0]["text"], "fine");
     }
 }

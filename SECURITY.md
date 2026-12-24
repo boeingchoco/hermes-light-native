@@ -25,7 +25,8 @@ a plugin the privileges of your account. The app never executes plugin code serv
 
 An enabled screen can use its own backend API on the connected profile, including writes. That backend can
 run powerful code. Do not put credentials in plugin storage. It is ordinary local JSON. Plugin responses are
-size limited and common secret fields are removed, but an arbitrary backend can return sensitive content.
+size limited and otherwise passed on as they are, with whatever the backend puts into them. The question before
+an installation names that backend when its name differs from the catalogue entry.
 
 A plugin can edit a draft after a click. It cannot read the draft. Sending a proposed message needs confirmation
 each time. Empty views can see the session ID. Opening a transcript card shares its directive, including any
