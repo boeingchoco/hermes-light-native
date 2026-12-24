@@ -11,6 +11,7 @@ mod fatal;
 mod i18n;
 mod ime;
 mod log_file;
+mod math;
 mod model_menu;
 mod outbox;
 mod place;
@@ -217,6 +218,10 @@ fn has_sign_in(connection: &Connection) -> bool {
     connection.credential != hermes_client::auth::Credential::None
 }
 
+/// Also the font of words in formulas.
+static PRETENDARD: &[u8] = include_bytes!("../../../assets/fonts/Pretendard-Regular.otf");
+static PRETENDARD_BOLD: &[u8] = include_bytes!("../../../assets/fonts/Pretendard-Bold.otf");
+
 fn load_fonts(cx: &App) -> Result<()> {
     macro_rules! font {
         ($name:literal) => {
@@ -224,10 +229,10 @@ fn load_fonts(cx: &App) -> Result<()> {
         };
     }
     cx.text_system().add_fonts(vec![
-        font!("Pretendard-Regular.otf"),
+        Cow::Borrowed(PRETENDARD),
         font!("Pretendard-Medium.otf"),
         font!("Pretendard-SemiBold.otf"),
-        font!("Pretendard-Bold.otf"),
+        Cow::Borrowed(PRETENDARD_BOLD),
         font!("Oswald.ttf"),
         font!("JetBrainsMono-Regular.ttf"),
         font!("JetBrainsMono-Bold.ttf"),

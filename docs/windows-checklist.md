@@ -20,6 +20,9 @@ To go through by hand on a real PC before a release. CI covers installing, start
 - [ ] Switch the network off, send, close the window, start again. The message is still there and can be sent once.
 - [ ] During an answer right-click a chat in the list and press Escape. The menu closes and the answer goes on.
 
+- [ ] Ask the agent for `$E = mc^2$` in a sentence and `$$\sum_{i=1}^n \text{가격}_i$$` on its own line. Both are sharp at
+      100 % and 150 % scaling, the first stands on the line of the text, and the Hangul is there.
+
 ## Windows itself
 
 - [ ] Settings, test notification: dismiss it and send another. Both appear with the icon. A click opens the right chat.

@@ -70,5 +70,5 @@ More in [CONTRIBUTING.md](CONTRIBUTING.md), [docs/architecture.md](docs/architec
 ## License
 
 [MIT](LICENSE). Icon and interface texts come from Hermes Agent, © Nous Research, under the same licence. The fonts
-Pretendard, JetBrains Mono and Oswald are under the SIL Open Font License, see `assets/fonts`. The licences of all
-Rust packages inside the program are installed with it.
+Pretendard, JetBrains Mono, Oswald and those of KaTeX are under the SIL Open Font License, see `assets/fonts`. The
+licences of all Rust packages inside the program are installed with it.

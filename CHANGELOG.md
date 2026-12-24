@@ -5,6 +5,9 @@ The app has the version of the Hermes Agent release it is made for.
 
 ## [Unreleased]
 
+- Formulas in answers (`$x^2$` in a line, `$$x^2$$` on its own) are drawn. Prices such as "$5 to $10" stay text, and a
+  formula that cannot be drawn shows what the agent wrote.
+
 ## [1.1.0] - not released yet
 
 The first version, for Hermes Agent 1.1.0.

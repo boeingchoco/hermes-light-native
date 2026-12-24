@@ -2,6 +2,7 @@
 
 use crate::composer::{Command, Composer, ComposerEvent, LocalFile, Status};
 use crate::i18n::{Spoken, t, ta};
+use crate::math::drawing;
 use crate::model_menu::{ModelMenu, ModelMenuEvent, Pick};
 use crate::outbox::{self, Kept, Message, Mode, Outgoing, Refused, not_sent, refused};
 use crate::prefs::Env;
@@ -24,8 +25,9 @@ use hermes_client::api::{Applied, Attachment, NewSession, Opened, Page, SlashCom
 use hermes_client::client::{Client, ConnState};
 use hermes_client::error::Error;
 use hermes_client::model::*;
-use hermes_client::transcript::Transcript;
+use hermes_client::transcript::{Transcript, with_math};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -62,7 +64,8 @@ enum Phase {
 
 struct Parsed {
     state: Entity<TextViewState>,
-    len: usize,
+    /// Tells whether the text is another one: its length, and whether it still grows.
+    seen: (usize, bool),
     used: u64,
 }
 
@@ -296,6 +299,8 @@ pub struct Chat {
     groups: Vec<Span>,
     pictures: HashMap<String, Picture>,
     picture_tick: u64,
+    /// The width of an answer in pixels.
+    pub(crate) column: f32,
     /// In the order they were sent.
     outbox: Vec<Outgoing>,
     /// Words that are neither in the box nor in the outbox while the server works on them: a slash command, an edit.
@@ -383,6 +388,7 @@ impl Chat {
             groups: Vec::new(),
             pictures: HashMap::new(),
             picture_tick: 0,
+            column: 0.,
             outbox,
             held_words: Vec::new(),
             last_sent: None,
@@ -1014,6 +1020,15 @@ impl Chat {
         cx.notify();
     }
 
+    /// Called while a row is drawn. Its formulas get the new width in the next draw.
+    pub(crate) fn set_column(&mut self, width: f32, cx: &mut Context<Self>) {
+        if self.column != width {
+            self.column = width;
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
+        }
+    }
+
     pub(crate) fn toggle(&mut self, id: RowId, cx: &mut Context<Self>) {
         flip(&mut self.open_rows, id);
         self.remeasure(id, cx);
@@ -1060,13 +1075,40 @@ impl Chat {
     }
 
     pub(crate) fn markdown_state(&mut self, id: RowId, text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        self.parsed_state(id, (text.len(), false), || text.into(), cx)
+    }
+
+    /// An answer with its formulas. Looking for them takes a while in a long one, so it is only done when the text is new.
+    pub(crate) fn answer_state(
+        &mut self,
+        id: RowId,
+        text: &str,
+        streaming: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
+        self.parsed_state(
+            id,
+            (text.len(), streaming),
+            || with_math(text, streaming, &mut |tex, own| drawing(tex, own).is_some()),
+            cx,
+        )
+    }
+
+    fn parsed_state<'a>(
+        &mut self,
+        id: RowId,
+        seen: (usize, bool),
+        text: impl FnOnce() -> Cow<'a, str>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
         self.tick += 1;
         let tick = self.tick;
+        let dirty = self.dirty.remove(&id);
         if let Some(parsed) = self.parsed.get_mut(&id) {
             parsed.used = tick;
-            if parsed.len != text.len() || self.dirty.remove(&id) {
-                parsed.len = text.len();
-                parsed.state.update(cx, |state, cx| state.set_text(text, cx));
+            if parsed.seen != seen || dirty {
+                parsed.seen = seen;
+                parsed.state.update(cx, |state, cx| state.set_text(&text(), cx));
             }
             return parsed.state.clone();
         }
@@ -1076,9 +1118,8 @@ impl Chat {
             let oldest = used[used.len() - KEEP_PARSED];
             self.parsed.retain(|_, p| p.used >= oldest);
         }
-        self.dirty.remove(&id);
-        let state = cx.new(|cx| TextViewState::markdown(text, cx));
-        self.parsed.insert(id, Parsed { state: state.clone(), len: text.len(), used: tick });
+        let state = cx.new(|cx| TextViewState::markdown(&text(), cx));
+        self.parsed.insert(id, Parsed { state: state.clone(), seen, used: tick });
         state
     }
 
