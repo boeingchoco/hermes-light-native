@@ -863,6 +863,14 @@
   "One per line, for example CF-Access-Client-Id: value",
   "한 줄에 하나씩, 예: CF-Access-Client-Id: 값"
  ],
+ "connect.bad_header": [
+  "Line {A} of the extra request headers cannot be used. Write it as Name: value. The app sets names such as Host, Cookie and Authorization itself.",
+  "추가 요청 헤더의 {A}번째 줄은 쓸 수 없어요. \"이름: 값\"으로 적어 주세요. Host, Cookie, Authorization 같은 이름은 앱이 직접 정해요."
+ ],
+ "connect.headers_open": [
+  "The extra request headers were removed because this address starts with http://, where others can read them. Enter them again only if this machine needs them.",
+  "http:// 주소에서는 다른 사람이 볼 수 있어서 추가 요청 헤더를 지웠어요. 이 서버에 꼭 필요하면 다시 입력하세요."
+ ],
  "connect.browser_wait": [
   "Finish signing in in your browser…",
   "브라우저에서 로그인을 마쳐 주세요…"
