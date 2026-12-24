@@ -120,3 +120,10 @@ limited to 16 MiB, other frames to 512 KiB. At most one turn is in flight. The p
 timer deadlines, checks replies and kills a worker that misses a deadline. QuickJS separately limits heap, stack
 and execution time. This is crash and hang isolation plus "no doors". It is not an operating system sandbox.
 Only plugins on the user's own computer may run.
+
+The workspace owns `plugin_screens`. It discovers the app's own `desktop-plugins` before the read-only
+`HERMES_HOME/desktop-plugins`. A duplicate stays inactive. Settings remembers the source, folder name and SHA-256.
+Discovery reads bytes without evaluating them. Before starting a worker the app reads the source again and checks
+the digest. Switching profiles drops the workers. JSON storage is limited to 128 KiB per plugin, connection and
+profile under `plugin-data`. Plugin code cannot pick a filename. Settings and accessory views use the same React
+tree. Native fields belong to the window, keyed by worker and node.

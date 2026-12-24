@@ -15,6 +15,7 @@ pub mod marketplace;
 pub mod model;
 pub mod plugins;
 mod rpc;
+pub mod screen;
 pub mod store;
 pub mod transcript;
 mod wire;

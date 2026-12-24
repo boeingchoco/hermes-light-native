@@ -45,3 +45,31 @@ export function resolveStyle(p){
  const style=Object.assign({},...list,p.style)
  return Object.keys(style).length?style:undefined
 }
+
+// Only a plugin's own style sheet and reduced-motion preference are visible.
+// No media, clipboard, DOM access or cross-process channels.
+export function browser(missing,deny) {
+ Object.assign(globalThis,{
+   document:{
+     createElement(tag) {
+       if(tag!=='style') return deny('document.createElement('+tag+')')
+       return {remove:noop}
+     },
+     head:{append:sheet=>installRules(sheet.textContent)},
+     addEventListener:type=>missing('document.'+type),removeEventListener:noop
+   },
+   BroadcastChannel:class {
+     constructor(){missing('BroadcastChannel')}
+     close(){}
+     postMessage(){deny('BroadcastChannel.postMessage')}
+   },
+   matchMedia:query=>({matches:query.includes('reduced-motion'),addEventListener:noop,removeEventListener:noop}),
+   URL:class {
+     constructor(href){
+       const m=/^(https?:)\/\/([\w.-]+)(\/[^?#]*)?/.exec(href)
+       if(!m) throw Error('URL')
+       Object.assign(this,{href,protocol:m[1],hostname:m[2],pathname:m[3]||'/'})
+     }
+   }
+ })
+}

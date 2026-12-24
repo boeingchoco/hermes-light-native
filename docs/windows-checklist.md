@@ -49,3 +49,9 @@ To go through by hand on a real PC before a release. CI covers installing, start
 - [ ] Log off with a draft in the box. It is there after the next start.
 - [ ] Install over a running copy: the installer says so, and Retry works after closing it.
 - [ ] Remove it: "No" keeps `%APPDATA%\HermesLightNative`, "Yes" deletes it. The official desktop app is not affected.
+
+## Local plugin screens
+
+- [ ] Run the Hello Runtime and Radio checks in [testing.md](testing.md). Neither starts a console or a second window.
+- [ ] End a test worker. The chat stays usable and the plugin stays stopped until Start again.
+- [ ] Close the app. Task Manager shows no plugin workers. The original desktop folder is untouched.

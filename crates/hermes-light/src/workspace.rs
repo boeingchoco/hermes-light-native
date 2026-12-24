@@ -5,6 +5,7 @@ use crate::chat::{Chat, ChatEvent, Unsent};
 use crate::i18n::{t, ta, tab};
 use crate::plugins::{PluginPage, PluginStore};
 use crate::prefs::{Env, Notify, Prefs};
+use crate::plugin_screens::Screens;
 use crate::server::Server;
 use crate::settings::{self, Settings};
 use crate::sidebar::{Sidebar, SidebarEvent, key_of, label_of, one_line};
@@ -43,6 +44,7 @@ pub enum WorkspaceEvent {
 }
 
 pub struct Workspace {
+    screens: Entity<Screens>,
     server: Entity<Server>,
     sidebar: Entity<Sidebar>,
     chats: Vec<Entity<Chat>>,
@@ -111,12 +113,14 @@ impl Workspace {
         };
         let (client, events) = Client::connect(rt, connection.endpoint.clone(), connection.credential.clone(), renewed);
         let server = cx.new(|_| Server::new(client, connection.id.clone(), connection.label.clone()));
+        let screens = cx.new(|cx| Screens::new(server.clone(), profile.clone(), cx));
         let sidebar = cx.new(|cx| Sidebar::new(server.clone(), profile.clone(), window, cx));
         let plugins = cx.new(|_| PluginStore::new(server.clone(), profile.clone()));
         let key = last_chat.map(|id| SessionKey { profile: profile.clone(), id });
         let active = cx.new(|cx| Chat::new(server.clone(), profile, key.clone(), false, window, cx));
         sidebar.update(cx, |sidebar, cx| sidebar.set_active(key, cx));
         let subscriptions = vec![
+            cx.observe(&screens, |_, _, cx| cx.notify()),
             cx.subscribe_in(&sidebar, window, Self::on_sidebar),
             cx.observe_in(&server, window, |this, _, window, cx| {
                 this.leave_lost_profile(window, cx);
@@ -133,6 +137,7 @@ impl Workspace {
             chat.focus(window, cx);
         });
         let mut this = Self {
+            screens,
             server,
             sidebar,
             heard: HashMap::from([(active.entity_id(), cx.subscribe_in(&active, window, Self::on_chat))]),
@@ -693,6 +698,7 @@ impl Workspace {
         theme::go(Some(Place { connection: self.connection.id.clone(), profile: profile.clone() }), cx);
         self.server.update(cx, |server, cx| server.load_profile(&profile, false, cx));
         self.plugins.update(cx, |plugins, cx| plugins.set_profile(profile.clone(), cx));
+        self.screens.update(cx, |screens, cx| screens.profile(profile.clone(), cx));
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_profile(profile, window, cx));
         true
     }
@@ -711,7 +717,7 @@ impl Workspace {
             window.close_all_dialogs(cx);
             let _ = this.update(cx, |_, cx| cx.emit(WorkspaceEvent::Switch(id)));
         };
-        let settings = cx.new(|cx| Settings::new(store, current, server, switch, window, cx));
+        let settings = cx.new(|cx| Settings::new(store, current, server, self.screens.clone(), switch, window, cx));
         settings::open(settings, window, cx);
     }
 
@@ -963,6 +969,7 @@ impl Render for Workspace {
                 this.sidebar.update(cx, |sidebar, cx| sidebar.focus_search(window, cx));
             }))
             .child(self.render_header(window, cx))
+            .children(self.screens.update(cx, |s, cx| s.strip("titleBar.", window, cx)))
             .child(
                 h_flex()
                     .flex_1()
@@ -987,6 +994,7 @@ impl Render for Workspace {
                             }),
                     ),
             )
+            .children(self.screens.update(cx, |s, cx| s.strip("statusBar.", window, cx)))
     }
 }
 

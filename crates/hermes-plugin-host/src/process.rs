@@ -28,7 +28,7 @@ impl Drop for Running {
 
 enum Message {
     Input(Vec<u8>),
-    Reply(Frame),
+    Reply(Box<Frame>),
     Exit,
     Close,
 }
@@ -82,7 +82,7 @@ impl Worker {
         })?;
         thread::Builder::new().spawn(move || {
             while let Ok(frame) = read(&mut output, LIMIT).and_then(|data| Frame::parse(&data)) {
-                if reports.send(Message::Reply(frame)).is_err() {
+                if reports.send(Message::Reply(Box::new(frame))).is_err() {
                     return;
                 }
             }
@@ -114,7 +114,7 @@ impl Worker {
                     Ok(Message::Reply(frame)) if deadline.is_some() && !closing => {
                         deadline = None;
                         timer = frame.next.map(|ms| Instant::now() + Duration::from_millis(ms.max(16) as u64));
-                        if !deliver(frame) {
+                        if !deliver(*frame) {
                             break;
                         }
                     }

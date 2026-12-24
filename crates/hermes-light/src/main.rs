@@ -16,6 +16,7 @@ mod model_menu;
 mod outbox;
 mod place;
 mod plugins;
+pub mod plugin_screens;
 mod prefs;
 mod prompts;
 mod rows;

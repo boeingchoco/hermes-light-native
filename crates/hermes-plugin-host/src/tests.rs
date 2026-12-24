@@ -63,3 +63,74 @@ fn source_and_config_limits_apply_before_spawn() {
         assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
     }
 }
+
+fn find<'a>(node: &'a Node, tag: &str, text: &str) -> Option<&'a Node> {
+    fn contains(n: &Node, text: &str) -> bool {
+        n.props.values().any(|v| v.as_str().is_some_and(|s| s.contains(text)))
+            || n.children.iter().any(|c| contains(c, text))
+    }
+    if node.tag == tag && contains(node, text) {
+        return Some(node);
+    }
+    node.children.iter().find_map(|c| find(c, tag, text))
+}
+
+#[test]
+fn examples_use_real_hooks_and_storage() {
+    fn turn(engine: &Engine, event: Value) -> Frame {
+        let out = engine.step(&event.to_string()).unwrap();
+        Frame::parse(out.as_bytes()).unwrap()
+    }
+    let hello = Engine::new(include_str!("../fixtures/hello.js"), r#"{"id":"hello-runtime","language":"en"}"#).unwrap();
+    let root = turn(&hello, json!({})).tree.unwrap();
+    assert!(find(&root, "span", "runtime").is_some());
+    assert!(find(&root, "surface", "About").is_some());
+    let toggle = find(&root, "switch", "Show status").unwrap();
+    let result = turn(&hello, json!({"kind":"click","id":toggle.id}));
+    assert_eq!(result.storage.unwrap()["prefs"]["showChip"], false);
+    assert!(find(&result.tree.unwrap(), "span", "runtime").is_none());
+
+    let radio = Engine::new(include_str!("../fixtures/radio.js"), r#"{"id":"radio","language":"en"}"#).unwrap();
+    let root = turn(&radio, json!({})).tree.unwrap();
+    let button = find(&root, "button", "Chillsynth").unwrap();
+    let panel = turn(&radio, json!({"kind":"click","id":button.id})).tree.unwrap();
+    assert!(find(&panel, "button", "EVE Radio").is_some());
+    let pin = find(&panel, "button", "Pin station: Nightride").unwrap();
+    let saved = turn(&radio, json!({"kind":"click","id":pin.id}));
+    assert_eq!(saved.storage.unwrap()["local.favorites"][0]["name"], "Nightride");
+    let field = find(&panel, "SearchField", "station").unwrap();
+    let result = turn(&radio, json!({"kind":"change","id":field.id,"value":"dark"})).tree.unwrap();
+    assert!(find(&result, "button", "Darksynth").is_some());
+    assert!(find(&result, "button", "EVE Radio").is_none());
+}
+
+#[test]
+fn reading_declarations_does_not_execute_source() {
+    for (expr, enabled) in [("false", false), ("true", true), ("computed()", false)] {
+        let src = format!(
+            "throw Error(); const ID='test'; export default {{id:ID, defaultEnabled:{expr},capabilities:['preview.executeJavaScript']}}"
+        );
+        let frame = Frame::parse(Engine::inspect(&src).unwrap().as_bytes()).unwrap();
+        let info = frame.declaration.unwrap();
+        assert_eq!(info.id.as_deref(), Some("test"));
+        assert_eq!(info.enabled, enabled);
+        assert_eq!(info.capabilities.unwrap(), ["preview.executeJavaScript"]);
+    }
+}
+
+#[test]
+fn missing_exports_do_not_kill_supported_siblings() {
+    let e = Engine::new(
+        r#"
+        import {OtherBadge,doSomething} from '@hermes/plugin-sdk'
+        import React from 'react'
+        export default {id:'x',register(c){
+          try{doSomething()}catch{}
+          c.register({area:'statusBar.right',id:'x',render:()=>React.createElement(OtherBadge)})
+        }}"#,
+        r#"{"id":"x"}"#,
+    )
+    .unwrap();
+    let f = Frame::parse(e.step("{}").unwrap().as_bytes()).unwrap();
+    assert!(f.missing.contains(&"OtherBadge".into()) && f.missing.contains(&"doSomething".into()));
+}

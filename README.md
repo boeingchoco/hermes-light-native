@@ -53,6 +53,15 @@ There is no automatic update. To update, run the new setup over the old one; set
 
 It installs beside the official desktop app and shares nothing with it.
 
+## Desktop plugin screens
+
+Settings lists local screens. The app reads `<HERMES_HOME>/desktop-plugins/<name>/plugin.js` from this computer.
+A screen found there starts off. Changed code needs your permission again. Run only plugins you trust.
+A separate process protects the window from a stuck plugin. It has no operating system sandbox.
+
+The window draws supported controls natively, including settings pages, status chips and title accessories.
+There is no browser or audio player. In Radio you can search the presets and pin stations without sound.
+
 ## Known limits
 
 - Not code-signed, no automatic update, no support for PAC proxy scripts.

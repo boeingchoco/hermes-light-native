@@ -2314,5 +2314,121 @@
  "fail.proxy_sign_in": [
   "A proxy in front of the server wants its own sign-in. Add its headers under “Extra request headers”.",
   "서버 앞의 프록시가 별도 로그인을 요구해요. \"추가 요청 헤더\"에 필요한 헤더를 넣으세요."
+ ],
+ "screen.title": [
+  "Desktop plugin screens",
+  "데스크톱 플러그인 화면"
+ ],
+ "screen.scan": [
+  "Scan again",
+  "다시 찾기"
+ ],
+ "screen.empty": [
+  "No screens found on this computer.",
+  "이 컴퓨터에 설치된 화면이 없어요."
+ ],
+ "screen.local": [
+  "Installed here",
+  "이 앱에 설치됨"
+ ],
+ "screen.desktop": [
+  "Hermes Desktop",
+  "Hermes 데스크톱"
+ ],
+ "screen.allow": [
+  "Run {A} on this computer?",
+  "이 컴퓨터에서 {A}을(를) 실행할까요?"
+ ],
+ "screen.trust": [
+  "Only run code you trust. This plugin can contact its own gateway API and change your draft. The worker has no OS sandbox.\nSHA-256\n{A}",
+  "신뢰하는 코드만 실행하세요. 플러그인은 자체 게이트웨이 API에 요청을 보내고 초안을 바꿀 수 있어요. 운영체제 샌드박스는 없어요.\nSHA-256\n{A}"
+ ],
+ "screen.enable": [
+  "Run plugin",
+  "플러그인 실행"
+ ],
+ "screen.remove_title": [
+  "Remove {A}?",
+  "{A}을(를) 삭제할까요?"
+ ],
+ "screen.remove": [
+  "Remove",
+  "삭제"
+ ],
+ "screen.remove_note": [
+  "Move this app’s copy aside. Keep its data and the gateway package.",
+  "이 앱에 설치한 복사본만 별도로 옮겨요. 데이터와 게이트웨이 패키지는 유지돼요."
+ ],
+ "screen.changed": [
+  "The code changed. Review it before turning it back on.",
+  "코드가 바뀌었어요. 확인한 후 다시 켜세요."
+ ],
+ "screen.duplicate": [
+  "Another copy has this name.",
+  "같은 이름의 다른 복사본이 있어요."
+ ],
+ "screen.stopped": [
+  "Plugin stopped",
+  "플러그인이 중지됐어요"
+ ],
+ "screen.restart": [
+  "Start again",
+  "다시 시작"
+ ],
+ "screen.silent": [
+  "Radio is silent. Browse presets and pin stations offline.",
+  "소리는 나오지 않아요. 오프라인에서 추천 방송을 찾고 고정할 수 있어요."
+ ],
+ "screen.denied": [
+  "Unavailable here · {A}",
+  "이 앱에서 사용할 수 없음 · {A}"
+ ],
+ "screen.missing": [
+  "{A} is not available in this app.",
+  "이 앱에서는 {A}을(를) 사용할 수 없어요."
+ ],
+ "screen.limit": [
+  "Too many input fields",
+  "입력란이 너무 많아요"
+ ],
+ "screen.failed": [
+  "Couldn’t save the plugin change.",
+  "플러그인 변경 사항을 저장하지 못했어요."
+ ],
+ "screen.download_failed": [
+  "Couldn’t retrieve the pinned desktop file.",
+  "지정한 커밋에서 데스크톱 파일을 가져오지 못했어요."
+ ],
+ "screen.none": [
+  "None",
+  "없음"
+ ],
+ "screen.unknown": [
+  "Unknown until enabled",
+  "켜기 전에는 알 수 없음"
+ ],
+ "screen.bytes": [
+  "{A} bytes",
+  "{A}바이트"
+ ],
+ "screen.declared": [
+  "Declared capabilities · {A}",
+  "선언한 권한 · {A}"
+ ],
+ "screen.auto": [
+  "This code will run on this computer. Only install plugins you trust.",
+  "이 컴퓨터에서 코드가 실행돼요. 신뢰하는 플러그인만 설치하세요."
+ ],
+ "screen.off": [
+  "The screen will stay off until you enable it.",
+  "직접 켤 때까지 화면은 꺼진 상태로 유지돼요."
+ ],
+ "screen.review": [
+  "Install the screen for {A}?",
+  "{A} 화면을 설치할까요?"
+ ],
+ "screen.install": [
+  "Install screen",
+  "화면 설치"
  ]
 }

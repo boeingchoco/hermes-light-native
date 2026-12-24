@@ -34,15 +34,26 @@ pub fn hash(bytes: &[u8]) -> String {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Event {
     Tick,
+    Gateway { value: String },
+    Language { value: String },
     Click { id: u32 },
     Change { id: u32, value: Value },
     Stop,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Declaration {
+    pub id: Option<String>,
+    pub enabled: bool,
+    pub capabilities: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 pub struct Frame {
     pub tree: Option<Node>,
+    pub storage: Option<Value>,
+    pub declaration: Option<Declaration>,
     pub missing: Vec<String>,
     next: Option<u32>,
 }
@@ -118,7 +129,7 @@ struct Engine {
     deadline: Arc<Mutex<Instant>>,
 }
 impl Engine {
-    fn new(source: &str, config: &str) -> rquickjs::Result<Self> {
+    fn fresh() -> rquickjs::Result<Self> {
         let rt = Runtime::new()?;
         rt.set_memory_limit(64 << 20);
         rt.set_max_stack_size(768 << 10);
@@ -126,8 +137,19 @@ impl Engine {
         let clock = deadline.clone();
         rt.set_interrupt_handler(Some(Box::new(move || Instant::now() > *clock.lock().unwrap())));
         let ctx = Context::full(&rt)?;
+        ctx.with(|cx| cx.eval::<(), _>(BUNDLE))?;
+        Ok(Self { ctx, deadline })
+    }
+
+    fn inspect(source: &str) -> rquickjs::Result<String> {
+        Self::fresh()?.ctx.with(|cx| cx.globals().get::<_, Function>("inspect")?.call((source,)))
+    }
+
+    fn new(source: &str, config: &str) -> rquickjs::Result<Self> {
+        let engine = Self::fresh()?;
+        let ctx = &engine.ctx;
         let loader = ctx.with(|cx| -> rquickjs::Result<_> {
-            cx.eval::<(), _>(BUNDLE)?;
+            cx.globals().get::<_, Function>("prepare")?.call::<_, ()>((source,))?;
             let shim: Function = cx.globals().get("shim")?;
             let mut loader = BuiltinLoader::default();
             for name in MODULES {
@@ -135,14 +157,14 @@ impl Engine {
             }
             Ok(loader)
         })?;
-        rt.set_loader(Exact, loader);
+        ctx.runtime().set_loader(Exact, loader);
         ctx.with(|cx| {
             let (module, promise) = Module::declare(cx.clone(), "plugin.js", source)?.eval()?;
             promise.finish::<()>()?;
             let plugin: Object = module.get("default")?;
             cx.globals().get::<_, Function>("start")?.call::<_, ()>((plugin, config))
         })?;
-        Ok(Self { ctx, deadline })
+        Ok(engine)
     }
 
     fn step(&self, event: &str) -> rquickjs::Result<String> {
@@ -165,6 +187,10 @@ pub fn run() -> bool {
         let mut output = io::stdout().lock();
         let source = String::from_utf8(read(&mut input, MAX_SOURCE).ok()?).ok()?;
         let config = String::from_utf8(read(&mut input, LIMIT).ok()?).ok()?;
+        if config == r#"{"inspect":true}"# {
+            let frame = Engine::inspect(&source).ok()?;
+            return write(&mut output, frame.as_bytes(), LIMIT).ok();
+        }
         drop(input);
         // The parent can disappear even while QuickJS is stuck draining jobs.
         let (send, events) = std::sync::mpsc::sync_channel(1);
