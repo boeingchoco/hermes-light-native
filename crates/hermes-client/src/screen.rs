@@ -186,8 +186,11 @@ impl Client {
                         if let Some(body) = request.body { http::json_body(req, &body) } else { req }
                     })
                     .await?;
-                if !response.status().is_success() {
-                    return Err(Error::Protocol("plugin request failed".into()));
+                let status = response.status();
+                if !status.is_success() {
+                    // The server part of the plugin says why, and the plugin may show it.
+                    let body = bounded(response, 16 << 10).await.unwrap_or_default();
+                    return Err(Error::http(status.as_u16(), &serde_json::from_slice(&body).unwrap_or_default()));
                 }
                 let data = bounded(response, 256 << 10).await?;
                 if data.is_empty() {
