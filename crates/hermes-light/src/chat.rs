@@ -1054,7 +1054,13 @@ impl Chat {
 
     pub(crate) fn is_last_of_turn(&self, ix: usize) -> bool {
         let rest = &self.transcript.rows()[ix + 1..];
-        match rest.iter().find(|r| !matches!(r.kind, RowKind::Notice { .. } | RowKind::Error(_) | RowKind::Stopped)) {
+        let aside = |row: &Row| match &row.kind {
+            RowKind::Notice { .. } | RowKind::Error(_) | RowKind::Stopped => true,
+            // Nobody knows whether it became a part of the turn.
+            RowKind::User(user) => user.steer && matches!(user.delivery, Delivery::Failed(_)),
+            _ => false,
+        };
+        match rest.iter().find(|row| !aside(row)) {
             Some(next) => matches!(&next.kind, RowKind::User(user) if !user.steer),
             None => !self.transcript.running(),
         }
