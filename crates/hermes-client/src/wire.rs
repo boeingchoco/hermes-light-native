@@ -5,6 +5,8 @@ use crate::api::{
 };
 use crate::error::{Error, Result};
 use crate::model::{Prompt, SessionKey, SessionSummary, Slice};
+use base64::Engine as _;
+use base64::prelude::BASE64_STANDARD;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -204,6 +206,13 @@ pub(crate) fn to_receipt(value: &Value) -> Receipt {
 /// Batches of questions, `sudo` and `secret` are JSON-RPC requests of the server; the rest are events.
 pub(crate) fn is_request(prompt: &Prompt) -> bool {
     prompt.id.starts_with("srq-") || prompt.raw["method"].is_string()
+}
+
+/// The bytes in the answer of `/api/fs/read-data-url`.
+pub(crate) fn data_url(body: &Value) -> Result<Vec<u8>> {
+    let encoded = body["dataUrl"].as_str().and_then(|url| url.split_once(";base64,"));
+    let bytes = encoded.and_then(|(_, encoded)| BASE64_STANDARD.decode(encoded).ok());
+    bytes.ok_or_else(|| Error::Protocol("a file without its content".into()))
 }
 
 pub(crate) fn applied(result: &Value) -> Applied {

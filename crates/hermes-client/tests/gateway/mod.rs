@@ -1,6 +1,5 @@
 //! A gateway that only does what the test tells it. The test reads each request of the client and writes
 //! each frame, so a race happens in every run and in the wanted order.
-#![allow(dead_code)]
 
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::{SinkExt as _, StreamExt as _};

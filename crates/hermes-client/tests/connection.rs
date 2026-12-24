@@ -529,7 +529,7 @@ async fn the_end_of_the_login_is_reported_once() {
     assert_eq!(ends, 1);
 }
 
-// ---- a server that cannot answer at the moment ----
+// ---- a server that does not simply answer ----
 
 #[tokio::test]
 async fn an_edit_is_repeated_while_the_gateway_is_away() {
@@ -567,4 +567,21 @@ async fn a_message_is_repeated_while_the_gateway_restarts() {
     assert_eq!(first["params"], second["params"]);
     socket.answer(&second, json!({"admission_id": "a-1", "status": "queued"})).await;
     assert_eq!(done(sent).await.unwrap().admission_id, "a-1");
+}
+
+#[tokio::test]
+async fn a_pasted_picture_is_read_from_a_server_that_locks_its_files() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        "GET /api/fs/read-data-url?path=%2Fcache%2Fa%2Epng&profile=work" => {
+            (200, json!({"dataUrl": "data:image/png;base64,AQID"}))
+        }
+        _ if request.contains("etc") => (403, json!({"detail": "Path is outside the managed read boundary"})),
+        _ if request.starts_with("GET /api/fs/download?path=%2Fcache") => (403, json!({"detail": "Path is outside"})),
+        _ => (404, json!({"detail": "File not found"})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    assert_eq!(client.file("work", "/cache/a.png").await.unwrap(), [1, 2, 3]);
+    assert_eq!(reason(client.file("work", "/etc/passwd").await), "http_403");
+    assert_eq!(reason(client.file("work", "/tmp/gone.png").await), "http_404");
 }

@@ -6,9 +6,9 @@ use crate::error::{Error, Result};
 use crate::model::{Activity, ApprovalChoice, Prompt, PromptKind, SessionKey, SessionSummary};
 use crate::rpc::{Command, with_profile};
 use crate::wire::{
-    INTERNAL, MESSAGING, applied, config_params, encode, integer, is_listed, is_request, list, merge, models, optional,
-    plain, profile, required, rows, session_path, sidebar, slash_catalog, slash_result, strings, submit_params,
-    summary, text, to_receipt, with_session,
+    INTERNAL, MESSAGING, applied, config_params, data_url, encode, integer, is_listed, is_request, list, merge, models,
+    optional, plain, profile, required, rows, session_path, sidebar, slash_catalog, slash_result, strings,
+    submit_params, summary, text, to_receipt, with_session,
 };
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
@@ -482,7 +482,15 @@ impl Client {
 
     /// The bytes of a file on the server, such as the picture behind an `@image:` path.
     pub async fn file(&self, profile: &str, path: &str) -> Result<Vec<u8>> {
-        self.get_bytes(&format!("/api/fs/download?path={}&profile={}", encode(path), encode(profile))).await
+        let query = format!("path={}&profile={}", encode(path), encode(profile));
+        match self.get_bytes(&format!("/api/fs/download?{query}")).await {
+            // A server that only gives out files below one folder still gives out pasted pictures this way.
+            Err(Error::Http { status: 403, .. }) => {
+                let path = format!("/api/fs/read-data-url?{query}");
+                data_url(&self.rest(Method::GET, &path, None, Duration::from_secs(120)).await?)
+            }
+            done => done,
+        }
     }
 
     // ---- prompts ----
