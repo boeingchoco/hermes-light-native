@@ -873,7 +873,7 @@ impl Driver {
 
     fn resumed(&mut self, key: &SessionKey, round: u64, result: Result<Value>) {
         let id = key.id.as_str();
-        // Before it can take the place of a chat that is open under the new id.
+        // Nobody waits for it any more. A chat that is open under the new id must not notice.
         if self.is_current(id, round) && self.sessions[id].is_abandoned() {
             self.close(id);
         }
