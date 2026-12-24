@@ -39,7 +39,7 @@ async fn calls_name_their_profile_and_only_known_fields() {
     let request = socket.request("plugins.manage").await;
     assert_eq!(request["params"], json!({"action": "toggle", "key": "a", "enable": true}));
     socket.answer(&request, json!({"ok": true, "restart_required": true})).await;
-    assert!(done(switch).await.unwrap().restart_required);
+    assert!(done(switch).await.unwrap().restart.gateway);
 
     let install = Install {
         origin: Origin::Git { source: "a/b".into(), commit: None },

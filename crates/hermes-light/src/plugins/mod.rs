@@ -5,6 +5,7 @@
 
 mod catalogue;
 mod desktop;
+mod due;
 mod fields;
 mod install;
 mod page;

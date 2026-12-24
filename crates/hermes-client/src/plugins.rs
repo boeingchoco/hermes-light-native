@@ -141,6 +141,21 @@ impl Plugin {
     }
 }
 
+/// What has to start anew before a change counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Restart {
+    /// The process that serves the messaging apps; see [`Client::restart_gateway`].
+    pub gateway: bool,
+    /// The process that this client talks to. A restart of the gateway does not restart it.
+    pub backend: bool,
+}
+
+impl Restart {
+    pub fn is_due(self) -> bool {
+        self.gateway || self.backend
+    }
+}
+
 /// What a plugin brought to the running gateway, and what still waits.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Activation {
@@ -157,8 +172,7 @@ pub struct Activation {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Switched {
     pub unchanged: bool,
-    pub restart_required: bool,
-    pub gateway_reloaded: bool,
+    pub restart: Restart,
     pub activation: Activation,
     /// The row as it is now.
     pub plugin: Option<Plugin>,
@@ -213,7 +227,7 @@ pub struct Installed {
     /// Variables the plugin needs and that are not set.
     pub missing_env: Vec<String>,
     pub known_issues: Vec<String>,
-    pub restart_required: bool,
+    pub restart: Restart,
     pub activation: Activation,
     /// What it is after the install, when the gateway could be asked for it. A copy that was on stays on.
     pub status: Option<Status>,
@@ -236,7 +250,7 @@ pub enum Updated {
     Done {
         unchanged: bool,
         warnings: Vec<String>,
-        restart_required: bool,
+        restart: Restart,
         activation: Activation,
         /// The commit it is at now, when the user agreed to another one.
         instead: Option<String>,

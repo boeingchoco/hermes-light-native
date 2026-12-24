@@ -56,10 +56,11 @@ open `Chat`s, of which one is on the screen. A `Chat` owns its `Transcript`, its
 
 ### Plugins
 
-The page about plugins (`plugins/page.rs`) takes the place of the active chat while it is open. `plugins/store.rs` belongs to
-the `Workspace` and owns the lists and every running change, so an install goes on and is reported when the page or its
-dialog is closed. `plugins/desktop.rs` holds what the page says about plugins with a screen of their own; this app does not
-run those.
+The page about plugins (`plugins/page.rs`) takes the place of the active chat while it is open. `plugins/store.rs`
+belongs to the `Workspace` and owns the lists and every running change, so an install goes on and is reported when the
+page or its dialog is closed. `plugins/due.rs` keeps what waits for a restart, per agent and per process, until the app
+has restarted the gateway, a greeting names another `replay_epoch`, or the user says that it happened.
+`plugins/desktop.rs` holds what the page says about plugins with a screen of their own; this app does not run those.
 
 ### Themes
 

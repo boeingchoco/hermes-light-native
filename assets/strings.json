@@ -380,56 +380,80 @@
   "설치할 때 서버가 읽은 내용이 여기서 확인한 내용과 달라서 설치하지 않았어요. 나중에 다시 시도해 주세요."
  ],
  "plug.restart": [
-  "Restart Hermes",
-  "Hermes 재시작"
+  "Restart the gateway",
+  "게이트웨이 재시작"
  ],
  "plug.restart_needed": [
-  "Works only after a restart of Hermes on the server.",
-  "서버의 Hermes를 재시작해야 작동해요."
+  "Works only after a restart of {A}.",
+  "{A}를 재시작해야 작동해요."
  ],
- "plug.restart_packages": [
-  "Works only after a restart of Hermes on the server, which then loads: {A}",
-  "서버의 Hermes를 재시작해야 작동해요. 재시작하면 다음 패키지를 불러와요: {A}"
+ "plug.the_gateway": [
+  "the gateway",
+  "게이트웨이"
+ ],
+ "plug.the_backend": [
+  "the Hermes process that this app talks to",
+  "이 앱이 연결된 Hermes 프로세스"
+ ],
+ "plug.the_both": [
+  "the gateway and the Hermes process that this app talks to",
+  "게이트웨이와 이 앱이 연결된 Hermes 프로세스"
+ ],
+ "plug.restart_loads": [
+  "These packages are loaded then: {A}",
+  "재시작하면 다음 패키지를 불러와요: {A}"
  ],
  "plug.still_runs": [
-  "What is already loaded runs on until Hermes is restarted on the server.",
-  "이미 불러온 코드는 서버의 Hermes를 재시작할 때까지 계속 실행돼요."
+  "What is already loaded runs on until the gateway is restarted.",
+  "이미 불러온 코드는 게이트웨이를 재시작할 때까지 계속 실행돼요."
  ],
  "plug.due": [
-  "Waiting for a restart of Hermes: {A}",
-  "Hermes를 재시작해야 작동하는 플러그인: {A}"
+  "Waiting for a restart of the gateway: {A}",
+  "게이트웨이를 재시작해야 작동하는 플러그인: {A}"
  ],
  "plug.due_off": [
-  "Switched off, but running until a restart of Hermes: {A}",
-  "껐지만 Hermes를 재시작할 때까지 실행되는 플러그인: {A}"
+  "Switched off, but running until a restart of the gateway: {A}",
+  "껐지만 게이트웨이를 재시작할 때까지 실행되는 플러그인: {A}"
+ ],
+ "plug.due_backend": [
+  "Waiting for a restart of the Hermes process that this app talks to: {A}",
+  "이 앱이 연결된 Hermes 프로세스를 재시작해야 작동하는 플러그인: {A}"
+ ],
+ "plug.backend_how": [
+  "This app cannot do that. End “hermes serve” or the dashboard on the server, and start it again.",
+  "이 앱에서는 할 수 없어요. 서버에서 hermes serve나 대시보드를 종료했다가 다시 실행해 주세요."
+ ],
+ "plug.was_restarted": [
+  "Already restarted",
+  "이미 재시작했어요"
  ],
  "plug.restarting": [
-  "Hermes is restarting on the server…",
-  "서버에서 Hermes를 재시작하는 중…"
+  "The gateway is restarting on the server…",
+  "서버에서 게이트웨이를 재시작하는 중…"
  ],
  "plug.restarted": [
-  "Hermes was restarted.",
-  "Hermes를 재시작했어요."
+  "The gateway was restarted.",
+  "게이트웨이를 재시작했어요."
  ],
  "plug.restart_failed": [
-  "Hermes did not restart. Look at the server.",
-  "Hermes가 재시작되지 않았어요. 서버를 확인하세요."
+  "The gateway did not restart. Look at the server.",
+  "게이트웨이가 재시작되지 않았어요. 서버를 확인하세요."
  ],
  "plug.restart_silent": [
-  "Hermes does not answer after the restart. Look at the server.",
-  "재시작한 뒤에 Hermes가 응답하지 않아요. 서버를 확인하세요."
+  "The gateway does not answer after the restart. Look at the server.",
+  "재시작한 뒤에 게이트웨이가 응답하지 않아요. 서버를 확인하세요."
  ],
  "plug.restart_title": [
-  "Restart Hermes on the server?",
-  "서버의 Hermes를 재시작할까요?"
+  "Restart the gateway on the server?",
+  "서버의 게이트웨이를 재시작할까요?"
  ],
  "plug.restart_text": [
   "Answers that are running now stop. It is back within seconds, and this app connects again by itself.",
   "지금 진행 중인 답변이 중단돼요. 몇 초 뒤 다시 켜지고, 이 앱은 자동으로 다시 연결돼요."
  ],
  "plug.restart_shared_title": [
-  "Restart Hermes for all these agents?",
-  "여러 에이전트가 함께 쓰는 Hermes를 재시작할까요?"
+  "Restart the gateway of all these agents?",
+  "여러 에이전트가 함께 쓰는 게이트웨이를 재시작할까요?"
  ],
  "plug.restart_shared_text": [
   "They run together, and the answers they are working on stop: {A}. It is back within seconds, and this app connects again by itself.",

@@ -2,7 +2,7 @@
 
 use super::{
     Accepted, Activation, Capabilities, Checked, DesktopEntry, Entry, Field, FieldKind, Finding, Inspection, Install,
-    Installed, Link, Lookup, Origin, Outcome, Plugin, PluginServer, Source, Status, Switched, Tier, Updated,
+    Installed, Link, Lookup, Origin, Outcome, Plugin, PluginServer, Restart, Source, Status, Switched, Tier, Updated,
     UpdatedAll,
 };
 use crate::error::{Error, Result};
@@ -189,11 +189,18 @@ fn activation(value: &Value) -> Activation {
     }
 }
 
+fn restart(answer: &Value) -> Restart {
+    let named = strings(&answer["activation"]["missing_in"]);
+    let lacks = |process: &str| named.iter().any(|name| name == process);
+    // The gateway names no process when it could not be reached, or has to forget a plugin.
+    let gateway = named.is_empty() || lacks("gateway") || answer["gateway_reloaded"] == false;
+    Restart { gateway: answer["restart_required"] == true && gateway, backend: lacks("backend") }
+}
+
 pub(super) fn switched(answer: &Value) -> Switched {
     Switched {
         unchanged: answer["unchanged"] == true,
-        restart_required: answer["restart_required"] == true,
-        gateway_reloaded: answer["gateway_reloaded"] == true,
+        restart: restart(answer),
         activation: activation(&answer["activation"]),
         plugin: plugin(&answer["plugin"]),
     }
@@ -271,7 +278,7 @@ pub(super) fn installed(answer: &Value) -> Installed {
         warnings: strings(&answer["warnings"]),
         missing_env: strings(&answer["missing_env"]),
         known_issues: strings(&answer["known_issues"]),
-        restart_required: answer["restart_required"] == true,
+        restart: restart(answer),
         activation: activation(&answer["activation"]),
         status: None,
         instead: None,
@@ -285,7 +292,7 @@ pub(super) fn updated(answer: &Value, target: Option<String>, accepted: &Accepte
         return Ok(Updated::Done {
             unchanged: answer["unchanged"] == true,
             warnings: strings(&answer["warnings"]),
-            restart_required: answer["restart_required"] == true,
+            restart: restart(answer),
             activation: activation(&answer["activation"]),
             instead: sha.filter(|sha| accepted.is_any() && accepted.sha.as_ref().is_some_and(|agreed| agreed != sha)),
         });
@@ -454,13 +461,31 @@ mod tests {
     #[test]
     fn switching_says_what_waits_for_a_restart() {
         let off = switched(&answer("disable"));
-        assert!(off.restart_required && !off.unchanged);
+        assert!(off.restart.gateway && !off.restart.backend && !off.unchanged);
         assert_eq!(off.plugin.unwrap().status, Status::Disabled);
 
         let on = switched(&answer("server_failed"));
         assert_eq!(on.activation.missing_dependencies, ["plantlib"]);
         assert_eq!(on.activation.failed_servers, [("shed".into(), "connection refused".into())]);
         assert!(!on.activation.next_chat);
+    }
+
+    #[test]
+    fn an_answer_says_which_process_has_to_start_anew() {
+        let due = |reloaded: bool, missing_in: &[&str]| {
+            let required = !reloaded || !missing_in.is_empty();
+            let activation = json!({"missing_in": missing_in});
+            let answer = json!({"restart_required": required, "gateway_reloaded": reloaded, "activation": activation});
+            let restart = restart(&answer);
+            (restart.gateway, restart.backend)
+        };
+        assert_eq!(due(true, &[]), (false, false));
+        assert_eq!(due(false, &[]), (true, false));
+        assert_eq!(due(true, &["gateway"]), (true, false));
+        // A restart of the gateway would stop its turns and change nothing.
+        assert_eq!(due(true, &["backend"]), (false, true));
+        assert_eq!(due(false, &["backend"]), (true, true));
+        assert_eq!(due(true, &["gateway", "backend"]), (true, true));
     }
 
     #[test]
@@ -500,7 +525,7 @@ mod tests {
     #[test]
     fn an_install_reports_what_is_missing() {
         let done = installed(&answer("install"));
-        assert!(done.enabled && !done.restart_required && done.activation.next_chat);
+        assert!(done.enabled && !done.restart.is_due() && done.activation.next_chat);
         assert_eq!(done.missing_env, ["WEATHER_NOTES_KEY"]);
         assert_eq!(done.warnings.len(), 2);
     }

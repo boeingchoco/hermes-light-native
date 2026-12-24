@@ -357,7 +357,10 @@ impl Workspace {
                 }
             }
             ClientEvent::CredentialChanged(credential) => self.connection.credential = credential,
-            ClientEvent::Ready(greeting) => theme::on_ready(&self.connection.id, &greeting, cx),
+            ClientEvent::Ready(greeting) => {
+                theme::on_ready(&self.connection.id, &greeting, cx);
+                self.plugins.update(cx, |plugins, cx| plugins.greeted(&greeting, window, cx));
+            }
             ClientEvent::Global(params) if params["type"] == "skin.changed" => {
                 let profile = self.sidebar.read(cx).profile.clone();
                 theme::on_skin(&self.connection.id, &profile, &params["payload"], cx);
@@ -379,7 +382,7 @@ impl Workspace {
         let online = matches!(state, ConnState::Online { .. });
         let sign_in = matches!(state, ConnState::SignInRequired);
         self.server.update(cx, |server, cx| server.set_state(state, cx));
-        self.plugins.update(cx, |plugins, cx| plugins.set_online(online, window, cx));
+        self.plugins.update(cx, |plugins, cx| plugins.set_online(online, cx));
         if online {
             for chat in self.chats.clone() {
                 chat.update(cx, |chat, cx| chat.online(window, cx));

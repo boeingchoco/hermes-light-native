@@ -3,6 +3,7 @@
 //! is by then.
 
 use super::catalogue::Catalogue;
+use super::due::{AllDue, Due, Slot, Wait};
 use super::install;
 use super::page::short;
 use crate::dialogs;
@@ -16,10 +17,11 @@ use gpui_kit::*;
 use hermes_client::Error;
 use hermes_client::client::Client;
 use hermes_client::plugins::{
-    Accepted, Activation, Checked, Finding, Install, Installed, Outcome, Plugin, Status, Switched, Updated, UpdatedAll,
+    Accepted, Activation, Checked, Finding, Install, Installed, Outcome, Plugin, Restart, Status, Switched, Updated,
+    UpdatedAll,
 };
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -53,9 +55,6 @@ pub enum Work {
     Install,
 }
 
-/// An agent, and one of its plugins or the source of an install.
-type Slot = (String, String);
-
 /// The changes that run now. A plugin takes one at a time.
 #[derive(Default)]
 struct Running(HashMap<Slot, Work>);
@@ -68,29 +67,6 @@ impl Running {
         }
         self.0.insert(slot.clone(), work);
         Ok(())
-    }
-}
-
-/// What a restart of the gateway would do with a plugin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Wait {
-    /// Load it: the running gateway could not.
-    Start,
-    /// End it: a gateway cannot unload what it once loaded.
-    Stop,
-}
-
-pub struct Due {
-    name: String,
-    pub wait: Wait,
-    /// Packages that the gateway lacks until then.
-    pub missing: Vec<String>,
-}
-
-impl Due {
-    /// Whether it still holds for the plugin as the list has it now.
-    fn holds(&self, plugin: Option<&Plugin>) -> bool {
-        plugin.is_some_and(Plugin::is_enabled) == (self.wait == Wait::Start)
     }
 }
 
@@ -247,15 +223,13 @@ pub struct PluginStore {
     pub auto_update: Option<bool>,
     pub catalogue: Load<Rc<Catalogue>>,
     running: Running,
-    due: BTreeMap<Slot, Due>,
+    due: AllDue,
     /// Looking for updates, or running them all.
     pub checking: bool,
     pub updating_all: bool,
     pub restarting: bool,
     /// The page is on the screen.
     shown: bool,
-    /// The connection was away since the last answer.
-    dropped: bool,
     reading: Task<()>,
     reading_catalogue: Option<Task<()>>,
 }
@@ -269,12 +243,11 @@ impl PluginStore {
             auto_update: None,
             catalogue: Load::Waiting,
             running: Running::default(),
-            due: BTreeMap::new(),
+            due: AllDue::default(),
             checking: false,
             updating_all: false,
             restarting: false,
             shown: false,
-            dropped: false,
             reading: Task::ready(()),
             reading_catalogue: None,
         }
@@ -327,18 +300,17 @@ impl PluginStore {
     }
 
     /// The connection came or went.
-    pub fn set_online(&mut self, online: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !online {
-            self.dropped = true;
-            return;
-        }
-        // The gateway may have started anew, and nobody knows which plugins still wait for that.
-        if std::mem::take(&mut self.dropped) {
-            self.due.clear();
-            window.remove_notification::<DueNote>(cx);
-        }
-        if self.shown {
+    pub fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
+        if online && self.shown {
             self.reload(cx);
+        }
+    }
+
+    /// The first words of the server on a new connection.
+    pub fn greeted(&mut self, greeting: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = greeting["replay_epoch"].as_str() else { return };
+        for slot in self.due.greeted(run) {
+            self.tell_due(&slot, window, cx);
         }
         cx.notify();
     }
@@ -362,8 +334,7 @@ impl PluginStore {
     }
 
     fn set_plugins(&mut self, plugins: Vec<Plugin>) {
-        let (profile, listed) = (&self.profile, &plugins);
-        self.due.retain(|(owner, id), due| owner != profile || due.holds(listed.iter().find(|p| p.id() == id)));
+        self.due.follow(&self.profile, &plugins);
         self.plugins = Load::Ready(plugins.into_iter().filter(Plugin::is_listed).collect());
     }
 
@@ -449,9 +420,8 @@ impl PluginStore {
         self.due.get(&self.slot(id))
     }
 
-    pub fn all_due(&self, wait: Wait) -> Vec<&str> {
-        let own = self.due.iter().filter(|((owner, _), due)| *owner == self.profile && due.wait == wait);
-        own.map(|(_, due)| due.name.as_str()).collect()
+    pub fn all_due(&self) -> impl Iterator<Item = &Due> {
+        self.due.of(&self.profile)
     }
 
     /// The title of a note. It can stay while the user goes on to another agent.
@@ -510,8 +480,9 @@ impl PluginStore {
             move |this, profile, result, window, cx| match result {
                 Ok(done) => {
                     this.put(&profile, done.plugin, cx);
-                    let wait = done.restart_required.then_some(if on { Wait::Start } else { Wait::Stop });
-                    this.settle((profile, id), &name, wait, &done.activation, window, cx);
+                    let wait = if on { Wait::Start } else { Wait::Stop };
+                    let due = due(&name, wait, done.restart, &done.activation);
+                    this.settle((profile, id), &name, due, &done.activation, window, cx);
                 }
                 Err(error) => fail(&error, ta("plug.fail_switch", name), window, cx),
             },
@@ -523,12 +494,12 @@ impl PluginStore {
         &mut self,
         slot: Slot,
         name: &str,
-        wait: Option<Wait>,
+        due: Option<Due>,
         activation: &Activation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (note, title) = (note_id(&slot), self.titled(&slot.0, name, cx));
+        let title = self.titled(&slot.0, name, cx);
         for (server, reason) in &activation.failed_servers {
             let text = tab("plug.server_failed", server, reason);
             window.push_notification(Notification::warning(brief(&text)).title(title.clone()), cx);
@@ -536,20 +507,30 @@ impl PluginStore {
         if let Some(error) = &activation.load_error {
             window.push_notification(Notification::warning(brief(error)).title(title.clone()), cx);
         }
-        let Some(wait) = wait else {
-            self.due.remove(&slot);
-            return window.remove_notification1::<DueNote>(note, cx);
-        };
-        let missing = activation.missing_dependencies.clone();
-        let due = Due { name: name.to_owned(), wait, missing };
-        let (this, profile, text) = (cx.entity().downgrade(), slot.0.clone(), due_text(&due));
-        self.due.insert(slot, due);
+        self.due.set(slot.clone(), due);
+        self.tell_due(&slot, window, cx);
+    }
+
+    /// Shows what a plugin waits for, or takes the note away.
+    fn tell_due(&self, slot: &Slot, window: &mut Window, cx: &mut Context<Self>) {
+        window.remove_notification1::<DueNote>(note_id(slot), cx);
+        let Some(due) = self.due.get(slot) else { return };
+        let (this, profile) = (cx.entity().downgrade(), slot.0.clone());
         // The page has a card about it.
         if self.shown && self.profile == profile {
             return;
         }
-        let kind = if wait == Wait::Start { Notification::warning(text) } else { Notification::info(text) };
-        let note = kind.title(title).id1::<DueNote>(note).autohide(wait == Wait::Stop).action(move |_, _, cx| {
+        let mut text = due.text();
+        if due.backend {
+            text = format!("{text}\n{}", t("plug.backend_how"));
+        }
+        let stops = due.gateway == Some(Wait::Stop);
+        let note = if stops { Notification::info(text) } else { Notification::warning(text) };
+        let note = note.title(self.titled(&profile, &due.name, cx)).id1::<DueNote>(note_id(slot)).autohide(stops);
+        if due.gateway.is_none() {
+            return window.push_notification(note, cx);
+        }
+        let note = note.action(move |_, _, cx| {
             let (this, profile) = (this.clone(), profile.clone());
             quiet_button("restart", cx).label(t("plug.restart")).on_click(cx.listener(move |note, _, window, cx| {
                 let _ = this.update(cx, |this, cx| this.ask_restart(profile.clone(), window, cx));
@@ -630,12 +611,12 @@ impl PluginStore {
                 Ok(Updated::Done { unchanged: true, .. }) => {
                     window.push_notification(Notification::info(t("plug.is_current")).title(title), cx);
                 }
-                Ok(Updated::Done { warnings, restart_required, activation, .. }) => {
+                Ok(Updated::Done { warnings, restart, activation, .. }) => {
                     let text = lines([t("plug.updated").to_owned()].into_iter().chain(warnings));
                     window.push_notification(Notification::success(text).title(title), cx);
-                    let wait = restart_required.then_some(Wait::Start);
+                    let due = due(&plugin.name, Wait::Start, restart, &activation);
                     let slot = (profile, plugin.id().to_owned());
-                    this.settle(slot, &plugin.name, wait, &activation, window, cx);
+                    this.settle(slot, &plugin.name, due, &activation, window, cx);
                 }
                 // Those were questions.
                 Ok(_) => {}
@@ -696,8 +677,9 @@ impl PluginStore {
                         window.push_notification(Notification::success(t("plug.removed")).title(title), cx);
                         // The gateway deletes the files and goes on with what it has loaded.
                         let slot = (profile, id);
-                        let runs = on || this.due.get(&slot).is_some_and(|due| due.wait == Wait::Stop);
-                        this.settle(slot, &name, runs.then_some(Wait::Stop), &Activation::default(), window, cx);
+                        let runs = on || this.due.get(&slot).is_some_and(|due| due.gateway == Some(Wait::Stop));
+                        let (restart, nothing) = (Restart { gateway: runs, backend: false }, Activation::default());
+                        this.settle(slot, &name, due(&name, Wait::Stop, restart, &nothing), &nothing, window, cx);
                     }
                     Err(error) => fail(&error, ta("plug.fail_remove", title), window, cx),
                 }
@@ -764,8 +746,8 @@ impl PluginStore {
         window.push_notification(Notification::success(text).title(title.clone()), cx);
         let slot = (profile.clone(), done.name.clone());
         let id = note_id(&slot);
-        let wait = (done.enabled && done.restart_required).then_some(Wait::Start);
-        self.settle(slot, &done.name, wait, &done.activation, window, cx);
+        let due = due(&done.name, Wait::Start, done.restart, &done.activation).filter(|_| done.enabled);
+        self.settle(slot, &done.name, due, &done.activation, window, cx);
         if done.missing_env.is_empty() || seen {
             return;
         }
@@ -888,6 +870,14 @@ impl PluginStore {
         .detach();
     }
 
+    /// This app did it, or the user says that it happened.
+    pub fn gateway_restarted(&mut self, profiles: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        for slot in self.due.gateway_restarted(&profiles) {
+            self.tell_due(&slot, window, cx);
+        }
+        cx.notify();
+    }
+
     fn restart(&mut self, profile: String, shared: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.restarting, true) {
             return;
@@ -900,8 +890,7 @@ impl PluginStore {
                 this.restarting = false;
                 match answer {
                     Ok(()) => {
-                        this.due.retain(|(owner, _), _| *owner != profile && !shared.contains(owner));
-                        window.remove_notification::<DueNote>(cx);
+                        this.gateway_restarted([vec![profile], shared].concat(), window, cx);
                         window.push_notification(Notification::success(t("plug.restarted")), cx);
                         this.reload(cx);
                     }
@@ -924,13 +913,13 @@ fn is_from(plugin: &Plugin, entry: &str) -> bool {
     plugin.catalogue_name.as_deref() == Some(entry)
 }
 
-/// What a restart is needed for.
-pub fn due_text(due: &Due) -> String {
-    match (due.wait, due.missing.as_slice()) {
-        (Wait::Stop, _) => t("plug.still_runs").into(),
-        (Wait::Start, []) => t("plug.restart_needed").into(),
-        (Wait::Start, missing) => ta("plug.restart_packages", missing.join(", ")),
-    }
+fn due(name: &str, wait: Wait, restart: Restart, activation: &Activation) -> Option<Due> {
+    restart.is_due().then(|| Due {
+        name: name.to_owned(),
+        gateway: restart.gateway.then_some(wait),
+        backend: restart.backend,
+        missing: activation.missing_dependencies.clone(),
+    })
 }
 
 /// Promises nothing that another note takes back: what is missing or did not start is told there.
@@ -943,7 +932,7 @@ fn installed_text(done: &Installed) -> &'static str {
         t("plug.installed_plain")
     } else if live.load_error.is_some() {
         t("plug.installed_broken")
-    } else if done.restart_required || !done.missing_env.is_empty() || !live.failed_servers.is_empty() {
+    } else if done.restart.is_due() || !done.missing_env.is_empty() || !live.failed_servers.is_empty() {
         t("plug.installed_plain")
     } else if live.next_chat {
         t("plug.installed_next_chat")
@@ -1156,7 +1145,7 @@ mod tests {
         let done = Updated::Done {
             unchanged: false,
             warnings: vec![],
-            restart_required: false,
+            restart: Restart::default(),
             activation: Activation::default(),
             instead: None,
         };
@@ -1230,17 +1219,6 @@ mod tests {
     }
 
     #[test]
-    fn what_is_switched_off_runs_until_a_restart() {
-        let due = |wait| Due { name: "a".into(), wait, missing: vec![] };
-        let on = Plugin { status: Status::Enabled, ..Plugin::default() };
-        let off = Plugin::default();
-        assert!(due(Wait::Stop).holds(Some(&off)) && !due(Wait::Stop).holds(Some(&on)));
-        assert!(due(Wait::Start).holds(Some(&on)) && !due(Wait::Start).holds(Some(&off)));
-        // Uninstalled: its files are gone, its code is not.
-        assert!(due(Wait::Stop).holds(None) && !due(Wait::Start).holds(None));
-    }
-
-    #[test]
     fn a_refused_install_can_have_left_the_plugin() {
         let there = [Plugin { name: "a".into(), ..Plugin::default() }];
         assert!(left_off(Some(false), &there, "a"));
@@ -1260,7 +1238,7 @@ mod tests {
         assert_eq!(installed_text(&quiet(Some(Status::Enabled))), "Installed.");
         assert_eq!(installed_text(&quiet(Some(Status::Disabled))), "Installed, and switched off.");
         for waits in [
-            Installed { restart_required: true, ..done.clone() },
+            Installed { restart: Restart { gateway: true, backend: false }, ..done.clone() },
             Installed { missing_env: vec!["KEY".into()], ..done.clone() },
         ] {
             assert_eq!(installed_text(&waits), "Installed.");

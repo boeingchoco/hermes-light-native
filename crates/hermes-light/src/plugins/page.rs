@@ -2,10 +2,11 @@
 
 use super::catalogue::{CATEGORIES, Filter};
 use super::desktop;
+use super::due::{Due, Wait};
 use super::fields::FieldForm;
 use super::install::{self, facts, line};
 use super::soft_button;
-use super::store::{Load, PluginStore, Wait, Work, due_text};
+use super::store::{Load, PluginStore, Work};
 use crate::dialogs::{self, main_button};
 use crate::i18n::{t, ta};
 use crate::theme::{FONT_MONO, Tokens};
@@ -296,11 +297,23 @@ impl PluginPage {
     fn render_due(&self, tk: &Tokens, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let store = self.store.read(cx);
         let restarting = store.restarting;
-        let due = [("plug.due", Wait::Start), ("plug.due_off", Wait::Stop)].into_iter().filter_map(|(id, wait)| {
-            let names = store.all_due(wait);
+        type Kind = fn(&Due) -> bool;
+        let kinds: [(&str, Kind); 3] = [
+            ("plug.due", |due| due.gateway == Some(Wait::Start)),
+            ("plug.due_off", |due| due.gateway == Some(Wait::Stop)),
+            ("plug.due_backend", |due| due.backend),
+        ];
+        let due = kinds.into_iter().filter_map(|(id, fits)| {
+            let names: Vec<_> = store.all_due().filter(|due| fits(due)).map(|due| due.name.as_str()).collect();
             (!names.is_empty()).then(|| ta(id, names.join(", ")))
         });
-        let text = if restarting { t("plug.restarting").to_owned() } else { due.collect::<Vec<_>>().join("\n") };
+        let gateway = store.all_due().any(|due| due.gateway.is_some());
+        let backend = store.all_due().any(|due| due.backend).then(|| t("plug.backend_how").to_owned());
+        let text = if restarting {
+            t("plug.restarting").to_owned()
+        } else {
+            due.chain(backend).collect::<Vec<_>>().join("\n")
+        };
         if text.is_empty() {
             return None;
         }
@@ -319,12 +332,20 @@ impl PluginPage {
                     icon(IconName::CircleAlert, 15.).text_color(tk.warn).into_any_element()
                 })
                 .child(div().flex_1().min_w(px(150.)).text_size(rems(0.8125)).child(text))
-                .when(!restarting, |d| {
-                    d.child(soft_button("restart-gateway", cx).label(t("plug.restart")).on_click(cx.listener(
+                .when(!restarting && gateway, |d| {
+                    // It can have happened on the server, which this app does not see.
+                    d.child(quiet_button("was-restarted", cx).label(t("plug.was_restarted")).on_click(cx.listener(
                         |this, _, window, cx| {
-                            this.store.update(cx, |store, cx| store.ask_restart(store.profile.clone(), window, cx));
+                            this.store.update(cx, |store, cx| {
+                                store.gateway_restarted(vec![store.profile.clone()], window, cx);
+                            });
                         },
                     )))
+                    .child(soft_button("restart-gateway", cx).label(t("plug.restart")).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.store.update(cx, |store, cx| store.ask_restart(store.profile.clone(), window, cx));
+                        }),
+                    ))
                 }),
         )
     }
@@ -502,7 +523,7 @@ impl PluginPage {
     fn render_state(&self, plugin: &Plugin, tk: &Tokens, cx: &App) -> Vec<Div> {
         let mut out = Vec::new();
         if let Some(due) = self.store.read(cx).due(plugin.id()) {
-            out.push(line(IconName::CircleAlert, tk.warn, due_text(due)));
+            out.push(line(IconName::CircleAlert, tk.warn, due.text()));
         }
         let servers = plugin.servers.iter().filter(|server| plugin.is_enabled() && server.link != Link::Connected);
         out.extend(servers.map(|server| server_line(server, tk)));
