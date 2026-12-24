@@ -530,6 +530,16 @@ fn hidden_data_repeated_tools_and_partial_inventory() {
 }
 
 #[test]
+fn a_hidden_answer_still_tells_that_it_was_stopped() {
+    let mut s = Shadow::default();
+    let hidden = |finish| json!({"role":"assistant","content":"","display_kind":"hidden","finish_reason":finish});
+    s.load(vec![json!({"role":"user","content":"ask"}), hidden("interrupted")], &json!({}), &[]);
+    assert_eq!(s.rows.last().unwrap().kind, RowKind::Stopped);
+    s.load(vec![json!({"role":"user","content":"ask"}), hidden("stop")], &json!({}), &[]);
+    assert!(matches!(s.rows.last().unwrap().kind, RowKind::User(_)));
+}
+
+#[test]
 fn stale_and_overlapping_replay_after_attach() {
     let mut s = Shadow::default();
     s.load(
