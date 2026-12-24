@@ -31,6 +31,7 @@ pub enum Credential {
     Token(String),
     Bearer {
         access: String,
+        /// Empty when the provider gives none. The sign-in then ends with `access`.
         refresh: String,
         provider: String,
         /// Epoch seconds, by the clock of the server.
@@ -359,16 +360,14 @@ pub(crate) fn authorize(request: RequestBuilder, credential: &Credential) -> Req
 /// Reads a token answer. `old` fills what a refresh leaves out.
 fn bearer(body: &Value, old: Option<&Credential>) -> Result<Credential> {
     let field = |name: &str| body[name].as_str().filter(|text| !text.is_empty()).map(str::to_owned);
-    let (Some(access), Some(refresh)) = (field("access_token"), field("refresh_token")) else {
-        return Err(Error::Protocol("the sign-in gave no tokens".into()));
-    };
-    let (old_provider, old_user, old_login) = match old {
-        Some(Credential::Bearer { provider, user, login_id, .. }) => (provider.clone(), user.clone(), login_id.clone()),
+    let access = field("access_token").ok_or_else(|| Error::Protocol("the sign-in gave no token".into()))?;
+    let (old_refresh, old_provider, old_user, old_login) = match old.cloned() {
+        Some(Credential::Bearer { refresh, provider, user, login_id, .. }) => (refresh, provider, user, login_id),
         _ => Default::default(),
     };
     Ok(Credential::Bearer {
         access,
-        refresh,
+        refresh: field("refresh_token").unwrap_or(old_refresh),
         provider: field("provider").unwrap_or(old_provider),
         expires_at: body["expires_at"].as_i64().unwrap_or_default(),
         user: field("user_id").unwrap_or(old_user),
@@ -389,13 +388,19 @@ fn refresh_time(expires_at: i64, now: i64) -> i64 {
     }
 }
 
+/// The server will not renew this login again, whatever happens.
+fn is_over(error: &Error) -> bool {
+    matches!(error, Error::SignInRequired)
+}
+
 /// The credential of one connection. Every authorised request goes through it.
 pub(crate) struct Keeper {
     pub http: Http,
     state: Mutex<(Credential, i64)>,
     /// Two renewals with the same token look like theft to some providers.
     renewing: tokio::sync::Mutex<()>,
-    /// The last renewal that got no answer. Those who waited for it do not all try again in a row.
+    /// The last renewal that failed. Those who waited for it do not all try again in a row, and once the server
+    /// said that the login is over nobody does.
     failed: Mutex<Option<(Instant, Error)>>,
     changed: Box<dyn Fn(Credential) + Send + Sync>,
 }
@@ -407,8 +412,8 @@ impl Keeper {
         changed: impl Fn(Credential) + Send + Sync + 'static,
     ) -> Arc<Keeper> {
         let refresh_at = match &credential {
-            Credential::Bearer { expires_at, .. } if *expires_at > 0 => expires_at - 60,
-            _ => i64::MAX,
+            Credential::Bearer { expires_at, refresh, .. } if *expires_at > 0 && !refresh.is_empty() => expires_at - 60,
+            _ => i64::MAX, // Used until the server refuses it.
         };
         Arc::new(Keeper {
             http,
@@ -421,6 +426,9 @@ impl Keeper {
 
     /// The credential to use now. `refused` is an access token the server just answered with 401.
     pub async fn current(self: &Arc<Self>, refused: Option<&str>) -> Result<Credential> {
+        if self.failed.lock().as_ref().is_some_and(|(_, error)| is_over(error)) {
+            return Err(Error::SignInRequired);
+        }
         if let Some(credential) = self.usable(refused) {
             return Ok(credential);
         }
@@ -449,30 +457,37 @@ impl Keeper {
         let Credential::Bearer { refresh, provider, expires_at, .. } = &old else {
             return Err(Error::SignInRequired);
         };
-        let failed = self.failed.lock().clone().filter(|(at, _)| at.elapsed() < Duration::from_secs(5));
-        if let Some((_, error)) = failed {
-            return if refused.is_none() && now() < *expires_at { Ok(old) } else { Err(error) };
+        // The old token may still work for a minute.
+        let give_up = |error: Error| {
+            if refused.is_none() && error.is_transient() && now() < *expires_at { Ok(old.clone()) } else { Err(error) }
+        };
+        let failed = self.failed.lock().clone();
+        if let Some((_, error)) = failed.filter(|(at, error)| is_over(error) || at.elapsed() < Duration::from_secs(5)) {
+            return give_up(error);
         }
         let body = json!({"refresh_token": refresh, "provider": provider});
-        let answer = self.http.exchange(Method::POST, "/auth/native/refresh", Some(&body)).await;
+        let answer = match refresh.as_str() {
+            "" => Err(Error::SignInRequired),
+            _ => self.http.exchange(Method::POST, "/auth/native/refresh", Some(&body)).await,
+        };
         let error = match answer {
             Ok((status, body)) if status.is_success() => {
                 let fresh = bearer(&body, Some(&old))?;
+                // First of all it is saved: from its first use on, the old one may be worthless.
+                (self.changed)(fresh.clone());
                 if let Credential::Bearer { expires_at, .. } = &fresh {
                     *self.state.lock() = (fresh.clone(), refresh_time(*expires_at, now()));
                 }
-                (self.changed)(fresh.clone());
                 return Ok(fresh);
             }
             Ok((StatusCode::UNAUTHORIZED, _)) => Error::SignInRequired,
             Ok((status, body)) => Error::http(status.as_u16(), &body),
             Err(error) => error,
         };
-        if error.is_transient() {
+        if error.is_transient() || is_over(&error) {
             *self.failed.lock() = Some((Instant::now(), error.clone()));
         }
-        // The old token may still work for a minute.
-        if refused.is_none() && error.is_transient() && now() < *expires_at { Ok(old) } else { Err(error) }
+        give_up(error)
     }
 
     /// Sends an authorised request, once more with a renewed token after a 401.
@@ -548,6 +563,29 @@ mod tests {
             .unwrap()
     }
 
+    type Requests = Arc<Mutex<Vec<String>>>;
+
+    /// A gateway that answers each path with a status and a body, and the requests it got.
+    async fn gateway(answer: impl Fn(&str) -> (u16, Value) + Send + 'static) -> (Http, Requests) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = Endpoint::parse(&listener.local_addr().unwrap().to_string()).unwrap();
+        let requests = Requests::default();
+        let seen = requests.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = vec![0; 65536];
+                let length = tokio::io::AsyncReadExt::read(&mut stream, &mut request).await.unwrap();
+                let request = String::from_utf8_lossy(&request[..length]).into_owned();
+                let (status, body) = answer(request.split(' ').nth(1).unwrap_or_default());
+                seen.lock().push(request);
+                let body = body.to_string();
+                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close", body.len());
+                stream.write_all(format!("{head}\r\n\r\n{body}").as_bytes()).await.unwrap();
+            }
+        });
+        (Http::new(&endpoint).unwrap(), requests)
+    }
+
     #[test]
     fn debug_output_has_no_secrets() {
         let shown = format!("{:?} {:?}", Credential::Token("T-secret".into()), login(5));
@@ -576,7 +614,51 @@ mod tests {
             login_id: Some("L1".into()),
         };
         assert_eq!(fresh, expected);
-        assert!(bearer(&json!({"access_token":"A2","refresh_token":""}), Some(&old)).is_err());
+        let fresh = bearer(&json!({"access_token":"A2","refresh_token":""}), Some(&old)).unwrap();
+        assert!(matches!(fresh, Credential::Bearer { refresh, .. } if refresh == "RT-secret"));
+        assert!(bearer(&json!({"access_token":"","refresh_token":"R2"}), Some(&old)).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_login_without_a_refresh_token_lasts_as_long_as_its_access_token() {
+        let body = json!({"access_token":"AT","refresh_token":"","expires_at":now() + 30,"provider":"oidc"});
+        let login = bearer(&body, None).unwrap();
+        let (http, requests) = gateway(|_| (401, Value::Null)).await;
+        let keeper = Keeper::new(http, login.clone(), |_| {});
+        assert_eq!(keeper.current(None).await.unwrap(), login, "it works to its end");
+        assert_eq!(keeper.check().await.unwrap_err().reason(), "sign_in_required");
+        assert_eq!(requests.lock().len(), 1, "there is nothing to renew it with");
+    }
+
+    #[tokio::test]
+    async fn a_refused_renewal_is_not_tried_again() {
+        let (http, requests) = gateway(|_| (401, Value::Null)).await;
+        let keeper = Keeper::new(http, login(now() + 3600), |_| panic!("nothing was renewed"));
+        for _ in 0..3 {
+            assert_eq!(keeper.check().await.unwrap_err().reason(), "sign_in_required");
+        }
+        let requests: Vec<_> = requests.lock().iter().map(|r| r.split(' ').nth(1).unwrap().to_owned()).collect();
+        assert_eq!(requests, ["/api/auth/me", "/auth/native/refresh"]);
+    }
+
+    #[tokio::test]
+    async fn a_renewed_login_is_saved_before_it_is_used() {
+        let fresh = json!({"access_token":"A2","refresh_token":"R2","expires_at":now() + 3600});
+        let (http, _) = gateway(move |_| (200, fresh.clone())).await;
+        let in_use = Arc::new(Mutex::new(None::<Arc<Keeper>>));
+        let (watched, seen) = (in_use.clone(), Arc::new(Mutex::new(Vec::new())));
+        let saving = seen.clone();
+        let keeper = Keeper::new(http, login(now() - 5), move |fresh| {
+            let used = watched.lock().as_ref().unwrap().state.lock().0.clone();
+            saving.lock().push((fresh, used));
+        });
+        *in_use.lock() = Some(keeper.clone());
+        let fresh = keeper.current(None).await.unwrap();
+        let Credential::Bearer { access, .. } = &fresh else { panic!() };
+        assert_eq!(access, "A2");
+        let seen = std::mem::take(&mut *seen.lock());
+        assert!(matches!(&seen[..], [(saved, used)] if *saved == fresh && *used != fresh));
+        *in_use.lock() = None;
     }
 
     #[test]
