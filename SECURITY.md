@@ -14,7 +14,8 @@ What the program promises:
   read for that dialog. Its code runs on the server, never on the PC. Keys typed for it go to the server and are neither
   kept nor logged here.
 - An entry of the catalogue is read anew for that dialog and once more right before the install. A gap of one request
-  remains, because the server takes only the name of the entry: if it changes in that moment, the app tells it after the
-  install. A yes to an update holds only for the commit that the question named, with the same gap.
+  remains, because the server takes only the name of the entry: if it changes in that moment, the app says so after the
+  install. A yes to an update from the catalogue holds only for the commit that the question named, with the same gap.
+  For a plugin from a git address the server does not name the commit that it scanned.
 
 Problems in the agent or the server belong to [Hermes Agent](https://github.com/NousResearch/hermes-agent).

@@ -517,15 +517,15 @@ impl PluginStore {
 
     /// Shows what a plugin waits for, or takes the note away.
     fn tell_due(&self, slot: &Slot, window: &mut Window, cx: &mut Context<Self>) {
-        window.remove_notification1::<DueNote>(note_id(slot), cx);
-        let Some(due) = self.due.get(slot) else { return };
+        // The page has a card about it. A new note takes the place of the one before by itself.
+        let has_card = self.shown && self.profile == slot.0;
+        let Some(due) = self.due.get(slot).filter(|_| !has_card) else {
+            return window.remove_notification1::<DueNote>(note_id(slot), cx);
+        };
         let (this, profile) = (cx.entity().downgrade(), slot.0.clone());
-        // The page has a card about it.
-        if self.shown && self.profile == profile {
-            return;
-        }
         let mut text = due.text();
-        if due.backend {
+        // With the button for the gateway below it, this would read as if that did not work.
+        if due.gateway.is_none() {
             text = format!("{text}\n{}", t("plug.backend_how"));
         }
         let stops = due.gateway == Some(Wait::Stop);

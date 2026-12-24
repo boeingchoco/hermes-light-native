@@ -424,8 +424,8 @@
   "이 앱이 연결된 Hermes 프로세스를 재시작해야 작동하는 플러그인: {A}"
  ],
  "plug.backend_how": [
-  "This app cannot do that. End “hermes serve” or the dashboard on the server, and start it again.",
-  "이 앱에서는 할 수 없어요. 서버에서 hermes serve나 대시보드를 종료했다가 다시 실행해 주세요."
+  "This app cannot restart that process. End “hermes serve” or the dashboard on the server, and start it again.",
+  "이 프로세스는 앱에서 재시작할 수 없어요. 서버에서 hermes serve나 대시보드를 종료했다가 다시 실행해 주세요."
  ],
  "plug.was_restarted": [
   "Already restarted",

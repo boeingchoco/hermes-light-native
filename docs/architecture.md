@@ -60,7 +60,10 @@ The page about plugins (`plugins/page.rs`) takes the place of the active chat wh
 belongs to the `Workspace` and owns the lists and every running change, so an install goes on and is reported when the
 page or its dialog is closed. `plugins/due.rs` keeps what waits for a restart, per agent and per process, until the app
 has restarted the gateway, a greeting names another `replay_epoch`, or the user says that it happened.
-`plugins/desktop.rs` holds what the page says about plugins with a screen of their own; this app does not run those.
+`plugins/listing.rs` drops a list that was asked for before the last change. What a plugin or the catalogue says about
+itself is shown with `ui::visible_line` and `ui::visible_text`, and long lists are cut with the number of what is left
+out, but never the rights in a review. `plugins/desktop.rs` holds what the page says about plugins with a screen of
+their own; this app does not run those.
 
 ### Themes
 
