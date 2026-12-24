@@ -57,6 +57,12 @@ pub struct Place {
     pub profile: String,
 }
 
+/// A theme that is on its way.
+pub struct Wish {
+    place: Option<Place>,
+    turn: u64,
+}
+
 #[derive(Default)]
 struct State {
     /// What is on the screen. Nothing before there is a connection.
@@ -65,6 +71,8 @@ struct State {
     contributed: BTreeMap<String, Vec<Theme>>,
     /// Shown for a moment, in place of the chosen one.
     preview: Option<Theme>,
+    /// Goes up with every theme that is chosen or asked for.
+    turn: u64,
     /// What the servers said about their skins since the start, by connection and profile.
     heard: HashMap<String, sync::Heard>,
 }
@@ -116,8 +124,35 @@ impl State {
         self.hear(saved, &Place { connection: connection.to_owned(), profile }, payload, true)
     }
 
+    fn wish(&mut self, place: Option<Place>) -> Wish {
+        self.turn += 1;
+        Wish { place, turn: self.turn }
+    }
+
+    fn install(&mut self, saved: &mut Saved, theme: Theme, wish: &Wish) {
+        let name = saved.import(theme);
+        if self.turn == wish.turn && self.place == wish.place {
+            self.pick(saved, wish.place.as_ref(), &name);
+        }
+    }
+
+    fn set_accent(&mut self, saved: &mut Saved, accent: Option<Rgb>) {
+        let place = self.place.clone();
+        let themes = Themes::new(saved, &self.contributed, place.as_ref());
+        let plain = themes.plain();
+        let mut theme = accent.map_or_else(|| plain.clone(), |accent| plain.with_accent(accent));
+        if theme.accent_of.is_some() && theme.name != plain.name {
+            if let Some(owner) = themes.owner(plain) {
+                theme = theme.owned_by(owner);
+            }
+            saved.install(theme.clone());
+        }
+        self.pick(saved, place.as_ref(), &theme.name);
+    }
+
     fn pick(&mut self, saved: &mut Saved, place: Option<&Place>, name: &str) {
         self.preview = None;
+        self.turn += 1;
         saved.pick(place, name);
         saved.keep_contributed(&self.contributed);
         saved.drop_unused_accents();
@@ -216,26 +251,23 @@ pub fn toggle_mode(cx: &mut App) {
 
 /// Another accent for the current theme. `None` is the one it has by itself.
 pub fn set_accent(accent: Option<Rgb>, cx: &mut App) {
-    let plain = plain(cx);
-    let theme = accent.map_or_else(|| plain.clone(), |accent| plain.with_accent(accent));
-    if theme.accent_of.is_some() {
-        Env::edit(cx, |prefs| prefs.themes.install(theme.clone()));
-    }
-    pick(&theme.name, cx);
-}
-
-/// Saves a theme of the user and changes `place` to it. `false` when a built-in one has its name.
-pub fn install(theme: Theme, place: Option<&Place>, cx: &mut App) -> bool {
-    if registry::built_in(&theme.name).is_some() {
-        return false;
-    }
     change(cx, |state, saved| {
-        let name = theme.name.clone();
-        saved.install(theme);
-        state.pick(saved, place, &name);
+        state.set_accent(saved, accent);
         true
     });
-    true
+}
+
+/// The user asked for a theme that takes a while to come. `place` is where they were when they did.
+pub fn wish(place: Option<Place>, cx: &mut App) -> Wish {
+    cx.global_mut::<State>().wish(place)
+}
+
+/// Saves a theme of the user, and changes to it if that is still their last wish.
+pub fn install(theme: Theme, wish: &Wish, cx: &mut App) {
+    change(cx, |state, saved| {
+        state.install(saved, theme, wish);
+        true
+    });
 }
 
 /// Who had it gets the default, or what the server has for the profile.

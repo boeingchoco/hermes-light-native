@@ -1787,10 +1787,6 @@
   "That is not a VS Code color theme.",
   "VS Code 색상 테마 형식이 아니에요."
  ],
- "theme.taken": [
-  "“{A}” is the name of a built-in theme.",
-  "“{A}” 테마는 기본 테마와 이름이 같아요."
- ],
  "theme.not_hex": [
   "Enter a color like #8a2be2.",
   "#8a2be2 같은 색상 코드를 입력하세요."

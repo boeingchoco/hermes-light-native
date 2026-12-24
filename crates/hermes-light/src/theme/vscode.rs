@@ -2,14 +2,20 @@
 
 use super::color::{BLACK, Rgb, hex};
 use super::model::{Colors, Theme, is_dark};
-use hermes_client::marketplace::Package;
+use hermes_client::marketplace::{MAX_FILE, Package};
 use serde_json::{Map, Value};
 
 /// What the description of a theme from the Marketplace starts with. The id of the extension follows.
 const FROM: &str = "VS Code · ";
 
-/// One file, for both modes.
+/// No built-in theme has a name like this.
+const PREFIX: &str = "vsc-";
+
+/// One file, for both modes. It takes as much work as it is long, so not on the thread of the window.
 pub fn from_text(text: &str) -> Option<Theme> {
+    if text.len() > MAX_FILE {
+        return None;
+    }
     let raw = parse(text)?;
     let (colors, _) = convert(&raw)?;
     let label = raw["name"].as_str().map(str::trim).filter(|name| !name.is_empty()).unwrap_or("VS Code Theme");
@@ -24,12 +30,14 @@ pub fn from_package(package: &Package) -> Option<Theme> {
     let first = variants.first()?.0;
     let of = |wanted: bool| variants.iter().find(|(_, dark)| *dark == wanted).map_or(first, |(colors, _)| *colors);
     Some(Theme {
-        name: slug(&package.name),
+        // Extensions can share a display name, but not an id.
+        name: format!("{PREFIX}{}", package.id.to_lowercase()),
         label: package.name.clone(),
         description: format!("{FROM}{}", package.id),
         light: of(false),
         dark: Some(of(true)),
         accent_of: None,
+        file: None,
     })
 }
 
@@ -42,9 +50,9 @@ impl Theme {
 
 fn slug(name: &str) -> String {
     let words = name.to_lowercase();
-    let words = words.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty());
+    let words = words.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty());
     let slug: String = words.collect::<Vec<_>>().join("-").chars().take(48).collect();
-    format!("vsc-{}", if slug.is_empty() { "theme" } else { &slug })
+    format!("{PREFIX}{}", if slug.is_empty() { "theme" } else { &slug })
 }
 
 fn parse(text: &str) -> Option<Value> {

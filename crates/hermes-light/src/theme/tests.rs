@@ -1,12 +1,12 @@
 //! `tests/fixtures/themes.json` holds what the functions of the desktop app v1.1.0 return for the same input. Both apps
 //! have to make the same colours: a theme can be saved by one and compared with the other on the same screen.
 
-use super::color::{BLACK, Rgb};
+use super::color::{BLACK, Rgb, hex};
 use super::model::{Colors, Theme};
 use super::registry::{Themes, built_in};
 use super::saved::Saved;
 use super::{Place, State, from_package, from_text, skin};
-use hermes_client::marketplace::Package;
+use hermes_client::marketplace::{MAX_FILE, Package};
 use serde_json::{Value, json};
 use std::sync::LazyLock;
 
@@ -60,6 +60,8 @@ fn a_file_of_vs_code_gives_the_same_theme() {
     // The desktop app takes these for comments.
     let strings = r##"{"name": "a // b /* c */", "colors": {"editor.background": "#fff",}}"##;
     assert_eq!(from_text(strings).unwrap().label, "a // b /* c */");
+    let long = |spaces| format!("{{{}\"colors\": {{\"editor.background\": \"#fff\"}}}}", " ".repeat(spaces));
+    assert!(from_text(&long(1000)).is_some() && from_text(&long(MAX_FILE)).is_none());
     for junk in ["", "[]", "{", "{\"name\": \"x\"}", "{\"colors\": []}", "<html>", "\"colors\""] {
         assert!(from_text(junk).is_none(), "{junk:?}");
     }
@@ -70,7 +72,9 @@ fn an_extension_becomes_one_theme() {
     let texts: Vec<String> = all("files").iter().rev().map(|case| case["text"].as_str().unwrap().into()).collect();
     let package = |themes| Package { id: "someone.paper-ink".into(), name: "Paper & Ink 2.0".into(), themes };
     let theme = from_package(&package(texts.clone())).unwrap();
-    same(&theme, &EXPECTED["extension"]);
+    // The desktop app knows it by its display name, which others can have too.
+    same(&Theme { name: "vsc-paper-ink-2-0".into(), ..theme.clone() }, &EXPECTED["extension"]);
+    assert_eq!(theme.name, "vsc-someone.paper-ink");
     assert_eq!(theme.extension(), Some("someone.paper-ink"));
     let only_dark = from_package(&package(vec!["damaged".into(), texts[0].clone()])).unwrap();
     assert_eq!(only_dark.palette(false), only_dark.palette(true));
@@ -171,4 +175,67 @@ fn a_plugin_replaces_its_themes_and_can_take_them_back() {
     assert!(state.contribute(&mut saved, "a", Vec::new()));
     assert_eq!((look(&state, &saved).as_str(), state.contributed.len()), ("portal", 1));
     assert!(!state.contribute(&mut saved, "a", Vec::new()));
+}
+
+#[test]
+fn two_skins_of_one_name_keep_their_own_colours_with_an_accent() {
+    let (mut state, mut saved) = (State::default(), Saved::default());
+    let look = |state: &State, saved: &Saved| {
+        let theme = Themes::new(saved, &state.contributed, state.place.as_ref()).chosen().clone();
+        (theme.light.background, theme.picked_accent())
+    };
+    let grounds = [("work", "#101020"), ("play", "#300000")];
+    for (profile, background) in grounds {
+        let mut skin = skin_of("neon");
+        skin["colors"]["background"] = json!(background);
+        state.place = Some(at(profile));
+        state.on_ready(&mut saved, "home", &json!({"skin": skin, "skin_profile": profile}));
+        state.pick(&mut saved, Some(&at(profile)), "neon");
+        state.set_accent(&mut saved, Some(hex(0x2ea043)));
+    }
+    for (profile, background) in grounds {
+        state.place = Some(at(profile));
+        assert_eq!(look(&state, &saved), (Rgb::parse(background, BLACK).unwrap(), Some(hex(0x2ea043))), "{profile}");
+    }
+    state.set_accent(&mut saved, None);
+    assert_eq!(look(&state, &saved), (hex(0x300000), None));
+}
+
+#[test]
+fn a_late_theme_does_not_replace_a_later_choice() {
+    let theme =
+        |name: &str| from_text(&format!(r##"{{"name": "{name}", "colors": {{"editor.background": "#fff"}}}}"##));
+    let theme = |name: &str| theme(name).unwrap();
+    let (mut state, mut saved) = (State { place: Some(at("work")), ..State::default() }, Saved::default());
+    let here = || Some(at("work"));
+    let first = state.wish(here());
+    state.install(&mut saved, theme("first"), &first);
+    assert_eq!(look(&state, &saved), "vsc-first");
+
+    let ground = Rgb([1; 3]);
+    let mut namesake = theme("first");
+    namesake.light.background = ground;
+    let wish = state.wish(here());
+    state.install(&mut saved, namesake, &wish);
+    assert_eq!(look(&state, &saved), "vsc-first-2", "another theme with that name");
+
+    let late = state.wish(here());
+    state.pick(&mut saved, here().as_ref(), "ember");
+    state.install(&mut saved, theme("late"), &late);
+    assert_eq!((look(&state, &saved).as_str(), saved.installed.len()), ("ember", 3), "it is there, but not chosen");
+
+    let (slow, quick) = (state.wish(here()), state.wish(here()));
+    state.install(&mut saved, theme("quick"), &quick);
+    state.install(&mut saved, theme("slow"), &slow);
+    assert_eq!(look(&state, &saved), "vsc-quick", "asked for later");
+
+    let left = state.wish(here());
+    state.place = Some(at("play"));
+    state.pick(&mut saved, Some(&at("play")), "noir");
+    let play = state.wish(Some(at("work")));
+    for wish in [left, play] {
+        state.install(&mut saved, theme("elsewhere"), &wish);
+        assert_eq!(look(&state, &saved), "noir", "asked for in another profile");
+        assert_eq!(saved.picked(Some(&at("work"))), Some("vsc-quick"));
+    }
 }

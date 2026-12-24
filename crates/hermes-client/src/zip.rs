@@ -51,6 +51,10 @@ impl<'a> Archive<'a> {
         Some(Archive { bytes, files })
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.files.contains_key(name.as_bytes())
+    }
+
     /// The content of a file of at most `limit` bytes. `None` when it is missing, larger or damaged.
     pub fn read(&self, name: &str, limit: usize) -> Option<Vec<u8>> {
         let Place { method, packed, size, header } = *self.files.get(name.as_bytes())?;
@@ -61,8 +65,8 @@ impl<'a> Archive<'a> {
         let start = header + 30 + u16_at(self.bytes, header + 26)? + u16_at(self.bytes, header + 28)?;
         let data = self.bytes.get(start..start.checked_add(packed)?)?;
         let content = match method {
-            0 => data.to_vec(),
             // The size in the directory can be a lie.
+            0 if packed == size => data.to_vec(),
             8 => miniz_oxide::inflate::decompress_to_vec_with_limit(data, size).ok()?,
             _ => return None,
         };
@@ -133,6 +137,22 @@ pub mod tests {
             }
         }
         assert_eq!(Archive::open(&zip).unwrap().read("bomb", 1000), None, "it says that it holds ten bytes");
+    }
+
+    /// `at` finds the entry `name` in the directory, `size` is what it says about the unpacked file.
+    pub fn lie_about_size(zip: &mut [u8], name: &str, size: u32) {
+        let start = u32_at(zip, zip.len() - 6).unwrap();
+        let at = start + zip[start..].windows(name.len()).position(|part| part == name.as_bytes()).unwrap() - 46;
+        zip[at + 24..at + 28].copy_from_slice(&size.to_le_bytes());
+    }
+
+    #[test]
+    fn a_stored_file_has_to_have_the_size_it_tells() {
+        let mut zip = pack(&[("a.txt", &[b'x'; 5000], 0)]);
+        lie_about_size(&mut zip, "a.txt", 10);
+        assert_eq!(Archive::open(&zip).unwrap().read("a.txt", 100), None);
+        lie_about_size(&mut zip, "a.txt", 5000);
+        assert!(Archive::open(&zip).unwrap().read("a.txt", 5000).is_some());
     }
 
     #[test]

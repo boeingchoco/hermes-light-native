@@ -84,6 +84,14 @@ A theme can come from four places. When a name is taken twice, built-in themes w
 servers, then themes that a plugin contributed with `theme::contribute`. What is needed to draw the chosen one is in the
 settings, so the first frame after a start has the right colours before the server has answered.
 
+A theme of an extension is known by the id of the extension, one from a file by the path of the file. Both take the place
+of what came from there before, and every other theme with a name that is taken gets a number. Names, descriptions and
+publishers come from strangers: views show them with `ui::visible_line`, which spells out what nobody sees, and
+`ui::visible_in_markdown` keeps them from being read as Markdown.
+
+A theme can take a while to arrive. It is always saved, but only chosen when the user is still in the same profile and
+has not picked or asked for another one since (`theme::Wish`).
+
 Every profile has its own theme and mode, and one without gets the last choice, first the last one on its connection. The
 desktop app keeps the choice of the default profile in the place of that last one, so there a choice in another profile
 changes the default one too.
@@ -93,7 +101,8 @@ the user. A change that comes later does, as the user, or Hermes on their behalf
 skin (`customCSS`) needs a browser engine and is ignored.
 
 `hermes-client::marketplace` downloads extensions from the VS Code Marketplace, only when the user asks. It reads the theme
-files in memory and never runs or stores anything else of them.
+files in memory and never runs or stores anything else of them. The limits are those of the desktop app: 40 MiB for the
+package, 64 theme files, 16 MiB for each and 64 MiB for all of them. A pasted or opened theme has at most 16 MiB too.
 
 `tools/themes.mjs` makes `assets/themes.json` from the sources of the desktop app.
 

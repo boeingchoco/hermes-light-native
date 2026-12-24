@@ -31,7 +31,17 @@ impl Theme {
             light: retint(&self.palette(false), accent),
             dark: Some(retint(&self.palette(true), accent)),
             accent_of: Some(self.name.clone()),
+            file: None,
         }
+    }
+
+    /// For a copy of a skin: two profiles can each have a skin of that name, with other colours. `owner` is the one the
+    /// skin belongs to.
+    pub fn owned_by(mut self, owner: &str) -> Theme {
+        if let Some((name, accent)) = self.name.rsplit_once(MARK) {
+            self.name = format!("{name}@{owner}{MARK}{accent}");
+        }
+        self
     }
 
     /// The colour that was picked for this copy. Its palettes hold it only as far as it can be read there.

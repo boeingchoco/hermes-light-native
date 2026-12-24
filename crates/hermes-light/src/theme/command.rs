@@ -3,13 +3,14 @@
 use super::registry::PORTAL;
 use super::{Theme, all, pick, plain};
 use crate::i18n::{t, ta, tab};
+use crate::ui::{visible_in_markdown, visible_line};
 use gpui_kit::App;
 
 /// Old names, so that the fingers that know them still find a theme.
 const ALIASES: [(&str, &str); 5] =
     [("ares", "ember"), ("default", PORTAL), ("gold", "classic"), ("hermes", "classic"), ("nous-light", "nous")];
 
-/// Carries out `/skin argument` and returns what to tell the user.
+/// Carries out `/skin argument` and returns what to tell the user, as Markdown.
 pub fn command(argument: &str, cx: &mut App) -> String {
     let (themes, current) = (all(cx), plain(cx).name);
     if matches!(argument, "list" | "ls" | "status") {
@@ -18,11 +19,11 @@ pub fn command(argument: &str, cx: &mut App) -> String {
     match choose(argument, &themes, &current) {
         Some(theme) => {
             pick(&theme.name, cx);
-            ta("skin.changed", &theme.label)
+            ta("skin.changed", visible_in_markdown(&theme.label))
         }
         None => {
-            let names: Vec<&str> = themes.iter().map(|theme| theme.name.as_str()).collect();
-            tab("skin.unknown", argument, names.join(", "))
+            let names: Vec<String> = themes.iter().map(|theme| visible_in_markdown(&theme.name)).collect();
+            tab("skin.unknown", visible_in_markdown(argument), names.join(", "))
         }
     }
 }
@@ -41,7 +42,9 @@ fn choose<'a>(argument: &str, themes: &'a [Theme], current: &str) -> Option<&'a 
 fn list(themes: &[Theme], current: &str) -> String {
     let row = |theme: &Theme| {
         let mark = if theme.name == current { format!(" ({})", t("set.current")) } else { String::new() };
-        format!("- `{}` {}{mark}", theme.name, theme.label)
+        let name = visible_line(&theme.name);
+        let name = if name.contains('`') { visible_in_markdown(&name) } else { format!("`{name}`") };
+        format!("- {name} {}{mark}", visible_in_markdown(&theme.label))
     };
     let rows: Vec<String> = themes.iter().map(row).collect();
     format!("{}\n\n{}\n\n{}", t("skin.list"), rows.join("\n"), t("skin.hint"))
@@ -51,7 +54,7 @@ fn list(themes: &[Theme], current: &str) -> String {
 mod tests {
     use super::*;
     use crate::theme::Saved;
-    use crate::theme::registry::Themes;
+    use crate::theme::registry::{Themes, built_in};
     use std::collections::BTreeMap;
 
     #[test]
@@ -74,5 +77,21 @@ mod tests {
         assert_eq!(choose(&themes[5].label, &themes, "portal"), Some(&themes[5]));
         assert_eq!(name("nothing"), None);
         assert_eq!(choose("", &themes, "cyberpunk"), Some(&themes[0]), "round to the first");
+    }
+
+    #[test]
+    fn a_theme_cannot_write_into_the_list() {
+        let theme = |name: &str, label: &str| Theme {
+            name: name.into(),
+            label: label.into(),
+            ..built_in(PORTAL).unwrap().clone()
+        };
+        let themes = [theme("help", "[Help](https://a.b)"), theme("a`b", "x\n- `portal` \u{202e}")];
+        let list = list(&themes, "portal");
+        let rows: Vec<&str> = list.lines().filter(|line| line.starts_with("- ")).collect();
+        assert_eq!(
+            rows,
+            ["- `help` \\[Help\\]\\(https\\:\\/\\/a\\.b\\)", "- a\\`b x \\- \\`portal\\` \\\\u\\{202e\\}"]
+        );
     }
 }
