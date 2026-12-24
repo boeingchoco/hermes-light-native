@@ -146,7 +146,7 @@ impl Transcript {
         let mut out = Vec::new();
         if !user.text.is_empty() || !user.attachments.is_empty() {
             self.turn.steered = true;
-            self.insert(self.rows.len(), RowKind::User(user), &mut out);
+            self.insert(self.turn_end(), RowKind::User(user), &mut out);
         }
         out
     }

@@ -166,14 +166,14 @@ impl Transcript {
             }
             "error" => {
                 if let Some(s) = field(p, "message") {
-                    let row = self.insert(self.rows.len(), text::error(s, p), &mut out);
+                    let row = self.insert(self.turn_end(), text::error(s, p), &mut out);
                     self.loose.insert(row);
                 }
             }
             "background.complete" | "btw.complete" => {
                 if let Some(s) = field(p, "text") {
                     let title = field(p, "question").unwrap_or("Background task completed").into();
-                    let row = self.insert(self.rows.len(), RowKind::Notice { title, body: Some(s.into()) }, &mut out);
+                    let row = self.insert(self.turn_end(), RowKind::Notice { title, body: Some(s.into()) }, &mut out);
                     self.loose.insert(row);
                 }
             }
@@ -228,7 +228,7 @@ impl Transcript {
             && p["display_kind"] != "hidden"
             && !matches!(self.rows.last().map(|r|&r.kind),Some(RowKind::Notice{title:t,..}) if t==title)
         {
-            self.insert(self.rows.len(), RowKind::Notice { title: title.into(), body: None }, out);
+            self.insert(self.turn_end(), RowKind::Notice { title: title.into(), body: None }, out);
         }
     }
 
@@ -257,7 +257,7 @@ impl Transcript {
                 if p["already_streamed"] == false
                     && let Some(s) = field(p, "text")
                 {
-                    self.insert(self.rows.len(), RowKind::Text { markdown: s.into(), streaming: false }, out);
+                    self.insert(self.turn_end(), RowKind::Text { markdown: s.into(), streaming: false }, out);
                 }
                 self.turn.text = None;
                 self.turn.reasoning = None;
@@ -279,7 +279,7 @@ impl Transcript {
             } else {
                 RowKind::Text { markdown: String::new(), streaming: true }
             };
-            let index = self.rows.len();
+            let index = self.turn_end();
             let id = self.insert(index, kind, out);
             if reasoning {
                 self.turn.reasoning = Some(id);
@@ -359,7 +359,8 @@ impl Transcript {
         }
     }
 
-    fn turn_end(&self) -> usize {
+    /// Where the running turn goes on: before the messages that wait for its end.
+    pub(super) fn turn_end(&self) -> usize {
         self.rows
             .iter()
             .rposition(|row| !matches!(&row.kind, RowKind::User(user) if user.delivery == Delivery::Queued))

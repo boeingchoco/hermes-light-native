@@ -599,6 +599,36 @@ fn a_queued_message_moves_below_the_turn_it_waited_for() {
 }
 
 #[test]
+fn waiting_messages_stay_below_the_turn_that_runs() {
+    let waiting = |first: &str| {
+        let row = |id: &str, status: &str| json!({"admission_id": id, "input_id": id, "status": status, "text": id});
+        e("session.info", json!({"running": true, "pending": [row("one", first), row("two", "queued")]}))
+    };
+    let mut s = Shadow::default();
+    let words = |s: &Shadow| -> Vec<String> {
+        let word = |r: &Row| match &r.kind {
+            RowKind::User(u) => u.text.clone(),
+            RowKind::Text { markdown, .. } => format!("({markdown})"),
+            other => format!("{:?}", std::mem::discriminant(other)),
+        };
+        s.rows.iter().map(word).collect()
+    };
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    s.apply(&waiting("queued"));
+    s.apply(&e("message.delta", json!({"text": "답"})));
+    let changes = s.transcript.local_steer("방향");
+    s.check(&changes);
+    s.apply(&e("message.interim", json!({"text": "답", "already_streamed": true, "segment": 0})));
+    s.apply(&e("message.delta", json!({"text": "이어서", "segment": 1, "offset": 0})));
+    assert_eq!(words(&s), ["(답)", "방향", "(이어서)", "one", "two"]);
+    s.apply(&e("message.complete", json!({"status": "complete", "outcome": "completed", "text": "이어서"})));
+    s.apply(&waiting("started"));
+    s.apply(&e("message.start", json!({"turn_id": "u"})));
+    s.apply(&e("message.delta", json!({"text": "둘째 답"})));
+    assert_eq!(words(&s), ["(답)", "방향", "(이어서)", "one", "(둘째 답)", "two"]);
+}
+
+#[test]
 fn an_approval_without_a_command_shows_its_description() {
     let mut s = Shadow::default();
     s.apply(&e(

@@ -81,23 +81,23 @@ impl Transcript {
                 self.turn.admission = Some(a.into());
             }
             if let Some(index) = self.find_user(id) {
-                let last = index + 1 == self.rows.len();
-                if let RowKind::User(user) = &mut self.rows[index].kind
-                    && (user.delivery != delivery || user.steer != steer)
-                {
-                    // The running turn wrote more rows after this one was queued.
-                    let late = user.delivery == Delivery::Queued && delivery == Delivery::Sent && !steer && !last;
-                    user.delivery = delivery;
-                    user.steer = steer;
-                    if late {
-                        let row = self.rows.remove(index);
-                        out.push(Change::Remove { index, count: 1 });
-                        out.push(Change::Insert { index: self.rows.len(), count: 1 });
-                        self.rows.push(row);
-                        self.index_from(index);
-                    } else {
-                        out.push(Change::Update { index });
-                    }
+                let RowKind::User(user) = &mut self.rows[index].kind else { continue };
+                if user.delivery == delivery && user.steer == steer {
+                    continue;
+                }
+                let begins = user.delivery == Delivery::Queued && delivery == Delivery::Sent && !steer;
+                user.delivery = delivery;
+                user.steer = steer;
+                // The turn that ran until now may have written rows below this one.
+                let last = self.turn_end().saturating_sub(1);
+                if begins && index < last {
+                    let row = self.rows.remove(index);
+                    self.rows.insert(last, row);
+                    self.index_from(index);
+                    out.push(Change::Remove { index, count: 1 });
+                    out.push(Change::Insert { index: last, count: 1 });
+                } else {
+                    out.push(Change::Update { index });
                 }
             } else if let Some(body) = r["text"].as_str() {
                 let mut user = text::user(body, Some(id), vec![], steer);
