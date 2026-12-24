@@ -2,11 +2,12 @@
 
 use crate::{
     i18n::{t, ta},
+    ime,
     theme::Tokens,
     ui::{self, icon, icon_button, quiet_button},
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Sizable as _, Size, WindowExt as _, notification::Notification};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -130,6 +131,7 @@ impl Composer {
     }
 
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        ime::cancel(window);
         self.input.update(cx, |input, cx| {
             input.set_value(text.to_owned(), window, cx);
             input.set_selected_range(text.len()..text.len(), cx);
@@ -197,10 +199,6 @@ impl Composer {
     }
 
     fn enter(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // The composing syllable is not part of the text yet.
-        if self.input.read(cx).is_composing() {
-            return;
-        }
         let menu = self.suggestions(cx);
         if let Some(command) = menu.get(self.selected) {
             let command = command.clone();
@@ -498,6 +496,7 @@ impl Render for Composer {
             .border_1()
             .border_color(if focused { tk.line_field } else { tk.line })
             .capture_key_down(cx.listener(Self::key))
+            .capture_action(cx.listener(|this, _: &Enter, window, cx| ime::settle(&this.input, window, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.add_paths(paths.paths().to_vec(), window, cx);
             }))

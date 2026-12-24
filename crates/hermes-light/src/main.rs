@@ -7,6 +7,7 @@ mod composer;
 mod connect;
 mod dialogs;
 mod i18n;
+mod ime;
 mod log_file;
 mod model_menu;
 mod prefs;
@@ -44,6 +45,7 @@ struct Root {
     screen: Screen,
     /// Unsent messages and files by connection, while its workspace is closed.
     unsent: HashMap<String, Vec<Unsent>>,
+    focus: ime::FocusWatch,
     _screen: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -74,7 +76,14 @@ impl Root {
                 }
             }),
         ];
-        Self { store, screen, unsent: HashMap::new(), _screen: subscription, _subscriptions: subscriptions }
+        Self {
+            store,
+            screen,
+            unsent: HashMap::new(),
+            focus: ime::FocusWatch::default(),
+            _screen: subscription,
+            _subscriptions: subscriptions,
+        }
     }
 
     fn connect(
@@ -131,7 +140,8 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focus.check(window, cx);
         div()
             .size_full()
             .font_family(theme::FONT)
