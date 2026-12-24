@@ -286,7 +286,7 @@ impl Chat {
                         .children(question.choices.iter().enumerate().map(|(c, choice)| {
                             let on = ui.chosen[n].contains(choice);
                             let (label, note) = match choice.strip_suffix(" (Recommended)") {
-                                Some(label) => (label, Some("Recommended")),
+                                Some(label) => (label, Some(t("clarify.recommended"))),
                                 None => (choice.as_str(), None),
                             };
                             let (id, choice, multiple) = (id.to_owned(), choice.clone(), question.multiple);
