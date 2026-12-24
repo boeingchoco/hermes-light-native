@@ -5,7 +5,8 @@
     cargo test --workspace
 
 `crates/hermes-client/tests/transcript_replay.rs` feeds recorded gateway traffic (`tests/fixtures/*.jsonl`) through the
-transcript. The names in the recordings are made up. Tests named `live_*` skip themselves without a server.
+transcript. The names in the recordings are made up. `tests/connection.rs` plays a gateway frame by frame (`tests/gateway`),
+so that races around a reconnect happen in every run. Tests named `live_*` skip themselves without a server.
 
 ## Against a real gateway
 
