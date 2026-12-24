@@ -60,3 +60,6 @@ For navigation checks, put the Board fixture at `board/plugin.js`. Enable it in 
 `cards` with Ctrl+Shift+J, open the result and try the pane and workspace. Ping should show Connected
 on a test gateway. Rejected call should show cli.exec in the view and the list of unavailable features.
 Choose Board Ocean in Settings. Turn off Board and check that its theme, sidebar entry and commands disappear.
+
+Enable the Writer fixture. Click Draft, then Insert. Check the two paragraphs. Request send must show only
+“Only this text”. Cancel and check the editor again. Neither paragraph should be lost or sent.

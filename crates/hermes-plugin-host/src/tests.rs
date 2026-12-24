@@ -225,3 +225,19 @@ fn form_and_sdk_controls_dispatch_to_their_handlers() {
     }
     assert_eq!(frame.storage.unwrap()["choice"], "second");
 }
+
+#[test]
+fn composer_calls_are_explicit_and_have_no_read_channel() {
+    let engine = Engine::new(include_str!("../fixtures/writer.js"), r#"{"id":"writer"}"#).unwrap();
+    let frame = Frame::parse(engine.step("{}").unwrap().as_bytes()).unwrap();
+    assert!(frame.calls.is_empty());
+    let root = frame.tree.unwrap();
+    for (label, verb) in
+        [("Draft", "setDraft"), ("Insert", "insertText"), ("Focus", "focus"), ("Request send", "submit")]
+    {
+        let id = find(&root, "button", label).unwrap().id;
+        let next = Frame::parse(engine.step(&json!({"kind":"click","id":id}).to_string()).unwrap().as_bytes()).unwrap();
+        assert_eq!(next.calls.len(), 1);
+        assert_eq!(next.calls[0].args["verb"], verb);
+    }
+}

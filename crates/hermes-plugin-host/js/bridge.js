@@ -40,6 +40,14 @@ export function bridge(missing) {
      try{f({type,payload:{}})}catch{missing('onEvent('+type+')')}
    }
  }
+ const write=(verb,target,text,mode)=>call('composer',{verb,target,text,mode},true).catch(()=>false)
+ const composer={
+   getDraft:async()=>{missing('composer.getDraft');return null},
+   setDraft:(target,text)=>write('setDraft',target,text),
+   insertText:(target,text,options)=>write('insertText',target,text,options?.mode),
+   focus:(target=null)=>write('focus',target),
+   submit:(target,text)=>write('submit',target,text)
+ }
  const notify=o=>call('notify',{text:typeof o==='string'?o:o?.message??o?.body??o?.title})
  return {
    reply,signal,call,
@@ -48,7 +56,7 @@ export function bridge(missing) {
    ctx:{onEvent,rest:(path,options={})=>call('rest',{path,options})},
    os:{notify,openExternal:url=>call('openExternal',{url},true),writeClipboard:text=>call('writeClipboard',{text},true)},
    host:{
-     notify,notifyError:e=>notify(String(e?.message??e)),onEvent,
+     composer,notify,notifyError:e=>notify(String(e?.message??e)),onEvent,
      request:(method,params={})=>call('request',{method,params}),
      requestProfile:(target,method,params={})=>call('requestProfile',{target,method,params})
    }

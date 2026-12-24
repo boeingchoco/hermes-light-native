@@ -250,6 +250,7 @@ struct Span {
 }
 
 pub struct Chat {
+    screens: Entity<crate::plugin_screens::Screens>,
     pub key: Option<SessionKey>,
     pub profile: String,
     pub(crate) read_only: bool,
@@ -323,6 +324,7 @@ impl EventEmitter<ChatEvent> for Chat {}
 
 impl Chat {
     pub fn new(
+        screens: Entity<crate::plugin_screens::Screens>,
         server: Entity<Server>,
         profile: String,
         key: Option<SessionKey>,
@@ -339,6 +341,11 @@ impl Chat {
         let scroller = cx.new(|cx| MessageScrollerState::new(1, cx));
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, Self::on_composer),
+            cx.observe(&screens, |this, _, cx| {
+                if this.visible {
+                    cx.notify()
+                }
+            }),
             cx.observe(&server, |this, _, cx| this.sync_composer(cx)),
             cx.observe_global_in::<Spoken>(window, |this, window, cx| {
                 let ask = ta("composer.ask", this.server.read(cx).agent_name(&this.profile));
@@ -347,6 +354,7 @@ impl Chat {
             cx.on_release(|this, cx| this.flush_draft(cx)),
         ];
         let mut this = Self {
+            screens,
             phase: if key.is_some() { Phase::Loading } else { Phase::New },
             key,
             creating: NewSession::new(profile.clone()),
@@ -1224,6 +1232,17 @@ impl Chat {
             ComposerEvent::Changed => self.save_draft(cx),
             ComposerEvent::Recall => self.recall(window, cx),
         }
+    }
+
+    /// An approved plugin sends exactly the displayed message. Never take the
+    /// editor contents, run a local command or interrupt a running turn.
+    pub(crate) fn send_plugin(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.read_only || !self.visible || self.loading || !self.transcript.prompts().is_empty() {
+            return false;
+        }
+        let mode = if self.running() { Mode::Queue } else { Mode::Now };
+        self.send(Outgoing::text(text, mode), window, cx);
+        true
     }
 
     fn submit(
@@ -2577,7 +2596,11 @@ impl Render for Chat {
                                     .child(t("thread.read_only")),
                             )
                         })
-                        .when(!self.read_only, |d| d.child(self.composer.clone()))
+                        .when(!self.read_only, |d| {
+                            d.children(self.screens.update(cx, |s, cx| s.strip("composer.top", window, cx)))
+                                .child(self.composer.clone())
+                                .children(self.screens.update(cx, |s, cx| s.strip("composer.bottom", window, cx)))
+                        })
                         .when_some(self.menu.as_ref().map(|m| m.0.clone()), |d, menu| {
                             d.child(
                                 deferred(div().absolute().right_4().bottom(px(76.)).occlude().child(menu))

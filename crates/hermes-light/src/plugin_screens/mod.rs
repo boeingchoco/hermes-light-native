@@ -1,6 +1,7 @@
 //! The workspace owns the workers and all callbacks. Dropping a row cancels
 //! its receiver so the next owner cannot inherit an event or a late reply.
 mod bridge;
+mod composer;
 mod policy;
 mod surfaces;
 pub(crate) use bridge::{Action, Kind};

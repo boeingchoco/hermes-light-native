@@ -140,3 +140,8 @@ shows the browser address. Notifications stay in the window. Worker generations 
 The window keeps routes separate from the active chat. Panes, workspaces and popovers share a closable sheet.
 Ctrl+Shift+J searches commands. Plugins may use Ctrl+Alt+letter outside composition. Theme contributions go
 through the same registry as other themes and are removed when a worker stops.
+
+The two composer strips share the same worker. Draft reads always return null. A write requires a fresh click,
+a matching visible editor and no active input composition. Submit returns a promise for the native decision.
+The window rechecks the worker and chat before sending exactly the displayed text. It takes no local attachments,
+never interprets a slash command and queues behind a running turn.

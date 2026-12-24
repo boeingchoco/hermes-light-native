@@ -117,7 +117,7 @@ impl Workspace {
         let sidebar = cx.new(|cx| Sidebar::new(server.clone(), profile.clone(), window, cx));
         let plugins = cx.new(|_| PluginStore::new(server.clone(), profile.clone()));
         let key = last_chat.map(|id| SessionKey { profile: profile.clone(), id });
-        let active = cx.new(|cx| Chat::new(server.clone(), profile, key.clone(), false, window, cx));
+        let active = cx.new(|cx| Chat::new(screens.clone(), server.clone(), profile, key.clone(), false, window, cx));
         sidebar.update(cx, |sidebar, cx| sidebar.set_active(key, cx));
         let subscriptions = vec![
             cx.subscribe_in(&screens, window, Self::on_plugin),
@@ -267,7 +267,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Entity<Chat> {
         let server = self.server.clone();
-        let chat = cx.new(|cx| Chat::new(server, profile, key, read_only, window, cx));
+        let chat = cx.new(|cx| Chat::new(self.screens.clone(), server, profile, key, read_only, window, cx));
         self.heard.insert(chat.entity_id(), cx.subscribe_in(&chat, window, Self::on_chat));
         chat
     }
@@ -737,6 +737,57 @@ impl Workspace {
             return;
         }
         match &action.kind {
+            Kind::Composer(request) => {
+                let dialog = window.has_active_dialog(cx);
+                let chat = self.active.read(cx);
+                let key = chat.key.clone();
+                let composer = chat.composer.clone();
+                let allowed = self.page.is_none()
+                    && !dialog
+                    && !chat.read_only
+                    && request.matches(key.as_ref().map(|k| k.id.as_str()))
+                    && !composer.read(cx).input.read(cx).is_composing();
+                if !allowed {
+                    screens.update(cx, |s, _| s.respond(i, generation, id, Some(json!(false))));
+                } else if let Some(text) = request.submit() {
+                    let text = text.to_owned();
+                    let workspace = cx.entity().downgrade();
+                    let chat = self.active.downgrade();
+                    let screens = screens.downgrade();
+                    crate::dialogs::plugin_question(
+                        ta("screen.submit", &action.name),
+                        text.clone(),
+                        t("composer.send"),
+                        window,
+                        cx,
+                        move |yes, window, cx| {
+                            let Some(screens) = screens.upgrade() else { return };
+                            let send = yes
+                                && screens.read(cx).alive(i, generation)
+                                && workspace.upgrade().is_some_and(|ws| {
+                                    let ws = ws.read(cx);
+                                    ws.page.is_none() && ws.active.downgrade() == chat && ws.active.read(cx).key == key
+                                })
+                                && chat
+                                    .update(cx, |chat, cx| chat.send_plugin(text.clone(), window, cx))
+                                    .unwrap_or(false);
+                            screens.update(cx, |s, _| s.respond(i, generation, id, Some(json!(send))));
+                        },
+                    );
+                } else {
+                    let applied = composer.update(cx, |c, cx| {
+                        if let Some(text) = request.edit(&c.text(cx)) {
+                            if text.len() > 65536 {
+                                return false;
+                            }
+                            c.set_text(&text, window, cx);
+                        }
+                        c.focus(window, cx);
+                        true
+                    });
+                    screens.update(cx, |s, _| s.respond(i, generation, id, Some(json!(applied))));
+                }
+            }
             Kind::Notify(text) => {
                 window.push_notification(Notification::info(format!("{} · {}", action.name, text)), cx);
             }

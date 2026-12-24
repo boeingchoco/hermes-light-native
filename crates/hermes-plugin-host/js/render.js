@@ -172,7 +172,7 @@ function paint() {
      onClick=()=>revealPane(c.id)
    }else if(area==='sidebar.nav'){
      onClick??=()=>navigate(data.path)
-   }else if(!['palette','keybinds','settings.plugins','statusBar.right','statusBar.left','titleBar.center','titleBar.left','titleBar.right'].includes(area)){
+   }else if(!['composer.top','composer.bottom','palette','keybinds','settings.plugins','statusBar.right','statusBar.left','titleBar.center','titleBar.left','titleBar.right'].includes(area)){
      missing(area)
      continue
    }
@@ -257,6 +257,7 @@ function createBudgetedLoop(fn,{fps=10,idleWhen=no}={}){
  return {wake,dispose:()=>clearTimeout(token)}
 }
 const sdk={host,
+ COMPOSER_AREAS:{top:'composer.top',bottom:'composer.bottom'},
  THEMES_AREA:"themes",ROUTES_AREA:'routes',SIDEBAR_NAV_AREA:'sidebar.nav',PALETTE_AREA:'palette',KEYBINDS_AREA:'keybinds',PANES_AREA:'panes',
  writeClipboardText:api.os.writeClipboard,openExternalLink:api.os.openExternal,
  atom,computed,useValue,useQuery,useMutation,useQueryClient,queryClient,icons,createBudgetedLoop,

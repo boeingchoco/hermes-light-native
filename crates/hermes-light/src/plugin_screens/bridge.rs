@@ -13,6 +13,7 @@ pub(crate) struct Action {
 }
 
 pub(crate) enum Kind {
+    Composer(composer::Request),
     Notify(String),
     External(String),
 }
@@ -50,6 +51,12 @@ impl Screens {
             return;
         }
         match op.as_str() {
+            "composer" if self.route.is_none() && policy::take_click(click) => {
+                if let Some(request) = composer::Request::parse(&args) {
+                    cx.emit(action(Kind::Composer(request)));
+                    return;
+                }
+            }
             "openExternal" if policy::take_click(click) => {
                 if let Some(url) = args["url"].as_str().and_then(policy::external) {
                     cx.emit(action(Kind::External(url)));

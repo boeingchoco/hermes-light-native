@@ -2435,6 +2435,10 @@
   "Find a command",
   "명령 찾기"
  ],
+ "screen.submit": [
+  "Send this message from {A} to this chat?",
+  "{A}에서 요청한 이 메시지를 현재 채팅에 보낼까요?"
+ ],
  "screen.open_link": [
   "Open a link from {A}?",
   "{A}에서 보낸 링크를 열까요?"
