@@ -21,6 +21,10 @@ use serde_json::Value;
 pub(super) fn prop<'a>(n: &'a Node, key: &str) -> &'a str {
     n.props.get(key).and_then(Value::as_str).unwrap_or_default()
 }
+/// The title of a surface for a place that belongs to the window.
+pub(super) fn title(n: &Node) -> String {
+    ui::visible_line(prop(n, "title"))
+}
 pub(super) fn flag(n: &Node, key: &str) -> bool {
     n.props.get(key).is_some_and(|v| v == true)
 }
@@ -349,7 +353,7 @@ impl Screens {
             "fault" => {
                 let id = n.id;
                 let retry = cx.listener(move |s, _: &ClickEvent, _, _| s.rows[i].send(Event::Click { id, count: 1 }));
-                let why = prop(n, "title").to_owned();
+                let why = ui::visible_text(prop(n, "title"));
                 let label = ta("screen.fault", &self.rows[i].item.name);
                 if around.strip {
                     // One word in the strip. The rest is under the pointer, and a click tries again.

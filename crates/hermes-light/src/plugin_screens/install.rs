@@ -48,7 +48,10 @@ impl Screens {
                 let Some(name) = name else {
                     let plain = |id: &String| id.len() <= 96 && id.bytes().all(|b| b.is_ascii_graphic());
                     let id = info.id.filter(plain).unwrap_or(pin.name);
-                    window.push_notification(Notification::error(ta("screen.name_refused", id)).autohide(false), cx);
+                    window.push_notification(
+                        Notification::error(ta("screen.name_refused", visible_line(&id))).autohide(false),
+                        cx,
+                    );
                     return;
                 };
                 let declared = match info.capabilities {
@@ -76,7 +79,7 @@ impl Screens {
                 );
                 let this = this.clone();
                 dialogs::plugin_question(
-                    ta("screen.review", &pin.name),
+                    ta("screen.review", visible_line(&pin.name)),
                     detail,
                     None,
                     t("screen.install"),

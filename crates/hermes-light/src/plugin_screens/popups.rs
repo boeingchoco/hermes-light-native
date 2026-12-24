@@ -1,7 +1,7 @@
 //! Menus, cards and dialogs of plugins. They lie over the window only after a click of the user, never over a
 //! question of the app, and always carry the name of their owner and a way out.
 use super::{
-    draw::{Around, prop, scene},
+    draw::{self, Around, prop, scene},
     kept::Popup,
     *,
 };
@@ -31,7 +31,7 @@ impl Screens {
         let inner = Around::new(window, cx);
         let body = self.contents(i, n, &style, inner, window, cx);
         let owner = self.rows[i].item.name.clone();
-        let title = prop(n, "title").to_owned();
+        let title = draw::title(n);
         let head = h_flex()
             .gap_2()
             .text_size(rems(0.6875))
@@ -224,10 +224,10 @@ pub(super) fn remarks(row: &Row) -> Vec<String> {
         all.push(t("screen.silent").to_owned());
     }
     if !row.missing.is_empty() {
-        all.push(ta("screen.denied", row.missing.join(", ")));
+        all.push(ta("screen.denied", visible_text(&row.missing.join(", "))));
     }
     if !row.errors.is_empty() {
-        all.push(ta("screen.faults", row.errors.join("\n")));
+        all.push(ta("screen.faults", visible_text(&row.errors.join("\n"))));
     }
     all
 }

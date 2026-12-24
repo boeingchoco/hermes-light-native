@@ -871,7 +871,8 @@ impl Workspace {
                 screens.update(cx, |s, _| s.respond(i, generation, id, Some(json!(true))));
             }
             Kind::Notify(text) => {
-                window.push_notification(Notification::info(format!("{} · {}", action.name, text)), cx);
+                window
+                    .push_notification(Notification::info(format!("{} · {}", action.name, ui::visible_text(text))), cx);
             }
             Kind::External(address) | Kind::Link(address) => {
                 let waits = matches!(action.kind, Kind::External(_));

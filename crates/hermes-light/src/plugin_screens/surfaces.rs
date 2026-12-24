@@ -1,6 +1,6 @@
 //! The large surfaces: pages in the middle, panes at the side, entries of the sidebar, and the list of commands.
 use super::{
-    draw::{Around, flag, prop},
+    draw::{Around, flag, prop, title},
     icons::glyph,
     policy::Open,
     style::Style,
@@ -100,7 +100,7 @@ impl Screens {
             .rounded(px(6.))
             .cursor_pointer()
             .hover(move |d| d.bg(tk.hover))
-            .child(div().min_w_0().truncate().child(prop(n, "title").to_owned()))
+            .child(div().min_w_0().truncate().child(title(n)))
             .child(
                 div()
                     .min_w_0()
@@ -129,7 +129,7 @@ impl Screens {
         for (i, row) in self.rows.iter().enumerate() {
             for n in row.surfaces().filter(|n| prop(n, "area") == "sidebar.nav") {
                 let id = n.id;
-                let title = SharedString::from(prop(n, "title").to_owned());
+                let title = SharedString::from(title(n));
                 let owner = SharedString::from(row.item.name.clone());
                 let shape = glyph(prop(n, "icon")).unwrap_or(IconName::Puzzle);
                 let open = flag(n, "selected") && self.route.is_some_and(|open| open.row == i);
@@ -260,7 +260,7 @@ impl Screens {
         let root = row.root.clone()?;
         let owner = row.item.name.clone();
         let n = root.children.iter().find(|n| n.id == open.node)?;
-        let title = Some(prop(n, "title")).filter(|s| !s.is_empty()).unwrap_or(&owner).to_owned();
+        let title = Some(title(n)).filter(|s| !s.is_empty()).unwrap_or_else(|| owner.clone());
         let around = Around::new(window, cx);
         let mut style = Style::default().size_full().px(rems(edge)).pb(rems(edge));
         style.scroll = [false, true];
@@ -272,7 +272,7 @@ impl Screens {
     pub(crate) fn title(&self) -> Option<String> {
         let open = self.route?;
         let n = self.rows.get(open.row)?.surfaces().find(|n| n.id == open.node)?;
-        Some(prop(n, "title").to_owned())
+        Some(title(n))
     }
 
     pub(crate) fn center(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {

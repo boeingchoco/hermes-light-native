@@ -27,7 +27,7 @@ use crate::{
     prefs::Env,
     server::Server,
     theme::Tokens,
-    ui::quiet_button,
+    ui::{quiet_button, visible_line, visible_text},
 };
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{Sizable as _, h_flex, input::InputState, switch::Switch, v_flex};
@@ -521,7 +521,7 @@ impl Screens {
         }
         if row.stopped {
             // The last frame of a plugin that ended says why.
-            let why = row.errors.last().cloned().unwrap_or_default();
+            let why = row.errors.last().map(|why| visible_text(why)).unwrap_or_default();
             let why = div().text_xs().text_color(tk.text_soft2).child(why);
             return card
                 .child(
@@ -552,7 +552,7 @@ impl Screens {
             card = card.child(h_flex().gap_1().flex_wrap().children(pages.iter().map(|n| {
                 let page = n.id;
                 quiet_button(("screen-page", i * 100000 + page as usize), cx)
-                    .label(draw::prop(n, "title").to_owned())
+                    .label(draw::title(n))
                     .when(page == id, |b| b.primary())
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.rows[i].page = Some(page);
