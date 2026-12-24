@@ -169,6 +169,17 @@ impl Store {
         });
     }
 
+    /// Before the app ends: a renewed sign-in that still waits gets its last chance.
+    pub fn flush(&self) {
+        let mut list = self.list.lock();
+        if list.unsaved {
+            match self.write(&list.file) {
+                Ok(()) => list.unsaved = false,
+                Err(error) => log::warn!("the refreshed sign-in is lost: {error}"),
+            }
+        }
+    }
+
     pub fn remove(&self, id: &str) -> Result<()> {
         self.edit(|file| {
             file.connections.retain(|c| c.id != id);
@@ -212,7 +223,7 @@ pub fn replace(temp: &Path, path: &Path) -> io::Result<()> {
 
 /// Tries for half a second. A virus scanner or a backup opens a file right after it was written, and until it is
 /// done Windows refuses to write or replace it.
-fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub fn patiently<T>(mut work: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     let mut pauses = [10, 30, 60, 100, 300].into_iter();
     loop {
         let result = work();
@@ -593,12 +604,18 @@ mod tests {
         assert!(store.renew(&server.id, &login(), &second).is_err());
         assert!(store.renew(&server.id, &second, &third).is_err());
         server.credential = third.clone();
-        assert_eq!(store.list(), [server], "the app goes on with the newest one");
+        assert_eq!(store.list(), [server.clone()], "the app goes on with the newest one");
         assert_eq!(on_disk(), login());
 
         fs::remove_dir(folder.0.join("connections.tmp")).unwrap();
+        store.flush();
+        assert_eq!(on_disk(), third, "the app may end now");
+
+        fs::create_dir(folder.0.join("connections.tmp")).unwrap();
+        assert!(store.renew(&server.id, &third, &second).is_err());
+        fs::remove_dir(folder.0.join("connections.tmp")).unwrap();
         let end = std::time::Instant::now() + Duration::from_secs(10);
-        while on_disk() != third {
+        while on_disk() != second {
             assert!(std::time::Instant::now() < end, "it was never written");
             std::thread::sleep(Duration::from_millis(10));
         }

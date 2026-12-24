@@ -440,7 +440,9 @@ impl Client {
         text: &str,
     ) -> Result<Receipt> {
         let params = json!({"admission_id": admission_id, "submission_id": submission_id, "text": text});
-        self.queue_call("prompt.replace_queued", key, params).await
+        // A second try with this submission id gets the same answer.
+        let params = with_session(with_profile(params, key), key);
+        Ok(to_receipt(&self.persistent("prompt.replace_queued", params, USUAL * 2).await?))
     }
 
     /// Hands a waiting prompt to the running turn.

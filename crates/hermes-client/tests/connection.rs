@@ -640,6 +640,23 @@ async fn a_message_is_repeated_while_the_gateway_restarts() {
 }
 
 #[tokio::test]
+async fn a_change_of_a_waiting_message_is_repeated_after_a_reconnect() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events, mut socket) = chat_open(&mut gateway).await;
+    let sent = tokio::spawn(async move { client.replace_queued(&key("chat"), "a-1", "s-2", "better words").await });
+    let first = socket.request("prompt.replace_queued").await;
+    cut(socket, &mut events).await;
+
+    let mut socket = gateway.connected().await;
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, snapshot("chat", 5)).await;
+    let second = socket.request("prompt.replace_queued").await;
+    assert_eq!(first["params"], second["params"], "the server knows it by its submission id");
+    socket.answer(&second, json!({"admission_id": "a-2", "status": "queued"})).await;
+    assert_eq!(done(sent).await.unwrap().admission_id, "a-2");
+}
+
+#[tokio::test]
 async fn a_pasted_picture_is_read_from_a_server_that_locks_its_files() {
     let gateway = Gateway::with_rest(|request, _| match request {
         "GET /api/fs/read-data-url?path=%2Fcache%2Fa%2Epng&profile=work" => {
