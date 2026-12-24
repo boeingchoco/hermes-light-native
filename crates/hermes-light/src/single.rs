@@ -1,10 +1,10 @@
 //! One running copy per Windows user and data folder: a second start brings the first window to the front.
 use std::path::Path;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use windows::Win32::Foundation::{
-    CloseHandle, E_ACCESSDENIED, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, WAIT_OBJECT_0,
+use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{
+    CreateEventW, CreateMutexW, INFINITE, ResetEvent, SetEvent, WaitForMultipleObjects,
 };
-use windows::Win32::System::Threading::{CreateEventW, INFINITE, ResetEvent, SetEvent, WaitForSingleObject};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
 use windows::core::{HSTRING, Result};
 
@@ -23,7 +23,9 @@ pub enum Claim {
 /// What later starts ask of this copy.
 pub struct Requests {
     asked: UnboundedReceiver<()>,
-    shown: Option<Event>,
+    shown: Option<Named>,
+    /// Kept for as long as this copy runs.
+    _running: Option<Named>,
 }
 
 impl Requests {
@@ -41,73 +43,77 @@ impl Requests {
 }
 
 pub fn claim(dir: &Path) -> Claim {
-    let name = name(dir);
+    let (running, show, shown) = match open(&name(dir)) {
+        Ok(handles) => handles,
+        Err(error) if error.code() == E_ACCESSDENIED => return Claim::Stuck,
+        // Better two copies than none.
+        Err(_) => return Claim::First(Requests { asked: unbounded_channel().1, shown: None, _running: None }),
+    };
+    if wait([&running], 0).is_some() {
+        return Claim::First(listen(running, show, shown));
+    }
     for _ in 0..TRIES {
-        let (show, shown, first) = match open(&name) {
-            Ok(events) => events,
-            Err(error) if error.code() == E_ACCESSDENIED => return Claim::Stuck,
-            // Better two copies than none.
-            Err(_) => return Claim::First(Requests { asked: unbounded_channel().1, shown: None }),
-        };
-        if first {
-            return Claim::First(listen(show, shown));
-        }
         shown.reset();
         // SAFETY: no pointers are involved.
         let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
         show.set();
-        if shown.wait(1000) {
-            return Claim::Shown;
+        match wait([&running, &shown], 1000) {
+            // It was about to end. Of several starts that wait, only one gets its place.
+            Some(0) => return Claim::First(listen(running, show, shown)),
+            Some(_) => return Claim::Shown,
+            // It may be about to start.
+            None => {}
         }
-        // It may be about to start or to end. The names disappear with the last handle, so ours must not stay open.
     }
     Claim::Stuck
 }
 
-/// The event that asks for the window, the one that answers, and whether no other copy had them.
-fn open(name: &str) -> Result<(Event, Event, bool)> {
-    let (show, first) = Event::open(&format!("Local\\{name}.Show"))?;
-    let (shown, _) = Event::open(&format!("Local\\{name}.Shown"))?;
-    Ok((show, shown, first))
+/// The mutex that the running copy owns, the event that asks for its window, and the one that answers.
+fn open(name: &str) -> Result<(Named, Named, Named)> {
+    let name = |what: &str| HSTRING::from(format!("Local\\{name}.{what}"));
+    // SAFETY: the names outlive the calls. The events fall back after they woke one waiter.
+    unsafe {
+        Ok((
+            Named(CreateMutexW(None, false, &name("Running"))?),
+            Named(CreateEventW(None, false, false, &name("Show"))?),
+            Named(CreateEventW(None, false, false, &name("Shown"))?),
+        ))
+    }
 }
 
-fn listen(show: Event, shown: Event) -> Requests {
+fn listen(running: Named, show: Named, shown: Named) -> Requests {
     let (tx, asked) = unbounded_channel();
     let _ = std::thread::Builder::new()
         .name("show".into())
-        .spawn(move || while show.wait(INFINITE) && tx.send(()).is_ok() {});
-    Requests { asked, shown: Some(shown) }
+        .spawn(move || while wait([&show], INFINITE).is_some() && tx.send(()).is_ok() {});
+    Requests { asked, shown: Some(shown), _running: Some(running) }
 }
 
-/// Copies with their own data folder may run beside each other.
+/// Copies with different data folders may run beside each other.
 fn name(dir: &Path) -> String {
     use std::hash::{Hash as _, Hasher as _};
-    if std::env::var_os("HERMES_LIGHT_DATA").is_none_or(|dir| dir.is_empty()) {
-        return "HermesLightNative".into();
-    }
     let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_owned());
     let mut hasher = std::hash::DefaultHasher::new();
     dir.to_string_lossy().to_lowercase().hash(&mut hasher);
     format!("HermesLightNative.{:016x}", hasher.finish())
 }
 
-/// A named event that falls back after it woke one waiter.
-struct Event(HANDLE);
+/// The first of the handles that is free, if one is in time. A mutex is then owned by this thread, also when its last
+/// owner ended without a word.
+fn wait<const N: usize>(handles: [&Named; N], milliseconds: u32) -> Option<usize> {
+    let handles = handles.map(|handle| handle.0);
+    // SAFETY: the handles are open.
+    let result = unsafe { WaitForMultipleObjects(&handles, false, milliseconds) };
+    (0..N).find(|ix| [WAIT_OBJECT_0.0, WAIT_ABANDONED.0].contains(&(result.0.wrapping_sub(*ix as u32))))
+}
+
+/// An event or a mutex that all copies know by its name.
+struct Named(HANDLE);
 
 // SAFETY: the handle belongs to the process, not to a thread.
-unsafe impl Send for Event {}
+unsafe impl Send for Named {}
 
-impl Event {
-    /// Also tells whether the event is new.
-    fn open(name: &str) -> Result<(Event, bool)> {
-        // SAFETY: the name outlives the call, and nothing comes between it and the question for its result.
-        unsafe {
-            let event = Event(CreateEventW(None, false, false, &HSTRING::from(name))?);
-            let new = GetLastError() != ERROR_ALREADY_EXISTS;
-            Ok((event, new))
-        }
-    }
-
+impl Named {
     fn set(&self) {
         // SAFETY: the handle is open.
         let _ = unsafe { SetEvent(self.0) };
@@ -117,14 +123,9 @@ impl Event {
         // SAFETY: as above.
         let _ = unsafe { ResetEvent(self.0) };
     }
-
-    fn wait(&self, milliseconds: u32) -> bool {
-        // SAFETY: as above.
-        unsafe { WaitForSingleObject(self.0, milliseconds) == WAIT_OBJECT_0 }
-    }
 }
 
-impl Drop for Event {
+impl Drop for Named {
     fn drop(&mut self) {
         // SAFETY: nothing uses the handle after this.
         let _ = unsafe { CloseHandle(self.0) };
