@@ -83,6 +83,11 @@ pub struct Unsent {
 }
 
 impl Unsent {
+    /// The settings keep the words, but not the files.
+    pub fn needs_window(&self) -> bool {
+        !self.files.is_empty() || self.outbox.iter().any(Outgoing::needs_window)
+    }
+
     /// Names the chat that the server has not made yet.
     pub fn request(&self) -> Option<&str> {
         self.creating.as_ref().map(|new| new.request_id.as_str())
@@ -625,6 +630,11 @@ impl Chat {
     /// Closing this chat now would lose something that exists nowhere else.
     pub fn must_stay(&self, cx: &App) -> bool {
         self.running() || self.rewinding > 0 || !self.outbox.is_empty() || self.composer.read(cx).has_files()
+    }
+
+    /// Closing the window now would lose files. Words are in the settings.
+    pub fn needs_window(&self, cx: &App) -> bool {
+        self.composer.read(cx).has_files() || self.outbox.iter().any(Outgoing::needs_window)
     }
 
     /// Hands over what would be lost with this view.

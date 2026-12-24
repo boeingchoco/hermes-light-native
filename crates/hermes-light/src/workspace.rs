@@ -137,6 +137,11 @@ impl Workspace {
         self.chats.iter().filter_map(|chat| chat.update(cx, |chat, cx| chat.take_unsent(cx))).collect()
     }
 
+    /// Closing the window now would lose files.
+    pub fn needs_window(&self, cx: &App) -> bool {
+        self.chats.iter().any(|chat| chat.read(cx).needs_window(cx))
+    }
+
     fn give_unsent(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
         let same = |chat: &&Entity<Chat>| {
             let chat = chat.read(cx);

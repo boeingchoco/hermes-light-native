@@ -111,6 +111,11 @@ impl Outgoing {
         Ok(attachments)
     }
 
+    /// The settings cannot bring all of it back.
+    pub fn needs_window(&self) -> bool {
+        self.to_keep().lost.len() > self.message.lost.len()
+    }
+
     /// The form for the settings. A file is in it only by the place it has on the server.
     fn to_keep(&self) -> Message {
         let mut message = self.message.clone();

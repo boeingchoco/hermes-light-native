@@ -1011,6 +1011,18 @@
   "Could not attach {A}",
   "{A} 파일을 첨부하지 못했어요"
  ],
+ "attach.close_title": [
+  "Close without sending?",
+  "보내지 않고 닫을까요?"
+ ],
+ "attach.close_text": [
+  "Attached files that are not sent yet are lost when the window closes. Your text is kept.",
+  "아직 보내지 않은 첨부 파일은 창을 닫으면 사라져요. 글은 그대로 남아요."
+ ],
+ "attach.close_yes": [
+  "Close anyway",
+  "그래도 닫기"
+ ],
  "composer.image_only": [
   "What do you see in this image?",
   "이 이미지에 뭐가 보여?"
