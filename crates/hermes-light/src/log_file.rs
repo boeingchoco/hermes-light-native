@@ -28,9 +28,11 @@ impl Out {
             // Closed first, then moved and opened again.
             self.file = None;
             let _ = fs::rename(&self.path, self.path.with_file_name("app.old.log"));
-            self.file = append(&self.path).ok();
             // Also when another program held the file: the next try comes after as much text again.
             self.size = line.len() as u64;
+        }
+        if self.file.is_none() {
+            self.file = append(&self.path).ok();
         }
         if let Some(file) = &mut self.file {
             let _ = file.write_all(line.as_bytes());
@@ -103,6 +105,10 @@ mod tests {
         out.write("e");
         assert!(fs::read_to_string(folder.join("app.old.log")).unwrap() == line("c") + &line("d"));
         assert_eq!(fs::read_to_string(folder.join("app.log")).unwrap(), "e");
+        // Opening it again can fail for a moment. The next line tries once more.
+        out.file = None;
+        out.write("f");
+        assert_eq!(fs::read_to_string(folder.join("app.log")).unwrap(), "ef");
         fs::remove_dir_all(dir).unwrap();
     }
 }
