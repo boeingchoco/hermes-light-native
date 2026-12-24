@@ -213,21 +213,16 @@ fn web_address(link: &str) -> Option<String> {
 /// direction of the text, is spelled out, so that nobody can make a text look like another one. A gap is one space.
 ///
 /// Only for showing: what goes back to a server has to stay as it came.
-#[allow(dead_code, reason = "used from the next change on")]
 pub fn visible_line(text: &str) -> String {
     const LONGEST: usize = 300;
-    let mut line = String::new();
-    // Much longer texts are cut anyway, and gaps shorten them only a little.
-    for word in text.split_whitespace().take(LONGEST) {
-        if !line.is_empty() {
-            line.push(' ');
-        }
-        line.push_str(word);
-        if line.len() > LONGEST * 8 {
-            break;
-        }
+    // This runs for every frame, whatever the length of the text.
+    let end = text.char_indices().nth(LONGEST * 8).map_or(text.len(), |(at, _)| at);
+    let line: Vec<&str> = text[..end].split_whitespace().collect();
+    let mut line = spell_out(&line.join(" "), LONGEST, true);
+    if end < text.len() && !line.ends_with('…') {
+        line.push('…');
     }
-    spell_out(&line, LONGEST, true)
+    line
 }
 
 /// [`visible_line`] for text that can have several lines.
@@ -249,7 +244,6 @@ pub fn visible_text(text: &str) -> String {
 }
 
 /// [`visible_line`] for a place that reads Markdown. Nothing in it becomes a link or a format.
-#[allow(dead_code, reason = "used from the next change on")]
 pub fn visible_in_markdown(text: &str) -> String {
     let mut out = String::new();
     for c in visible_line(text).chars() {
@@ -510,7 +504,7 @@ mod tests {
         }
         assert_eq!(visible_line(&"긴 이름 ".repeat(1000)).chars().count(), 301);
         assert_eq!(visible_line(&"x".repeat(5000)).chars().count(), 301);
-        assert_eq!(visible_line(&" ".repeat(5000)), "");
+        assert_eq!((visible_line(&" ".repeat(50)), visible_line(&" ".repeat(5000))), ("".into(), "…".into()));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use crate::prefs::Env;
 use crate::server::{Server, explain};
 use crate::settings::{SIZES, choices, row, set_text_size, toggle};
 use crate::theme::{self, Appearance, Place, Rgb, SWATCHES, Theme, Tokens};
-use crate::ui::{Spinner, dot, follow_language, framed_button, icon, icon_button};
+use crate::ui::{Spinner, dot, follow_language, framed_button, icon, icon_button, visible_line};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -364,7 +364,7 @@ impl AppearancePage {
     }
 
     fn render_card(&self, card: &Card, current: &str, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let name = card.theme.name.clone();
+        let (name, label) = (card.theme.name.clone(), SharedString::from(visible_line(&card.theme.label)));
         let (picked, removed, shown) = (name.clone(), name.clone(), card.theme.clone());
         let on = name == current;
         let own = theme::is_installed(&name, cx);
@@ -373,7 +373,7 @@ impl AppearancePage {
             .id(SharedString::from(format!("theme-{name}")))
             .group("theme")
             .track_focus(&card.focus)
-            .aria_label(card.theme.label.clone())
+            .aria_label(label.clone())
             .relative()
             .rounded(px(8.))
             .border_2()
@@ -391,7 +391,7 @@ impl AppearancePage {
                     .text_size(rems(0.75))
                     .text_color(if on { tk.text } else { tk.text_soft })
                     .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(div().flex_1().min_w_0().truncate().child(card.theme.label.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
                     .when(on, |d| d.child(icon(IconName::Check, 13.).text_color(tk.accent_text))),
             )
             .when(own, |d| {
@@ -426,10 +426,10 @@ impl AppearancePage {
             .min_h(px(40.))
             .gap_2()
             .text_size(rems(0.8125))
-            .child(v_flex().flex_1().min_w_0().child(div().truncate().child(found.name.clone())).child(
+            .child(v_flex().flex_1().min_w_0().child(div().truncate().child(visible_line(&found.name))).child(
                 div().truncate().text_size(rems(0.7)).text_color(tk.text_faint).child(tab(
                     "theme.installs",
-                    &found.publisher,
+                    visible_line(&found.publisher),
                     thousands(found.installs),
                 )),
             ))
@@ -608,7 +608,7 @@ fn picture(t: &Tokens) -> impl IntoElement + use<> {
 /// Built-in themes are described in the language of the app.
 /// Saves a theme and changes to it, or says why not.
 fn keep(theme: Theme, place: Option<Place>, cx: &mut App) -> Option<String> {
-    let label = theme.label.clone();
+    let label = visible_line(&theme.label);
     (!theme::install(theme, place.as_ref(), cx)).then(|| ta("theme.taken", label))
 }
 
@@ -621,7 +621,7 @@ fn describe(theme: &Theme) -> String {
     if theme.is_skin() {
         return t("theme.about.skin").into();
     }
-    i18n::find(&format!("theme.about.{}", theme.name)).map_or_else(|| theme.description.clone(), str::to_owned)
+    i18n::find(&format!("theme.about.{}", theme.name)).map_or_else(|| visible_line(&theme.description), str::to_owned)
 }
 
 fn is_swatch(color: Rgb) -> bool {
