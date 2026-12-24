@@ -189,15 +189,16 @@ fn load_fonts(cx: &App) -> Result<()> {
 
 fn main() {
     let dir = prefs::data_dir();
-    let prefs = prefs::load(&dir);
-    i18n::set_language(prefs.language);
-    // First of all: a second start must not touch the files of the running copy.
+    i18n::set_language(prefs::load(&dir).language);
+    // Before anything is written: a second start must not touch the files of the running copy.
     #[cfg(windows)]
     let mut show = match single::claim(&dir) {
         single::Claim::First(show) => show,
         single::Claim::Shown => return,
         single::Claim::Stuck => fatal::quit(i18n::t("start.stuck")),
     };
+    // Read again: a copy that was about to end has saved its last drafts by now.
+    let prefs = prefs::load(&dir);
     log_file::start(&dir);
     let store = match Store::open(&dir) {
         Ok(store) => Arc::new(store),
