@@ -6,6 +6,7 @@ use hermes_client::api::Opened;
 use hermes_client::model::SessionKey;
 use hermes_client::{Client, Result};
 use serde_json::{Value, json};
+use std::time::Duration;
 use tokio::task::JoinHandle;
 
 fn key(id: &str) -> SessionKey {
@@ -15,6 +16,11 @@ fn key(id: &str) -> SessionKey {
 fn open(client: &Client, id: &str) -> JoinHandle<Result<Opened>> {
     let (client, key) = (client.clone(), key(id));
     tokio::spawn(async move { client.open(&key).await })
+}
+
+/// Lets the client notice what was done just now.
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(50)).await;
 }
 
 /// A client with the chat `chat` open after its event 5.
@@ -156,4 +162,34 @@ async fn a_log_that_started_over_needs_a_new_snapshot() {
     let resume = socket.request("session.resume").await;
     socket.answer(&resume, with(snapshot("chat", 2), "replay_epoch", json!("b"))).await;
     assert_eq!(done(opened).await.unwrap().last_seq, 2);
+}
+
+// ---- a chat that goes on under a new id ----
+
+#[tokio::test]
+async fn a_chat_that_was_closed_too_early_is_left_under_its_new_id() {
+    let mut gateway = Gateway::start().await;
+    let (client, _events) = gateway.client();
+    let mut socket = gateway.connected().await;
+    let opened = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    client.close(&key("chat"));
+    settle().await;
+    socket.answer(&resume, snapshot("tip", 5)).await;
+    let detach = socket.request("session.detach").await;
+    let expected = json!({"session_id": "tip", "subscription_id": "sub-tip", "profile": "work"});
+    assert_eq!(detach["params"], expected);
+    assert!(done(opened).await.is_err());
+
+    // The same connection has one subscription for each chat, so an open one must not be ended.
+    let tip = open(&client, "tip");
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, snapshot("tip", 5)).await;
+    done(tip).await.unwrap();
+    let _again = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    client.close(&key("chat"));
+    settle().await;
+    socket.answer(&resume, snapshot("tip", 5)).await;
+    socket.silent().await;
 }

@@ -77,7 +77,7 @@ enum Waiter {
     },
     Hello,
     Resume {
-        id: String,
+        key: SessionKey,
         round: u64,
     },
     /// `reach` is how far back a rebuild asked; `None` continues from the cursor.
@@ -648,7 +648,7 @@ impl Driver {
                 drop(reply.send(result.map(|snapshot| self.created(profile, snapshot))))
             }
             Waiter::Hello => self.greeted(result),
-            Waiter::Resume { id, round } => self.resumed(&id, round, result),
+            Waiter::Resume { key, round } => self.resumed(&key, round, result),
             Waiter::Log { id, round, reach } => self.log_read(&id, round, reach, result),
             Waiter::Retry { id, round } if self.is_current(&id, round) => self.sync(&id, false),
             Waiter::Retry { .. } | Waiter::Nobody => {}
@@ -785,6 +785,16 @@ impl Driver {
         }
     }
 
+    /// Ends the subscription that came with `snapshot`, unless the chat is open. The server knows only one
+    /// for each chat and connection.
+    fn leave(&mut self, key: &SessionKey, snapshot: &Value) {
+        let id = snapshot["session_id"].as_str().unwrap_or(&key.id);
+        if !self.sessions.contains_key(&key.id) && !self.sessions.contains_key(id) {
+            let params = json!({"session_id": id, "subscription_id": subscription(snapshot)});
+            self.request("session.detach", with_profile(params, key), Waiter::Nobody, None);
+        }
+    }
+
     /// Starts (or restarts) making the stream of a chat continuous. Offline it only marks the chat:
     /// the handshake does the rest.
     fn sync(&mut self, id: &str, rebuild: bool) {
@@ -800,7 +810,7 @@ impl Driver {
         if ready {
             let params = json!({"session_id": id, "omit_messages": true, "defer_history": true});
             let params = with_profile(params, &session.key);
-            let waiter = Waiter::Resume { id: id.to_owned(), round };
+            let waiter = Waiter::Resume { key: session.key.clone(), round };
             self.request("session.resume", params, waiter, Some(Duration::from_secs(30)));
         }
     }
@@ -810,14 +820,12 @@ impl Driver {
         sync.is_some_and(|sync| sync.round == round)
     }
 
-    fn resumed(&mut self, id: &str, round: u64, result: Result<Value>) {
+    fn resumed(&mut self, key: &SessionKey, round: u64, result: Result<Value>) {
+        let id = key.id.as_str();
         if !self.is_current(id, round) {
             // Closed before the server answered: only now there is a subscription to end.
-            if let Ok(snapshot) = result
-                && !self.sessions.contains_key(id)
-            {
-                let params = json!({"session_id": id, "subscription_id": subscription(&snapshot)});
-                self.request("session.detach", params, Waiter::Nobody, None);
+            if let Ok(snapshot) = result {
+                self.leave(key, &snapshot);
             }
             return;
         }
@@ -838,6 +846,8 @@ impl Driver {
         *held_by = subscription(&snapshot);
         let server = position(&snapshot);
         let running = snapshot["running"] == true;
+        // The snapshot is newer than what an ended log sent before it.
+        sync.held.retain(|event| event["replay_epoch"].as_str().is_none_or(|epoch| epoch == server.epoch));
         sync.snapshot = snapshot;
         if sync.rebuild || cursor.epoch != server.epoch {
             sync.rebuild = true;
