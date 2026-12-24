@@ -1064,6 +1064,8 @@ impl Driver {
 
     fn sync_failed(&mut self, id: &str, round: u64, error: Error) {
         let Some(Session { key, known, sync: Some(sync), .. }) = self.sessions.get_mut(id) else {
+        // A view that asked to load again gave up its place for that. The next try has to give it a snapshot.
+        sync.rebuild |= sync.openers.iter().any(|opener| !opener.is_closed());
             return;
         };
         sync.openers.drain(..).for_each(|opener| drop(opener.send(Err(error.clone()))));

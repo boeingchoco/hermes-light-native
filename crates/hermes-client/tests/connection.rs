@@ -388,6 +388,22 @@ async fn a_chat_that_was_opened_too_slowly_is_left_again() {
 }
 
 #[tokio::test]
+async fn a_failed_reload_is_made_up_for() {
+    let mut gateway = Gateway::start().await;
+    let (client, mut events, mut socket) = chat_open(&mut gateway).await;
+    let reload = open(&client, "chat");
+    let resume = socket.request("session.resume").await;
+    socket.event(event("chat", 6)).await;
+    socket.refuse(&resume, "internal_error").await;
+    assert_eq!(reason(done(reload).await), "internal_error");
+    let resume = socket.request("session.resume").await;
+    socket.answer(&resume, snapshot("chat", 6)).await;
+    // The view shows what it could read without the chat. The event may be in there.
+    assert_eq!(events.chat().await, "chat resync");
+    events.silent().await;
+}
+
+#[tokio::test]
 async fn an_open_chat_goes_on_when_a_reload_is_given_up() {
     let mut gateway = Gateway::start().await;
     let (client, mut events, mut socket) = chat_open(&mut gateway).await;
