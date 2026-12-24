@@ -1,6 +1,7 @@
 //! The page about plugins: two lists, and everything about one plugin when it is opened from them.
 
 use super::catalogue::{CATEGORIES, Filter};
+use super::cut;
 use super::desktop;
 use super::due::{Due, Wait};
 use super::fields::FieldForm;
@@ -26,6 +27,8 @@ use std::ops::Range;
 
 /// Height of a line of the catalogue, for the normal text size.
 const ENTRY: f32 = 62.;
+/// The most links to pictures of one entry.
+const PICTURES: usize = 20;
 /// Lines wider than this are hard to read.
 const WIDEST: f32 = 860.;
 
@@ -816,7 +819,7 @@ impl PluginPage {
             out.push(part(t("plug.servers"), tk).children(connected).into_any_element());
         }
         if !plugin.tools.is_empty() {
-            out.push(part(t("plug.tools_title"), tk).child(mono(plugin.tools.join(", "), tk)).into_any_element());
+            out.push(part(t("plug.tools_title"), tk).child(mono(cut(&plugin.tools).join(", "), tk)).into_any_element());
         }
         out.push(self.render_origin(plugin, tk, cx).into_any_element());
         out
@@ -867,7 +870,7 @@ impl PluginPage {
         out.push(self.render_entry_buttons(entry, tk, cx).into_any_element());
         out.push(paragraph(&entry.description, tk).into_any_element());
         if !entry.known_issues.is_empty() {
-            let issues = entry.known_issues.iter().map(|text| line(IconName::CircleAlert, tk.warn, text.clone()));
+            let issues = cut(&entry.known_issues).into_iter().map(|text| line(IconName::CircleAlert, tk.warn, text));
             out.push(part(t("plug.issues"), tk).children(issues).into_any_element());
         }
         let facts = facts(entry);
@@ -1052,7 +1055,7 @@ fn links(entry: &Entry) -> Vec<(String, String)> {
     if !entry.docs_url.is_empty() {
         out.push((t("plug.link_docs").into(), entry.docs_url.clone()));
     }
-    let pictures = entry.screenshots.iter().enumerate();
+    let pictures = entry.screenshots.iter().take(PICTURES).enumerate();
     out.extend(pictures.map(|(ix, url)| (ta("plug.link_picture", ix + 1), url.clone())));
     out
 }

@@ -464,8 +464,10 @@ impl Client {
 
     /// The whole catalogue, several megabytes. It is the same for all profiles.
     pub async fn plugin_catalogue(&self) -> Result<Vec<Entry>> {
+        // The gateway itself takes 16 MiB from the catalogue, and the entries grow on their way here.
+        const LARGEST: usize = 48 << 20;
         let path = "/api/dashboard/plugins/catalog";
-        Ok(wire::catalogue(&self.rest(Method::GET, path, None, Duration::from_secs(120)).await?))
+        Ok(wire::catalogue(&self.get_within(path, LARGEST, Duration::from_secs(120)).await?))
     }
 
     pub async fn find_plugin(&self, name: &str) -> Result<Lookup> {

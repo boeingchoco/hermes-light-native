@@ -3,6 +3,7 @@
 //! is by then.
 
 use super::catalogue::Catalogue;
+use super::cut;
 use super::due::{AllDue, Due, Slot, Wait};
 use super::install;
 use super::listing::{Asked, Listing, Load};
@@ -612,7 +613,7 @@ impl PluginStore {
                     window.push_notification(Notification::info(t("plug.is_current")).title(title), cx);
                 }
                 Ok(Updated::Done { warnings, restart, activation, .. }) => {
-                    let text = lines([t("plug.updated").to_owned()].into_iter().chain(warnings));
+                    let text = lines([t("plug.updated").to_owned()].into_iter().chain(cut(&warnings)));
                     window.push_notification(Notification::success(text).title(title), cx);
                     let due = due(&plugin.name, Wait::Start, restart, &activation);
                     let slot = (profile, plugin.id().to_owned());
@@ -742,7 +743,7 @@ impl PluginStore {
         cx: &mut Context<Self>,
     ) {
         let title = self.titled(&profile, &done.name, cx);
-        let text = lines([installed_text(&done).to_owned()].into_iter().chain(done.warnings));
+        let text = lines([installed_text(&done).to_owned()].into_iter().chain(cut(&done.warnings)));
         window.push_notification(Notification::success(text).title(title.clone()), cx);
         let slot = (profile.clone(), done.name.clone());
         let id = note_id(&slot);
@@ -752,7 +753,7 @@ impl PluginStore {
             return;
         }
         let (this, name, missing) = (cx.entity().downgrade(), done.name, done.missing_env);
-        let text = ta("plug.needs_values", missing.join(", "));
+        let text = ta("plug.needs_values", cut(&missing).join(", "));
         let note = Notification::warning(text).title(title).id1::<ValuesNote>(id).autohide(false);
         let note = note.action(move |_, _, cx| {
             let (this, profile, name, missing) = (this.clone(), profile.clone(), name.clone(), missing.clone());

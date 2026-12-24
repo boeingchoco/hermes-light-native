@@ -2,6 +2,7 @@
 //! installs exactly that.
 
 use super::catalogue::Catalogue;
+use super::cut;
 use super::desktop;
 use super::page::tier_text;
 use super::store::{Landed, PluginStore, is_uncertain, said};
@@ -314,7 +315,7 @@ impl Review {
             Some(Tier::Community) => warn(tier_text(Tier::Community).into()),
             None => warn(t("plug.unverified").into()),
         });
-        head = head.children(seen.warnings.iter().cloned().map(warn));
+        head = head.children(cut(&seen.warnings).into_iter().map(warn));
         out = out.child(head);
 
         if !desktop::can_install(seen) {
@@ -331,6 +332,7 @@ impl Review {
         out = out.child(brings);
 
         let declared = seen.capabilities.as_ref().map(|all| all.declared.as_slice()).unwrap_or_default();
+        // Never cut: this is what the user agrees to.
         out = out.child(if declared.is_empty() {
             section(t("plug.rights"), tk).child(note(t("plug.no_rights"), tk))
         } else {
@@ -340,7 +342,7 @@ impl Review {
             }))
         });
         if let Some(entry) = self.entry().filter(|entry| !entry.known_issues.is_empty()) {
-            out = out.child(section(t("plug.issues"), tk).children(entry.known_issues.iter().cloned().map(warn)));
+            out = out.child(section(t("plug.issues"), tk).children(cut(&entry.known_issues).into_iter().map(warn)));
         }
         out.child(self.render_choices(reviewed, cx))
     }
@@ -474,7 +476,7 @@ pub fn facts(entry: &Entry) -> Vec<String> {
         ("plug.platforms", &entry.platforms),
     ];
     let mut out: Vec<_> =
-        lists.into_iter().filter(|(_, all)| !all.is_empty()).map(|(id, all)| ta(id, all.join(", "))).collect();
+        lists.into_iter().filter(|(_, all)| !all.is_empty()).map(|(id, all)| ta(id, cut(all).join(", "))).collect();
     if !entry.requires_hermes.is_empty() {
         out.push(ta("plug.requires", &entry.requires_hermes));
     }
