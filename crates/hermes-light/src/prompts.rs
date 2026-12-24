@@ -23,6 +23,7 @@ pub struct PromptUi {
     chosen: Vec<Vec<String>>,
     /// Per question the free text field; for a secret the masked field.
     fields: Vec<Entity<InputState>>,
+    scroll: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -43,7 +44,7 @@ impl Chat {
             }
             let mut subscriptions = Vec::new();
             let fields = (0..count)
-                .map(|_| {
+                .map(|n| {
                     let hint = if masked { t("connect.password") } else { t("clarify.placeholder") };
                     let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(masked));
                     let id = prompt.id.clone();
@@ -51,7 +52,7 @@ impl Chat {
                         &field,
                         window,
                         move |this, _, event, window, cx| match event {
-                            InputEvent::PressEnter { .. } => this.answer(&id, window, cx),
+                            InputEvent::PressEnter { .. } => this.enter(&id, n, window, cx),
                             InputEvent::Change => cx.notify(),
                             _ => {}
                         },
@@ -61,7 +62,13 @@ impl Chat {
                 .collect();
             self.prompt_ui.insert(
                 prompt.id.clone(),
-                PromptUi { sending: false, chosen: vec![Vec::new(); count], fields, _subscriptions: subscriptions },
+                PromptUi {
+                    sending: false,
+                    chosen: vec![Vec::new(); count],
+                    fields,
+                    scroll: ScrollHandle::new(),
+                    _subscriptions: subscriptions,
+                },
             );
         }
     }
@@ -202,7 +209,7 @@ impl Chat {
         let (client, id) = (self.server.read(cx).client.clone(), id.to_owned());
         cx.spawn_in(window, async move |this, cx| {
             let result = client.answer_approval(&key, &prompt, choice).await;
-            let _ = this.update_in(cx, |this, window, cx| this.answered(&id, result.map(drop), window, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.settled(&id, result.map(drop), window, cx));
         })
         .detach();
     }
@@ -216,7 +223,7 @@ impl Chat {
     }
 
     /// The card goes away with the server's own event. After an error it can be answered again.
-    fn answered(
+    fn settled(
         &mut self,
         id: &str,
         result: Result<(), hermes_client::error::Error>,
@@ -255,7 +262,7 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let Some(ui) = self.prompt_ui.get(id) else { return v_flex() };
-        let answered = (0..questions.len()).filter(|n| !self.answer_of(id, *n, cx).is_empty()).count();
+        let answered = self.answered(id, cx).into_iter().filter(|done| *done).count();
         let head = if questions.len() == 1 {
             t("clarify.one").to_owned()
         } else {
@@ -272,68 +279,85 @@ impl Chat {
                     .child(icon(IconName::MessageCircleQuestionMark, 15.).text_color(tk.accent_text))
                     .child(head),
             )
-            .child(v_flex().id("questions").gap_4().max_h(rems(24.)).overflow_y_scroll().children(
-                questions.iter().enumerate().map(|(n, question)| {
-                    let hint = if question.multiple { t("clarify.multi") } else { t("clarify.single") };
-                    v_flex()
-                        .gap_1p5()
-                        .child(
-                            h_flex()
-                                .items_start()
-                                .justify_between()
-                                .gap_3()
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(question.text.clone()),
-                                )
-                                .when(!question.choices.is_empty(), |d| {
-                                    d.child(
-                                        div().flex_none().text_size(rems(0.7)).text_color(tk.text_faint).child(hint),
+            .child(
+                v_flex()
+                    .id("questions")
+                    .gap_4()
+                    .max_h(rems(24.))
+                    .overflow_y_scroll()
+                    .track_scroll(&ui.scroll)
+                    .children(questions.iter().enumerate().map(|(n, question)| {
+                        if let Some(answer) = &question.locked {
+                            return render_locked(question, answer, tk);
+                        }
+                        let hint = if question.multiple { t("clarify.multi") } else { t("clarify.single") };
+                        v_flex()
+                            .gap_1p5()
+                            .child(
+                                h_flex()
+                                    .items_start()
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(question.text.clone()),
                                     )
-                                }),
-                        )
-                        .children(question.choices.iter().enumerate().map(|(c, choice)| {
-                            let on = ui.chosen[n].contains(choice);
-                            let (label, note) = match choice.strip_suffix(" (Recommended)") {
-                                Some(label) => (label, Some(t("clarify.recommended"))),
-                                None => (choice.as_str(), None),
-                            };
-                            let (id, choice, multiple) = (id.to_owned(), choice.clone(), question.multiple);
-                            h_flex()
-                                .id(("choice", n * 100 + c))
-                                .min_h(px(32.))
-                                .px_2()
-                                .py_1()
-                                .gap_2()
-                                .rounded(px(5.))
-                                .border_1()
-                                .border_color(if on { tk.row_selected_line } else { transparent_black() })
-                                .when(on, |d| d.bg(tk.row_selected))
-                                .hover(|d| d.bg(tk.fill_strong))
-                                .cursor_pointer()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .size(px(18.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(4.))
-                                        .bg(if on { tk.accent } else { tk.fill_strong })
-                                        .text_color(if on { white() } else { tk.text_soft2 })
-                                        .text_size(rems(0.65))
-                                        .child(char::from(b'A' + (c % 26) as u8).to_string()),
-                                )
-                                .child(div().min_w_0().child(label.to_owned()))
-                                .children(note.map(|n| div().text_size(rems(0.75)).text_color(tk.text_faint).child(n)))
-                                .on_click(cx.listener(move |this, _, _, cx| this.choose(&id, n, &choice, multiple, cx)))
-                        }))
-                        .child(Input::new(&ui.fields[n]).small().disabled(ui.sending))
-                }),
-            ))
+                                    .when(!question.choices.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(rems(0.7))
+                                                .text_color(tk.text_faint)
+                                                .child(hint),
+                                        )
+                                    }),
+                            )
+                            .children(question.choices.iter().enumerate().map(|(c, choice)| {
+                                let on = ui.chosen[n].contains(choice);
+                                let (label, note) = match choice.strip_suffix(" (Recommended)") {
+                                    Some(label) => (label, Some(t("clarify.recommended"))),
+                                    None => (choice.as_str(), None),
+                                };
+                                let (id, choice, multiple) = (id.to_owned(), choice.clone(), question.multiple);
+                                h_flex()
+                                    .id(("choice", n * 100 + c))
+                                    .min_h(px(32.))
+                                    .px_2()
+                                    .py_1()
+                                    .gap_2()
+                                    .rounded(px(5.))
+                                    .border_1()
+                                    .border_color(if on { tk.row_selected_line } else { transparent_black() })
+                                    .when(on, |d| d.bg(tk.row_selected))
+                                    .hover(|d| d.bg(tk.fill_strong))
+                                    .cursor_pointer()
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .size(px(18.))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded(px(4.))
+                                            .bg(if on { tk.accent } else { tk.fill_strong })
+                                            .text_color(if on { white() } else { tk.text_soft2 })
+                                            .text_size(rems(0.65))
+                                            .child(char::from(b'A' + (c % 26) as u8).to_string()),
+                                    )
+                                    .child(div().min_w_0().child(label.to_owned()))
+                                    .children(
+                                        note.map(|n| div().text_size(rems(0.75)).text_color(tk.text_faint).child(n)),
+                                    )
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.choose(&id, n, &choice, multiple, cx)),
+                                    )
+                            }))
+                            .child(Input::new(&ui.fields[n]).small().disabled(ui.sending))
+                    })),
+            )
             .child(
                 h_flex()
                     .justify_end()
@@ -387,14 +411,42 @@ impl Chat {
         answer
     }
 
+    /// Per question whether it has an answer, here or already on the server.
+    fn answered(&self, id: &str, cx: &App) -> Vec<bool> {
+        let count = self.prompt_ui.get(id).map_or(0, |ui| ui.fields.len());
+        let questions = match self.transcript.prompts().iter().find(|p| p.id == id).map(|p| &p.kind) {
+            Some(PromptKind::Clarify { questions }) => questions.as_slice(),
+            _ => &[],
+        };
+        let locked = |n: usize| questions.get(n).is_some_and(|q| q.locked.is_some());
+        (0..count).map(|n| locked(n) || !self.answer_of(id, n, cx).is_empty()).collect()
+    }
+
+    /// Enter in the field of question `n` goes to the next one without an answer. Only when there is none
+    /// left it sends: an answer cannot be taken back, and the agent goes on with what it got.
+    fn enter(&mut self, id: &str, n: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ui) = self.prompt_ui.get(id) else { return };
+        // The composing syllable is not part of the text yet.
+        if ui.fields[n].read(cx).is_composing() {
+            return;
+        }
+        match next_open(&self.answered(id, cx), n) {
+            Some(next) => {
+                ui.scroll.scroll_to_item(next);
+                ui.fields[next].clone().update(cx, |field, cx| field.focus(window, cx));
+            }
+            None => self.answer(id, window, cx),
+        }
+    }
+
     fn answer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(prompt) = self.transcript.prompts().iter().find(|p| p.id == id) else { return };
         let secret = matches!(prompt.kind, PromptKind::Secret { .. });
-        let count = self.prompt_ui.get(id).map_or(0, |ui| ui.fields.len());
-        let answers: Vec<_> = (0..count).map(|n| self.answer_of(id, n, cx)).collect();
-        if answers.iter().all(Vec::is_empty) {
+        if !self.answered(id, cx).contains(&true) {
             return;
         }
+        let count = self.prompt_ui.get(id).map_or(0, |ui| ui.fields.len());
+        let answers: Vec<_> = (0..count).map(|n| self.answer_of(id, n, cx)).collect();
         let Some((key, prompt)) = self.start_answer(id, cx) else { return };
         let (client, id) = (self.server.read(cx).client.clone(), id.to_owned());
         cx.spawn_in(window, async move |this, cx| {
@@ -404,7 +456,7 @@ impl Chat {
             } else {
                 client.answer_clarify(&key, &prompt, answers).await.map(drop)
             };
-            let _ = this.update_in(cx, |this, window, cx| this.answered(&id, result, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.settled(&id, result, window, cx));
         })
         .detach();
     }
@@ -417,7 +469,7 @@ impl Chat {
                 PromptKind::Secret { .. } => client.answer_secret(&prompt, "").await.map(drop),
                 _ => client.cancel_clarify(&key, &prompt).await.map(drop),
             };
-            let _ = this.update_in(cx, |this, window, cx| this.answered(&id, result, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.settled(&id, result, window, cx));
         })
         .detach();
     }
@@ -470,5 +522,43 @@ impl Chat {
                             .on_click(cx.listener(move |this, _, window, cx| this.answer(&send, window, cx))),
                     ),
             )
+    }
+}
+
+/// The next question without an answer after `from`, or from the start again.
+fn next_open(answered: &[bool], from: usize) -> Option<usize> {
+    (1..=answered.len()).map(|step| (from + step) % answered.len()).find(|n| !answered[*n])
+}
+
+/// A question that has its answer on the server. It is final: an answer from here would replace it.
+fn render_locked(question: &Question, answer: &[String], tk: &Tokens) -> Div {
+    let answer = match answer {
+        [] => t("clarify.skipped").to_owned(),
+        picks => picks.join(", "),
+    };
+    v_flex().gap_1p5().child(div().font_weight(FontWeight::SEMIBOLD).child(question.text.clone())).child(
+        h_flex()
+            .items_start()
+            .gap_2()
+            .text_color(tk.text_soft)
+            .child(icon(IconName::Check, 14.).mt(px(3.)).flex_none().text_color(tk.ok))
+            .child(div().flex_1().min_w_0().child(answer)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // GPUI has a `test` of its own.
+    use std::prelude::v1::test;
+
+    #[test]
+    fn enter_goes_to_the_next_question_without_an_answer() {
+        assert_eq!(next_open(&[true, false, false], 0), Some(1));
+        assert_eq!(next_open(&[true, true, false], 0), Some(2), "the second one is answered already");
+        assert_eq!(next_open(&[false, true, true], 2), Some(0));
+        assert_eq!(next_open(&[true, true, false], 2), Some(2), "nothing is sent from an empty last field");
+        assert_eq!(next_open(&[true, true, true], 1), None);
+        assert_eq!(next_open(&[true], 0), None);
     }
 }

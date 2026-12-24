@@ -291,6 +291,28 @@ fn remote_answers_and_restore() {
 }
 
 #[test]
+fn answers_that_are_locked_come_with_the_question() {
+    let locked = |answers: Value| {
+        let questions =
+            json!([{"qid": "q0", "question": "언어는?"}, {"qid": "q1", "question": "테마는?", "multi_select": true}]);
+        let params = json!({"questions": questions, "answers": answers});
+        let mut s = Shadow::default();
+        s.load(
+            vec![],
+            &json!({"running": true, "open_requests": [{"id": "srq-1", "method": "clarify", "params": params}]}),
+            &[],
+        );
+        let PromptKind::Clarify { questions } = &s.transcript.prompts()[0].kind else { panic!() };
+        questions.iter().map(|q| q.locked.clone()).collect::<Vec<_>>()
+    };
+    let picks = |picks: &[&str]| Some(picks.iter().map(|pick| pick.to_string()).collect::<Vec<_>>());
+    assert_eq!(locked(Value::Null), [None, None]);
+    let several = json!({"q0": "[1]", "q1": "[\"밝게\", \"시스템\"]"});
+    assert_eq!(locked(several), [picks(&["[1]"]), picks(&["밝게", "시스템"])]);
+    assert_eq!(locked(json!({"q0": null, "q1": "직접 쓴 답"})), [picks(&[]), picks(&["직접 쓴 답"])]);
+}
+
+#[test]
 fn a_password_request_without_a_command_has_a_card() {
     let mut s = Shadow::default();
     s.apply(&json!({"id": "srq-1", "method": "sudo", "params": {"session_id": "s", "command": ""}}));

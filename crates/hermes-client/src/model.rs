@@ -250,6 +250,8 @@ pub struct Question {
     pub text: String,
     pub choices: Vec<String>,
     pub multiple: bool,
+    /// The answer the server has already, from another device or from before a reconnect. Empty: skipped.
+    pub locked: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

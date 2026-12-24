@@ -1,4 +1,4 @@
-use super::{Transcript, array, field, text, tools};
+use super::{Transcript, array, field, parse, text, tools};
 use crate::model::*;
 use serde_json::Value;
 use std::collections::HashSet;
@@ -165,12 +165,20 @@ impl Transcript {
     }
 }
 
-fn question(q: &Value) -> Option<Question> {
+fn question(q: &Value, locked: &Value) -> Option<Question> {
+    let id = field(q, "qid").unwrap_or("q0");
     Some(Question {
-        id: field(q, "qid").unwrap_or("q0").into(),
+        id: id.into(),
         text: field(q, "question")?.into(),
         choices: array(&q["choices"]).iter().filter_map(Value::as_str).map(str::to_owned).collect(),
         multiple: q["multi_select"] == true,
+        locked: locked.get(id).map(|answer| match parse(answer) {
+            // Several picks come as a JSON text.
+            Value::Array(picks) if q["multi_select"] == true => {
+                picks.iter().filter_map(Value::as_str).map(str::to_owned).collect()
+            }
+            _ => answer.as_str().filter(|text| !text.is_empty()).map(str::to_owned).into_iter().collect(),
+        }),
     })
 }
 
@@ -195,9 +203,9 @@ fn parse_prompt(kind: &str, v: &Value) -> Option<Prompt> {
         },
         "clarify" | "clarify.request" => {
             let questions = if let Some(batch) = p["questions"].as_array() {
-                batch.iter().filter_map(question).collect()
+                batch.iter().filter_map(|q| question(q, &p["answers"])).collect()
             } else {
-                vec![question(p)?]
+                vec![question(p, &Value::Null)?]
             };
             if questions.is_empty() {
                 return None;
