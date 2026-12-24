@@ -21,13 +21,16 @@ pub struct Connection {
     pub endpoint: Endpoint,
     /// `None` when there is none or it cannot be opened on this PC: ask for the sign-in again.
     pub credential: Credential,
+    /// The login came from another Hermes app on this PC, which goes on using it.
+    pub shared: bool,
     /// The profile used last here.
     pub profile: Option<String>,
 }
 
 impl Connection {
     pub fn new(label: impl Into<String>, endpoint: Endpoint, credential: Credential) -> Self {
-        Connection { id: uuid::Uuid::new_v4().to_string(), label: label.into(), endpoint, credential, profile: None }
+        let id = uuid::Uuid::new_v4().to_string();
+        Connection { id, label: label.into(), endpoint, credential, shared: false, profile: None }
     }
 }
 
@@ -46,6 +49,7 @@ struct Saved {
     label: String,
     base: String,
     accept_invalid_certs: bool,
+    shared: bool,
     profile: Option<String>,
     /// Base64 of the protected [`Secret`].
     secret: String,
@@ -64,6 +68,7 @@ fn seal(connection: &Connection) -> Result<Saved> {
         label: connection.label.clone(),
         base: connection.endpoint.base.clone(),
         accept_invalid_certs: connection.endpoint.accept_invalid_certs,
+        shared: connection.shared,
         profile: connection.profile.clone(),
         secret: seal_secret(&Secret {
             credential: connection.credential.clone(),
@@ -248,6 +253,7 @@ fn open_saved(saved: &Saved) -> Option<Connection> {
         label: saved.label.clone(),
         endpoint: Endpoint { headers: secret.headers, ..endpoint },
         credential: secret.credential,
+        shared: saved.shared,
         profile: saved.profile.clone(),
     })
 }
@@ -382,7 +388,7 @@ fn import_row(row: &Value, tokens: &Value, open: Opener) -> Option<Connection> {
         open(&row["token"]).filter(|token| !token.is_empty()).map(Credential::Token)
     };
     let label = row["label"].as_str().filter(|label| !label.is_empty()).unwrap_or(endpoint.host()).to_owned();
-    Some(Connection::new(label, endpoint, credential.unwrap_or_default()))
+    Some(Connection { shared: true, ..Connection::new(label, endpoint, credential.unwrap_or_default()) })
 }
 
 /// Only `basic` logins may be shared. Other providers rotate the refresh token, and two apps with
@@ -525,6 +531,7 @@ mod tests {
         endpoint.accept_invalid_certs = true;
         let mut first = Connection::new("Home", endpoint, login());
         first.profile = Some("work".into());
+        first.shared = true;
         let second =
             Connection::new("Office", Endpoint::parse("office:9119").unwrap(), Credential::Token("tok".into()));
         store.save(&first).unwrap();
@@ -679,7 +686,7 @@ mod tests {
         let found = importable(&folder.0.join("Roaming"));
         let labels: Vec<_> = found.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(labels, ["Behind Access", "Home server", "sso.example"]);
-        assert_eq!(found[0].credential, login());
+        assert_eq!((&found[0].credential, found[0].shared), (&login(), true));
         assert_eq!(found[0].endpoint.headers, [("CF-Access-Client-Id".to_owned(), "id.access".to_owned())]);
         assert_eq!(found[1].credential, Credential::Token("tok".into()));
         assert_eq!(found[2].credential, Credential::None); // a rotating login is not shared

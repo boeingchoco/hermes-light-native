@@ -1035,6 +1035,18 @@
   "Remove",
   "제거"
  ],
+ "set.remove_title": [
+  "Remove {A}?",
+  "{A} 서버를 제거할까요?"
+ ],
+ "set.remove_text": [
+  "This app forgets the sign-in and any unsent text for this machine. Your chats stay there.",
+  "이 앱에 저장된 로그인 정보와 보내지 않은 글이 지워져요. 채팅은 서버에 그대로 남아 있어요."
+ ],
+ "set.remove_login": [
+  "This app forgets the sign-in and any unsent text for this machine, and signs out there if it can be reached. Your chats stay there.",
+  "이 앱에 저장된 로그인 정보와 보내지 않은 글이 지워지고, 서버에 연결할 수 있으면 서버에서도 로그아웃돼요. 채팅은 서버에 그대로 남아 있어요."
+ ],
  "set.current": [
   "In use",
   "사용 중"

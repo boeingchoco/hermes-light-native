@@ -322,9 +322,9 @@ impl Connect {
         let typed = self.label.read(cx).value().trim().to_owned();
         let label = if typed.is_empty() { endpoint.host().to_owned() } else { typed };
         let connection = match self.again.take() {
-            Some(old) => Connection { label, endpoint, credential, ..old },
+            Some(old) => Connection { label, endpoint, credential, shared: false, ..old },
             None => match self.saved.iter().find(|c| c.endpoint.base == endpoint.base) {
-                Some(old) => Connection { label, endpoint, credential, ..old.clone() },
+                Some(old) => Connection { label, endpoint, credential, shared: false, ..old.clone() },
                 None => Connection::new(label, endpoint, credential),
             },
         };
