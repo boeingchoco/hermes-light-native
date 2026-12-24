@@ -2467,6 +2467,10 @@
   "Show chat",
   "채팅 보기"
  ],
+ "screen.unsaved": [
+  "What this plugin stores could not be saved on this computer.",
+  "플러그인이 저장하려는 내용을 이 컴퓨터에 저장하지 못했어요."
+ ],
  "screen.open_link": [
   "Open a link from {A}?",
   "{A}에서 보낸 링크를 열까요?"

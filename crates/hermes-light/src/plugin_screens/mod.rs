@@ -9,6 +9,7 @@ pub(crate) use bridge::{Action, Kind};
 mod draw;
 mod install;
 mod media;
+mod values;
 
 use crate::{
     dialogs,
@@ -24,7 +25,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hermes_client::{
     ConnState,
-    screen::local::{self, Item},
+    screen::local::{self, Item, Store},
     store::desktop_home,
 };
 use hermes_plugin_host::{Event, Frame, Node, Worker};
@@ -32,6 +33,7 @@ use serde_json::json;
 use std::{
     collections::HashMap,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
@@ -51,6 +53,9 @@ struct Row {
     missing: Vec<String>,
     page: Option<u32>,
     fields: HashMap<u32, (Entity<InputState>, Subscription)>,
+    store: Option<Store>,
+    /// Its last values did not get to the disk.
+    unsaved: bool,
     /// When the user last pressed one of its key bindings.
     key: Option<Instant>,
     /// When it last wanted a place on the screen that nobody asked for.
@@ -74,6 +79,8 @@ impl Row {
             missing: Vec::new(),
             page: None,
             fields: HashMap::new(),
+            store: None,
+            unsaved: false,
             key: None,
             refused: None,
         }
@@ -103,6 +110,9 @@ impl Row {
 pub(crate) struct Opened;
 impl EventEmitter<Opened> for Screens {}
 
+/// How often the values of plugins are written at most.
+const SAVE: Duration = Duration::from_millis(500);
+
 pub struct Screens {
     next: u64,
     route: Option<policy::Open>,
@@ -114,6 +124,8 @@ pub struct Screens {
     gateway: &'static str,
     loading: Option<Task<()>>,
     failed: bool,
+    unsaved: Arc<values::Unsaved>,
+    saving: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 fn language() -> &'static str {
@@ -136,7 +148,14 @@ fn hand_over(to: mpsc::Sender<Frame>) -> impl FnMut(Frame) -> bool {
 impl Screens {
     pub(crate) fn new(server: Entity<Server>, profile: String, cx: &mut Context<Self>) -> Self {
         let subs = vec![
-            cx.on_release(|s, cx| s.clear(cx)),
+            cx.on_release(|s, cx| {
+                s.clear(cx);
+                s.unsaved.write();
+            }),
+            cx.on_app_quit(|s, _| {
+                s.unsaved.write();
+                std::future::ready(())
+            }),
             cx.observe(&server, |this, server, cx| {
                 let next = gateway(server.read(cx));
                 if this.gateway != next {
@@ -165,6 +184,8 @@ impl Screens {
             profile,
             loading: None,
             failed: false,
+            unsaved: Default::default(),
+            saving: None,
             _subscriptions: subs,
         };
         this.reload(cx);
@@ -233,34 +254,32 @@ impl Screens {
         row.stopped = false;
         row.missing.clear();
         let store = item.store(&self.server.read(cx).id, &self.profile);
+        row.store = Some(store.clone());
+        row.unsaved = false;
+        let values = self.unsaved.newest(&store);
         let profile = self.profile.clone();
         let gateway = self.gateway;
         let (tx, mut rx) = mpsc::channel(1);
         let owner = tx.clone();
         let launch = Env::get(cx).rt.spawn_blocking(move || {
+            let values = values.unwrap_or_else(|| store.get());
             let config =
-                json!({"id":item.name,"profile":profile,"gateway":gateway,"language":language(),"values":store.get()});
-            let worker = Worker::launch_from(
+                json!({"id":item.name,"profile":profile,"gateway":gateway,"language":language(),"values":values});
+            Worker::launch_from(
                 &std::env::current_exe().ok()?,
                 // It may have waited for a place while another scan took over.
                 || if owner.is_closed() { Err(std::io::ErrorKind::Interrupted.into()) } else { item.source() },
                 config,
                 hand_over(tx),
             )
-            .ok()?;
-            Some((worker, store))
+            .ok()
         });
         row.task = Some(cx.spawn(async move |this, cx| {
-            if let Ok(Some((worker, store))) = launch.await {
+            if let Ok(Some(worker)) = launch.await {
                 if this.update(cx, |s, _| s.rows[i].worker = Some(worker)).is_err() {
                     return;
                 }
-                while let Some(mut frame) = rx.recv().await {
-                    if let Some(values) = frame.storage.take()
-                        && store.set(&values).is_err()
-                    {
-                        break;
-                    }
+                while let Some(frame) = rx.recv().await {
                     if this.update(cx, |s, cx| s.receive(i, frame, cx)).is_err() {
                         return;
                     }
@@ -270,11 +289,51 @@ impl Screens {
         }));
         cx.notify();
     }
+    /// Writes away from the window's thread, and only the newest values of a plugin that stores all the time.
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.saving.is_some() {
+            return;
+        }
+        let (rt, unsaved) = (Env::get(cx).rt.clone(), self.unsaved.clone());
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let unsaved = unsaved.clone();
+                let results = rt.spawn_blocking(move || unsaved.write()).await.unwrap_or_default();
+                let told = this.update(cx, |s, cx| {
+                    for (store, saved) in results {
+                        for row in s.rows.iter_mut().filter(|row| row.store.as_ref() == Some(&store)) {
+                            row.unsaved = !saved;
+                            cx.notify();
+                        }
+                    }
+                });
+                if told.is_err() {
+                    return;
+                }
+                cx.background_executor().timer(SAVE).await;
+                let more = this.update(cx, |s, _| {
+                    let more = !s.unsaved.is_empty();
+                    if !more {
+                        s.saving = None;
+                    }
+                    more
+                });
+                if !more.unwrap_or(false) {
+                    return;
+                }
+            }
+        }));
+    }
     fn receive(&mut self, i: usize, frame: Frame, cx: &mut Context<Self>) {
         let row = &mut self.rows[i];
         if row.stopped {
             return;
         }
+        if let Some((store, values)) = row.store.clone().zip(frame.storage) {
+            self.unsaved.put(store, values);
+            self.save(cx);
+        }
+        let row = &mut self.rows[i];
         row.listens = frame.listens;
         if row.missing != frame.missing {
             row.missing = frame.missing;
@@ -425,6 +484,9 @@ impl Screens {
         }
         if row.item.name == "radio" {
             card = card.child(t("screen.silent"))
+        }
+        if row.unsaved {
+            card = card.child(div().text_color(tk.warn).text_xs().child(t("screen.unsaved")))
         }
         if !row.missing.is_empty() {
             card =

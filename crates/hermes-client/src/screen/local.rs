@@ -245,6 +245,7 @@ impl Item {
     }
 }
 
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Store(PathBuf);
 impl Store {
     fn new(app: &Path, key: &str) -> Self {
