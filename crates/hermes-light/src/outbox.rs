@@ -41,6 +41,8 @@ pub struct Message {
     /// The server takes a message of this name only once.
     pub id: String,
     pub text: String,
+    /// What the bubble shows instead: the short form of a long prompt that a command made.
+    pub display: Option<String>,
     /// Attachments that are on the server already.
     pub stored: Vec<AttachmentChip>,
     pub mode: Mode,
@@ -61,6 +63,10 @@ impl Message {
             (Mode::Queue | Mode::Interrupt, _) => SubmitMode::Queue,
             _ => SubmitMode::Now,
         }
+    }
+
+    pub fn shown(&self) -> &str {
+        self.display.as_deref().unwrap_or(&self.text)
     }
 
     /// Why a message of an earlier run is still here.

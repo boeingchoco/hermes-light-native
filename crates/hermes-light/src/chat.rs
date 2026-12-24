@@ -1266,7 +1266,7 @@ impl Chat {
                     let changes = this.transcript.local_remove(&id);
                     this.apply_changes(changes, cx);
                     files.extend(local);
-                    let text = lines + &message.text;
+                    let text = lines + message.shown();
                     this.composer.update(cx, |c, cx| c.restore(&text, files, window, cx));
                     this.forget_sent(&id, cx);
                     this.focus(window, cx);
@@ -1410,7 +1410,7 @@ impl Chat {
                 .detach();
             }
         }
-        let changes = self.transcript.local_send(&message.id, &message.text, chips);
+        let changes = self.transcript.local_send(&message.id, message.shown(), chips);
         self.apply_changes(changes, cx);
         cx.notify();
     }
@@ -1563,12 +1563,13 @@ impl Chat {
             let result = async { client.slash_exec(&ensure.await?, &command).await }.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok(SlashResult::Output(output)) => this.show_note(&output, cx),
-                Ok(SlashResult::Submit { text, notice, goal_resume, .. }) => {
+                Ok(SlashResult::Submit { text, display, notice, goal_resume }) => {
                     if let Some(notice) = notice {
                         window.push_notification(Notification::info(notice), cx);
                     }
                     let mode = if this.running() { Mode::Queue } else { Mode::Now };
                     let mut outgoing = Outgoing::text(text, mode);
+                    outgoing.message.display = Some(display).filter(|display| !display.is_empty());
                     outgoing.message.goal = goal_resume;
                     this.send(outgoing, window, cx);
                 }
