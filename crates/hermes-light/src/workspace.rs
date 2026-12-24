@@ -132,6 +132,13 @@ impl Workspace {
         self.chats.iter().filter_map(|chat| chat.update(cx, |chat, cx| chat.take_unsent(cx))).collect()
     }
 
+    /// Keeps what was typed in the last moment.
+    pub fn save_drafts(&mut self, cx: &mut Context<Self>) {
+        for chat in &self.chats {
+            chat.update(cx, |chat, cx| chat.flush_draft(cx));
+        }
+    }
+
     fn give_unsent(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
         let same = |chat: &&Entity<Chat>| {
             let chat = chat.read(cx);

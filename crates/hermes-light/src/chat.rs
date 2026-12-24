@@ -1856,7 +1856,7 @@ impl Chat {
     }
 
     /// Writes a draft that still waits for its pause in typing.
-    fn flush_draft(&mut self, cx: &mut App) {
+    pub fn flush_draft(&mut self, cx: &mut App) {
         if self.draft_task.take().is_none() {
             return;
         }

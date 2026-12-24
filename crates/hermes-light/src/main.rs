@@ -65,6 +65,14 @@ impl Root {
                 cx.refresh_windows();
             }),
             cx.observe_window_bounds(window, |_, window, cx| remember_bounds(window, cx)),
+            cx.on_app_quit(|this, cx| {
+                // Windows logs off without closing the window first.
+                if let Screen::Workspace(workspace) = &this.screen {
+                    workspace.update(cx, |workspace, cx| workspace.save_drafts(cx));
+                }
+                prefs::save_now(cx);
+                std::future::ready(())
+            }),
             cx.on_system_wake({
                 let this = cx.entity().downgrade();
                 move |cx| {
