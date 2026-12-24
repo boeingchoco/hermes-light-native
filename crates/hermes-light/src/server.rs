@@ -31,6 +31,11 @@ pub struct Server {
     pub models: HashMap<String, Arc<Models>>,
     pub commands: HashMap<String, Arc<Vec<SlashCommand>>>,
     pub defaults: HashMap<String, Defaults>,
+    /// How often the font of a profile was chosen here or arrived at the server. What the server said before that is
+    /// too old.
+    fonts: HashMap<String, u32>,
+    /// Held while a font is on its way to the server. The last one that was chosen has to arrive last.
+    font_turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Server {
@@ -46,6 +51,8 @@ impl Server {
             models: HashMap::new(),
             commands: HashMap::new(),
             defaults: HashMap::new(),
+            fonts: HashMap::new(),
+            font_turn: Arc::default(),
         }
     }
 
@@ -98,19 +105,16 @@ impl Server {
 
     /// Models, commands and the defaults of a new chat. Everything keeps its old value on an error.
     pub fn load_profile(&mut self, profile: &str, refresh_models: bool, cx: &mut Context<Self>) {
+        self.load_font(profile, cx);
         let (client, profile) = (self.client.clone(), profile.to_owned());
         cx.spawn(async move |this, cx| {
-            let (models, commands, effort, fast, font) = futures::join!(
+            let (models, commands, effort, fast) = futures::join!(
                 client.models(&profile, refresh_models),
                 client.slash_catalog(&profile),
                 client.config(&profile, None, "reasoning"),
                 client.config(&profile, None, "fast"),
-                client.font(&profile),
             );
             let _ = this.update(cx, |this, cx| {
-                if let Ok(font) = font {
-                    theme::set_font(&Place { connection: this.id.clone(), profile: profile.clone() }, font, cx);
-                }
                 let defaults = this.defaults.entry(profile.clone()).or_default();
                 if let Ok(effort) = effort {
                     defaults.effort = text(&effort["value"]);
@@ -130,6 +134,41 @@ impl Server {
             });
         })
         .detach();
+    }
+
+    fn load_font(&self, profile: &str, cx: &mut Context<Self>) {
+        let (client, asked) = (self.client.clone(), self.fonts.get(profile).copied());
+        let place = Place { connection: self.id.clone(), profile: profile.to_owned() };
+        cx.spawn(async move |this, cx| {
+            let Ok(font) = client.font(&place.profile).await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.fonts.get(&place.profile).copied() == asked {
+                    theme::set_font(&place, font, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The server keeps the font, so it is only used once the server has it. That does not depend on the view that asks.
+    pub fn set_font(&mut self, place: Place, font: String, cx: &mut Context<Self>) -> Task<Result<(), Error>> {
+        *self.fonts.entry(place.profile.clone()).or_default() += 1;
+        let (client, turn) = (self.client.clone(), self.font_turn.clone());
+        cx.spawn(async move |this, cx| {
+            let _turn = turn.lock().await;
+            let saved = client.set_font(&place.profile, &font).await;
+            if saved.is_ok() {
+                cx.update(|cx| theme::set_font(&place, font, cx));
+            }
+            let _ = this.update(cx, |this, cx| {
+                *this.fonts.entry(place.profile.clone()).or_default() += 1;
+                // Only the answer may be lost.
+                if saved.is_err() {
+                    this.load_font(&place.profile, cx);
+                }
+            });
+            saved
+        })
     }
 }
 

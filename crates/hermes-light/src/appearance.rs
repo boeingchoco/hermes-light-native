@@ -4,11 +4,12 @@ use crate::i18n::{self, Language, t, ta, tab};
 use crate::prefs::Env;
 use crate::server::{Server, explain};
 use crate::settings::{SIZES, choices, row, set_text_size, toggle};
-use crate::theme::{self, Appearance, Rgb, SWATCHES, Theme, Tokens};
+use crate::theme::{self, Appearance, Place, Rgb, SWATCHES, Theme, Tokens};
 use crate::ui::{Spinner, dot, follow_language, framed_button, icon, icon_button};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hermes_client::error::Error;
@@ -46,14 +47,14 @@ pub struct AppearancePage {
     /// The mode the cards were made for.
     dark: bool,
     market: Market,
-    /// The extension that is on its way.
-    installing: Option<String>,
+    /// The extensions that are on their way.
+    installing: Vec<String>,
     problem: Option<String>,
     preview: Option<Task<()>>,
     /// The theme under the pointer or with the focus.
     resting: Option<String>,
-    /// Dropping it cancels the request.
-    work: Option<Task<()>>,
+    /// A search of the Marketplace. Dropping it cancels the request.
+    asking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -71,7 +72,7 @@ impl AppearancePage {
                 InputEvent::Change => {
                     this.problem = None;
                     this.market = Market::Idle;
-                    this.work = None;
+                    this.asking = None;
                     cx.notify();
                 }
                 _ => {}
@@ -81,8 +82,10 @@ impl AppearancePage {
                     this.set_custom_accent(window, cx);
                 }
             }),
-            cx.subscribe_in(&font, window, |this, field, event, _, cx| match event {
-                InputEvent::PressEnter { .. } => this.set_font(field.read(cx).value().trim().to_owned(), cx),
+            cx.subscribe_in(&font, window, |this, field, event, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.set_font(field.read(cx).value().trim().to_owned(), window, cx);
+                }
                 InputEvent::Change => {
                     this.font_problem = None;
                     cx.notify();
@@ -102,11 +105,11 @@ impl AppearancePage {
             cards: Vec::new(),
             dark: false,
             market: Market::Idle,
-            installing: None,
+            installing: Vec::new(),
             problem: None,
             preview: None,
             resting: None,
-            work: None,
+            asking: None,
             _subscriptions: subscriptions,
         }
     }
@@ -166,10 +169,7 @@ impl AppearancePage {
         self.preview = None;
         self.problem = match theme {
             None => Some(t("theme.unreadable").into()),
-            Some(theme) => {
-                let label = theme.label.clone();
-                (!theme::install(theme, cx)).then(|| ta("theme.taken", label))
-            }
+            Some(theme) => keep(theme, theme::place(cx), cx),
         };
         cx.notify();
     }
@@ -206,7 +206,7 @@ impl AppearancePage {
         self.problem = None;
         self.market = Market::Busy;
         let rt = Env::get(cx).rt.clone();
-        self.work = Some(cx.spawn(async move |this, cx| {
+        self.asking = Some(cx.spawn(async move |this, cx| {
             let found = marketplace::search(&rt, &words).await;
             let _ = this.update(cx, |this, cx| {
                 this.market = Market::Idle;
@@ -221,29 +221,37 @@ impl AppearancePage {
         cx.notify();
     }
 
+    /// Goes on when the user types something else, looks for more themes, or closes the settings.
     fn install(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.installing.contains(&id) {
+            return;
+        }
         self.problem = None;
-        self.installing = Some(id.clone());
-        let rt = Env::get(cx).rt.clone();
-        self.work = Some(cx.spawn_in(window, async move |this, cx| {
+        self.installing.push(id.clone());
+        let (rt, place) = (Env::get(cx).rt.clone(), theme::place(cx));
+        cx.spawn_in(window, async move |this, cx| {
             let package = marketplace::fetch(&rt, &id).await;
             let theme = cx.background_spawn(async move { package.map(|package| theme::from_package(&package)) }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.installing = None;
-                match theme {
-                    Ok(Some(theme)) => {
-                        this.add(Some(theme), cx);
-                        // The name of the theme can be another one than its id, and it would be hidden.
-                        if this.search.read(cx).value().trim() == id {
-                            this.search.update(cx, |search, cx| search.set_value("", window, cx));
-                        }
-                    }
-                    Ok(None) => this.problem = Some(ta("theme.no_colors", &id)),
-                    Err(error) => this.problem = Some(refused(&error)),
+            let problem = match theme {
+                Ok(Some(theme)) => cx.update(|_, cx| keep(theme, place, cx)).ok().flatten(),
+                Ok(None) => Some(ta("theme.no_colors", &id)),
+                Err(error) => Some(refused(&error)),
+            };
+            let seen = this.update_in(cx, |this, window, cx| {
+                this.installing.retain(|other| *other != id);
+                // The name of the theme can be another one than its id, and it would be hidden.
+                if problem.is_none() && this.search.read(cx).value().trim() == id {
+                    this.search.update(cx, |search, cx| search.set_value("", window, cx));
                 }
+                this.preview = None;
+                this.problem = problem.clone();
                 cx.notify();
             });
-        }));
+            if let (Err(_), Some(problem)) = (seen, problem) {
+                warn(t("theme.title"), problem, cx);
+            }
+        })
+        .detach();
         cx.notify();
     }
 
@@ -270,30 +278,29 @@ impl AppearancePage {
 
     // ---- font ----
 
-    /// The server keeps the font, so it is only used once the server has it.
-    fn set_font(&mut self, name: String, cx: &mut Context<Self>) {
+    fn set_font(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
         if !name.is_empty() && !theme::has_font(&name, cx) {
             self.font_problem = Some(t("font.missing").into());
             return cx.notify();
         }
         let Some(place) = theme::place(cx) else { return };
-        let client = self.server.read(cx).client.clone();
-        cx.spawn(async move |this, cx| {
-            let saved = client.set_font(&place.profile, &name).await;
-            let _ = this.update(cx, |this, cx| {
-                match saved {
-                    Ok(()) => theme::set_font(&place, name, cx),
-                    Err(error) => this.font_problem = Some(explain(&error)),
-                }
+        let saved = self.server.update(cx, |server, cx| server.set_font(place, name, cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let problem = saved.await.err().map(|error| explain(&error));
+            let seen = this.update(cx, |this, cx| {
+                this.font_problem = problem.clone();
                 cx.notify();
             });
+            if let (Err(_), Some(problem)) = (seen, problem) {
+                warn(t("set.font"), problem, cx);
+            }
         })
         .detach();
     }
 
     fn choose_font(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.font.update(cx, |field, cx| field.set_value(name.to_owned(), window, cx));
-        self.set_font(name.to_owned(), cx);
+        self.set_font(name.to_owned(), window, cx);
     }
 
     // ---- drawing ----
@@ -412,7 +419,7 @@ impl AppearancePage {
     fn render_found(&self, found: &Found, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let mine = self.cards.iter().find(|card| card.theme.extension() == Some(&found.id));
         let name = mine.map(|card| card.theme.name.clone());
-        let busy = self.installing.as_ref() == Some(&found.id);
+        let busy = self.installing.contains(&found.id);
         let id = found.id.clone();
         let label = if name.is_some() { t("theme.use") } else { t("theme.install") };
         h_flex()
@@ -427,15 +434,12 @@ impl AppearancePage {
                 )),
             ))
             .when(busy, |d| d.child(Spinner::new(14.)))
-            .child(
-                framed_button(SharedString::from(format!("get-{id}")), cx)
-                    .label(label)
-                    .disabled(self.installing.is_some())
-                    .on_click(cx.listener(move |this, _, window, cx| match &name {
-                        Some(name) => this.pick(name, cx),
-                        None => this.install(id.clone(), window, cx),
-                    })),
-            )
+            .child(framed_button(SharedString::from(format!("get-{id}")), cx).label(label).disabled(busy).on_click(
+                cx.listener(move |this, _, window, cx| match &name {
+                    Some(name) => this.pick(name, cx),
+                    None => this.install(id.clone(), window, cx),
+                }),
+            ))
     }
 
     fn render_themes(&self, room: f32, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -448,7 +452,7 @@ impl AppearancePage {
         let cards: Vec<_> =
             self.cards.iter().filter(fits).map(|card| self.render_card(card, &current, tk, cx)).collect();
         let columns = (room / 9.).floor().clamp(2., 5.) as u16;
-        let busy = matches!(self.market, Market::Busy) || self.installing.is_some();
+        let busy = matches!(self.market, Market::Busy);
         let ask = if marketplace::is_id(&words) { t("theme.install") } else { t("theme.ask") };
         v_flex()
             .gap_2()
@@ -465,7 +469,7 @@ impl AppearancePage {
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| this.ask_marketplace(window, cx))),
                     )
-                    .when(busy, |d| d.child(Spinner::new(14.))),
+                    .when(busy || !self.installing.is_empty(), |d| d.child(Spinner::new(14.))),
             )
             .children(self.problem.clone().map(|problem| {
                 h_flex().gap_2().text_size(rems(0.78)).text_color(tk.bad).child(dot(tk.bad)).child(problem)
@@ -602,6 +606,17 @@ fn picture(t: &Tokens) -> impl IntoElement + use<> {
 }
 
 /// Built-in themes are described in the language of the app.
+/// Saves a theme and changes to it, or says why not.
+fn keep(theme: Theme, place: Option<Place>, cx: &mut App) -> Option<String> {
+    let label = theme.label.clone();
+    (!theme::install(theme, place.as_ref(), cx)).then(|| ta("theme.taken", label))
+}
+
+/// For what went wrong after the settings were closed.
+fn warn(title: &'static str, text: String, cx: &mut AsyncWindowContext) {
+    let _ = cx.update(|window, cx| window.push_notification(Notification::warning(text).title(title), cx));
+}
+
 fn describe(theme: &Theme) -> String {
     if theme.is_skin() {
         return t("theme.about.skin").into();

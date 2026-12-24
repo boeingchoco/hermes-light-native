@@ -224,14 +224,17 @@ pub fn set_accent(accent: Option<Rgb>, cx: &mut App) {
     pick(&theme.name, cx);
 }
 
-/// Saves a theme of the user and changes to it. `false` when a built-in one has its name.
-pub fn install(theme: Theme, cx: &mut App) -> bool {
+/// Saves a theme of the user and changes `place` to it. `false` when a built-in one has its name.
+pub fn install(theme: Theme, place: Option<&Place>, cx: &mut App) -> bool {
     if registry::built_in(&theme.name).is_some() {
         return false;
     }
-    let name = theme.name.clone();
-    Env::edit(cx, |prefs| prefs.themes.install(theme));
-    pick(&name, cx);
+    change(cx, |state, saved| {
+        let name = theme.name.clone();
+        saved.install(theme);
+        state.pick(saved, place, &name);
+        true
+    });
     true
 }
 
