@@ -84,9 +84,10 @@ fn fit(saved: Bounds<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
     let origin = if area.contains(&bounds.center()) {
         point(saved.origin.x, saved.origin.y.max(area.top()))
     } else {
+        // `clamp` would panic: with fractional scaling the far end can come out a hair before the near one.
         point(
-            saved.origin.x.clamp(area.left(), area.right() - size.width),
-            saved.origin.y.clamp(area.top(), area.bottom() - size.height),
+            saved.origin.x.min(area.right() - size.width).max(area.left()),
+            saved.origin.y.min(area.bottom() - size.height).max(area.top()),
         )
     };
     Bounds::new(origin, size)
@@ -125,6 +126,9 @@ mod tests {
         assert_eq!(fit(at(0., 0., 2400., 1300.), area), at(0., 0., 1920., 1040.));
         // A screen to the left.
         assert_eq!(fit(at(500., 80., 1180., 800.), at(-1280., 0., 1280., 984.)), at(-1180., 80., 1180., 800.));
+        // As wide as a second screen with 150 %, where sums are not exact.
+        let area = at(2560. / 1.5, 0., 1280., 688.);
+        assert_eq!(fit(at(100., 0., 1400., 688.), area), area);
     }
 
     #[test]
