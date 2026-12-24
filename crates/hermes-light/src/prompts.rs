@@ -32,14 +32,15 @@ impl Chat {
         let prompts = self.transcript.prompts();
         self.prompt_ui.retain(|id, _| prompts.iter().any(|p| p.id == *id));
         for prompt in prompts {
-            if self.prompt_ui.contains_key(&prompt.id) {
-                continue;
-            }
             let (count, masked) = match &prompt.kind {
                 PromptKind::Clarify { questions } => (questions.len(), false),
                 PromptKind::Secret { .. } => (1, true),
                 _ => (0, false),
             };
+            // The server can send the same request again with other questions.
+            if self.prompt_ui.get(&prompt.id).is_some_and(|ui| ui.fields.len() == count) {
+                continue;
+            }
             let mut subscriptions = Vec::new();
             let fields = (0..count)
                 .map(|_| {
