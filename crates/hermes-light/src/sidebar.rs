@@ -38,6 +38,7 @@ pub enum SidebarEvent {
     Archived(SessionKey),
     New,
     Profile(String),
+    Plugins,
     Settings,
 }
 
@@ -53,6 +54,8 @@ enum Line {
 pub struct Sidebar {
     server: Entity<Server>,
     pub profile: String,
+    /// The page about plugins is open in place of a chat.
+    pub plugins: bool,
     recents: Vec<SessionSummary>,
     messaging: Vec<SessionSummary>,
     cron: Vec<SessionSummary>,
@@ -117,6 +120,7 @@ impl Sidebar {
         Self {
             server,
             profile,
+            plugins: false,
             recents: Vec::new(),
             messaging: Vec::new(),
             cron: Vec::new(),
@@ -747,6 +751,21 @@ impl Render for Sidebar {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::New))),
                     )
                     .child(
+                        h_flex()
+                            .id("plugins")
+                            .h(px(32.))
+                            .px_2p5()
+                            .gap_2()
+                            .rounded(px(6.))
+                            .when(self.plugins, |d| d.bg(tk.row_selected))
+                            .hover(|d| d.bg(tk.fill_strong))
+                            .cursor_pointer()
+                            .text_size(rems(0.8438))
+                            .child(icon(IconName::Puzzle, 15.).text_color(tk.text_soft2))
+                            .child(t("plug.title"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Plugins))),
+                    )
+                    .child(
                         Input::new(&self.search)
                             .small()
                             .cleanable(true)
@@ -858,7 +877,7 @@ fn taken(error: Error) -> Error {
     }
 }
 
-fn profile_label(profile: &hermes_client::api::Profile) -> String {
+pub fn profile_label(profile: &hermes_client::api::Profile) -> String {
     if profile.label.trim().is_empty() { profile.name.clone() } else { profile.label.clone() }
 }
 

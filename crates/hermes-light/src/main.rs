@@ -15,6 +15,7 @@ mod log_file;
 mod model_menu;
 mod outbox;
 mod place;
+mod plugins;
 mod prefs;
 mod prompts;
 mod rows;

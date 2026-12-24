@@ -131,6 +131,614 @@
   "Undo",
   "실행 취소"
  ],
+ "plug.title": [
+  "Plugins",
+  "플러그인"
+ ],
+ "plug.installed_tab": [
+  "Installed",
+  "설치됨"
+ ],
+ "plug.catalogue_tab": [
+  "Catalogue",
+  "카탈로그"
+ ],
+ "plug.from_address": [
+  "From an address",
+  "주소로 설치"
+ ],
+ "plug.search_own": [
+  "Search installed plugins",
+  "설치한 플러그인 검색"
+ ],
+ "plug.search": [
+  "Search the catalogue",
+  "카탈로그 검색"
+ ],
+ "plug.none": [
+  "No plugins are installed yet. The catalogue has many.",
+  "아직 설치한 플러그인이 없어요. 카탈로그에서 골라 보세요."
+ ],
+ "plug.no_hits": [
+  "Nothing fits. Try other words or filters.",
+  "맞는 플러그인이 없어요. 검색어나 필터를 바꿔 보세요."
+ ],
+ "plug.show_all": [
+  "All",
+  "전체"
+ ],
+ "plug.show_on": [
+  "On",
+  "켜짐"
+ ],
+ "plug.show_off": [
+  "Off",
+  "꺼짐"
+ ],
+ "plug.show_updates": [
+  "With updates",
+  "업데이트 있음"
+ ],
+ "plug.is_on": [
+  "On",
+  "켜져 있어요"
+ ],
+ "plug.is_off": [
+  "Off",
+  "꺼져 있어요"
+ ],
+ "plug.check": [
+  "Check for updates",
+  "업데이트 확인"
+ ],
+ "plug.auto_update": [
+  "Update plugins automatically",
+  "플러그인 자동 업데이트"
+ ],
+ "plug.all_current": [
+  "All plugins are up to date.",
+  "모든 플러그인이 최신 버전이에요."
+ ],
+ "plug.update": [
+  "Update",
+  "업데이트"
+ ],
+ "plug.update_to": [
+  "Update to {A}",
+  "{A} 버전으로 업데이트"
+ ],
+ "plug.update_count": [
+  "Update all ({A})",
+  "모두 업데이트 ({A})"
+ ],
+ "plug.update_all": [
+  "Update all plugins",
+  "모든 플러그인 업데이트"
+ ],
+ "plug.updated": [
+  "Updated.",
+  "업데이트했어요."
+ ],
+ "plug.is_current": [
+  "Already up to date.",
+  "이미 최신 버전이에요."
+ ],
+ "plug.all_updated": [
+  "Updated: {A}",
+  "업데이트됨: {A}"
+ ],
+ "plug.all_review": [
+  "Waiting for your answer: {A}",
+  "확인이 필요해요: {A}"
+ ],
+ "plug.all_failed": [
+  "{A} was not updated: {B}",
+  "{A} 업데이트 실패: {B}"
+ ],
+ "plug.all_skipped": [
+  "{A} was skipped: {B}",
+  "{A} 건너뜀: {B}"
+ ],
+ "plug.ask_update": [
+  "Update {A}?",
+  "{A} 플러그인을 업데이트할까요?"
+ ],
+ "plug.not_updated": [
+  "{A} was not updated",
+  "{A} 플러그인을 업데이트하지 않았어요"
+ ],
+ "plug.adds": [
+  "Nothing was changed yet. The new version adds:",
+  "아직 바뀐 것은 없어요. 새 버전에는 다음이 추가돼요."
+ ],
+ "plug.scan_caution": [
+  "Nothing was changed yet. The security scan of the new version asks you to look at this first:",
+  "아직 바뀐 것은 없어요. 새 버전을 보안 검사한 결과, 먼저 확인할 내용이 있어요."
+ ],
+ "plug.scan_danger": [
+  "The security scan found the new version dangerous. The server refuses it, and the old version stays:",
+  "보안 검사에서 새 버전이 위험하다고 나왔어요. 서버가 업데이트를 막았고, 지금 버전은 그대로예요."
+ ],
+ "plug.update_anyway": [
+  "Update anyway",
+  "그래도 업데이트"
+ ],
+ "plug.update_waits": [
+  "The update needs your answer. Nothing was changed yet.",
+  "업데이트하려면 확인이 필요해요. 아직 바뀐 것은 없어요."
+ ],
+ "plug.review": [
+  "Review",
+  "확인하기"
+ ],
+ "plug.more": [
+  "{A} more",
+  "그 밖에 {A}개"
+ ],
+ "plug.remove": [
+  "Uninstall",
+  "제거"
+ ],
+ "plug.removed": [
+  "Uninstalled.",
+  "제거했어요."
+ ],
+ "plug.remove_title": [
+  "Uninstall {A}?",
+  "{A} 플러그인을 제거할까요?"
+ ],
+ "plug.remove_text": [
+  "Its files are deleted from the server. You can install it again later.",
+  "서버에서 플러그인 파일이 삭제돼요. 나중에 다시 설치할 수 있어요."
+ ],
+ "plug.remove_text_desktop": [
+  "Its files are deleted from the server, and with them its screen for the official desktop app. You can install it again later.",
+  "서버에서 플러그인 파일이 삭제되고, 공식 데스크톱 앱용 화면도 함께 없어져요. 나중에 다시 설치할 수 있어요."
+ ],
+ "plug.fail_switch": [
+  "{A} could not be switched",
+  "{A} 플러그인을 켜거나 끄지 못했어요"
+ ],
+ "plug.fail_update": [
+  "{A} could not be updated",
+  "{A} 플러그인을 업데이트하지 못했어요"
+ ],
+ "plug.fail_remove": [
+  "{A} could not be uninstalled",
+  "{A} 플러그인을 제거하지 못했어요"
+ ],
+ "plug.fail_install": [
+  "{A} was not installed",
+  "{A} 플러그인을 설치하지 못했어요"
+ ],
+ "plug.fail_check": [
+  "Updates could not be checked",
+  "업데이트를 확인하지 못했어요"
+ ],
+ "plug.uncertain": [
+  "The answer got lost, and the server may still be at work. Look at the list before you try again.",
+  "응답을 받지 못했어요. 서버에서 작업이 계속되고 있을 수 있으니, 다시 시도하기 전에 목록을 확인하세요."
+ ],
+ "plug.source_moved": [
+  "The source changed after you looked at it, and nothing was installed. This is what it holds now.",
+  "확인하는 사이에 소스가 바뀌어서 설치하지 않았어요. 지금 내용을 다시 확인하세요."
+ ],
+ "plug.restart": [
+  "Restart Hermes",
+  "Hermes 재시작"
+ ],
+ "plug.restart_needed": [
+  "Works only after a restart of Hermes on the server.",
+  "서버의 Hermes를 재시작해야 작동해요."
+ ],
+ "plug.restart_packages": [
+  "Works only after a restart of Hermes on the server, which then loads: {A}",
+  "서버의 Hermes를 재시작해야 작동해요. 재시작하면 다음 패키지를 불러와요: {A}"
+ ],
+ "plug.due": [
+  "Waiting for a restart of Hermes: {A}",
+  "Hermes를 재시작해야 작동하는 플러그인: {A}"
+ ],
+ "plug.restarting": [
+  "Hermes is restarting on the server…",
+  "서버에서 Hermes를 재시작하는 중…"
+ ],
+ "plug.restarted": [
+  "Hermes was restarted.",
+  "Hermes를 재시작했어요."
+ ],
+ "plug.restart_failed": [
+  "Hermes did not restart. Look at the server.",
+  "Hermes가 재시작되지 않았어요. 서버를 확인하세요."
+ ],
+ "plug.restart_title": [
+  "Restart Hermes on the server?",
+  "서버의 Hermes를 재시작할까요?"
+ ],
+ "plug.restart_text": [
+  "Answers that are running now stop. It is back within seconds, and this app connects again by itself.",
+  "지금 진행 중인 답변이 중단돼요. 몇 초 뒤 다시 켜지고, 이 앱은 자동으로 다시 연결돼요."
+ ],
+ "plug.restart_shared_title": [
+  "Restart Hermes for all these agents?",
+  "여러 에이전트가 함께 쓰는 Hermes를 재시작할까요?"
+ ],
+ "plug.restart_shared_text": [
+  "They run together, and the answers they are working on stop: {A}. It is back within seconds, and this app connects again by itself.",
+  "다음 에이전트가 함께 실행되고 있어서, 진행 중인 답변이 모두 중단돼요: {A}. 몇 초 뒤 다시 켜지고, 이 앱은 자동으로 다시 연결돼요."
+ ],
+ "plug.server_failed": [
+  "The server “{A}” of this plugin did not start: {B}",
+  "이 플러그인의 \"{A}\" 서버가 시작되지 않았어요: {B}"
+ ],
+ "plug.server_away": [
+  "{A} is not connected.",
+  "{A} 서버가 연결되지 않았어요."
+ ],
+ "plug.servers": [
+  "Its servers",
+  "플러그인 서버"
+ ],
+ "plug.settings": [
+  "Settings",
+  "설정"
+ ],
+ "plug.required": [
+  "required",
+  "필수"
+ ],
+ "plug.secret_kept": [
+  "Saved. Type to replace it.",
+  "저장되어 있어요. 바꾸려면 새로 입력하세요."
+ ],
+ "plug.secret_place": [
+  "It is kept on the server, in the agent's .env as {A}.",
+  "서버에 있는 에이전트의 .env에 {A} 이름으로 저장돼요."
+ ],
+ "plug.field_wrong": [
+  "{A}: {B}",
+  "{A}: {B}"
+ ],
+ "plug.want_number": [
+  "enter a number.",
+  "숫자를 입력하세요."
+ ],
+ "plug.want_json": [
+  "enter a JSON list or object.",
+  "JSON 목록이나 객체를 입력하세요."
+ ],
+ "plug.tools_title": [
+  "Its tools",
+  "제공하는 도구"
+ ],
+ "plug.origin": [
+  "Where it is from",
+  "출처"
+ ],
+ "plug.from_hermes": [
+  "Part of Hermes",
+  "Hermes 기본 제공"
+ ],
+ "plug.from_elsewhere": [
+  "Unverified",
+  "미확인"
+ ],
+ "plug.pinned_badge": [
+  "Pinned",
+  "버전 고정"
+ ],
+ "plug.pinned": [
+  "Pinned to commit {A}. It is not updated.",
+  "커밋 {A}에 고정되어 있어서 업데이트되지 않아요."
+ ],
+ "plug.at_commit": [
+  "Commit {A}",
+  "커밋 {A}"
+ ],
+ "plug.source_catalogue": [
+  "From the catalogue, as {A}",
+  "카탈로그의 {A}"
+ ],
+ "plug.source_bundled": [
+  "It comes with Hermes.",
+  "Hermes에 포함된 플러그인이에요."
+ ],
+ "plug.source_git": [
+  "From a git address. Nobody checked it for the catalogue.",
+  "git 주소에서 설치했어요. 카탈로그에서 확인한 플러그인이 아니에요."
+ ],
+ "plug.source_user": [
+  "A folder on the server. Nobody checked it for the catalogue.",
+  "서버의 폴더에 있어요. 카탈로그에서 확인한 플러그인이 아니에요."
+ ],
+ "plug.source_project": [
+  "From the folder that the agent works in.",
+  "에이전트의 작업 폴더에 있어요."
+ ],
+ "plug.source_package": [
+  "From a Python package on the server.",
+  "서버에 설치된 Python 패키지에 있어요."
+ ],
+ "plug.see_entry": [
+  "Show in the catalogue",
+  "카탈로그에서 보기"
+ ],
+ "plug.see_own": [
+  "Open",
+  "열기"
+ ],
+ "plug.desktop_title": [
+  "Desktop screen",
+  "데스크톱 앱 화면"
+ ],
+ "plug.desktop_not_shown": [
+  "It also has a screen for the official desktop app, which this version does not show.",
+  "공식 데스크톱 앱용 화면도 있지만, 이 버전에서는 표시되지 않아요."
+ ],
+ "plug.desktop_only": [
+  "It is only a screen for the official desktop app, which this version does not show. There is nothing in it for the server.",
+  "공식 데스크톱 앱용 화면만 있는 플러그인이에요. 이 버전에서는 표시되지 않고, 서버에 설치할 내용도 없어요."
+ ],
+ "plug.all_categories": [
+  "All categories",
+  "모든 분류"
+ ],
+ "plug.cat_desktop": [
+  "Desktop window",
+  "데스크톱 화면"
+ ],
+ "plug.cat_memory": [
+  "Memory",
+  "메모리"
+ ],
+ "plug.cat_platform": [
+  "Messaging apps",
+  "메신저"
+ ],
+ "plug.cat_web": [
+  "Web",
+  "웹"
+ ],
+ "plug.cat_tools": [
+  "Tools",
+  "도구"
+ ],
+ "plug.cat_voice": [
+  "Voice",
+  "음성"
+ ],
+ "plug.cat_automation": [
+  "Automation",
+  "자동화"
+ ],
+ "plug.cat_models": [
+  "Models",
+  "모델"
+ ],
+ "plug.cat_general": [
+  "Other",
+  "기타"
+ ],
+ "plug.all_tiers": [
+  "Any origin",
+  "모든 제작자"
+ ],
+ "plug.official": [
+  "Official",
+  "공식"
+ ],
+ "plug.verified": [
+  "Verified",
+  "인증됨"
+ ],
+ "plug.community": [
+  "Community",
+  "커뮤니티"
+ ],
+ "plug.official_text": [
+  "Maintained by Nous Research, who make Hermes.",
+  "Hermes를 만드는 Nous Research가 관리해요."
+ ],
+ "plug.verified_text": [
+  "From the maker of what it connects to, verified by Nous Research.",
+  "연결하는 서비스의 제작사가 만들었고, Nous Research가 이를 확인했어요."
+ ],
+ "plug.community_text": [
+  "Made by others. The catalogue scanned this version, but nobody vouches for it.",
+  "다른 사람이 만든 플러그인이에요. 카탈로그에서 이 버전을 검사했지만, 안전을 보증하지는 않아요."
+ ],
+ "plug.reload_catalogue": [
+  "Load the catalogue again",
+  "카탈로그 새로고침"
+ ],
+ "plug.is_installed": [
+  "Installed",
+  "설치됨"
+ ],
+ "plug.has_update": [
+  "Update available",
+  "업데이트 있음"
+ ],
+ "plug.installing": [
+  "Installing…",
+  "설치하는 중…"
+ ],
+ "plug.by": [
+  "by {A}",
+  "제작: {A}"
+ ],
+ "plug.issues": [
+  "Known issues",
+  "알려진 문제"
+ ],
+ "plug.facts": [
+  "What it brings and needs",
+  "제공하는 것과 필요한 것"
+ ],
+ "plug.tools": [
+  "Tools: {A}",
+  "도구: {A}"
+ ],
+ "plug.hooks": [
+  "Hooks into: {A}",
+  "개입하는 시점: {A}"
+ ],
+ "plug.middleware": [
+  "Middleware: {A}",
+  "미들웨어: {A}"
+ ],
+ "plug.env": [
+  "Needs these variables: {A}",
+  "필요한 환경 변수: {A}"
+ ],
+ "plug.platforms": [
+  "Runs on: {A}",
+  "지원하는 서버 운영체제: {A}"
+ ],
+ "plug.requires": [
+  "Needs Hermes {A}",
+  "필요한 Hermes 버전: {A}"
+ ],
+ "plug.links": [
+  "Read more in the browser",
+  "브라우저에서 자세히 보기"
+ ],
+ "plug.link_code": [
+  "Source code",
+  "소스 코드"
+ ],
+ "plug.link_docs": [
+  "Documentation",
+  "문서"
+ ],
+ "plug.link_picture": [
+  "Picture {A}",
+  "화면 {A}"
+ ],
+ "plug.review_install": [
+  "Install…",
+  "설치…"
+ ],
+ "plug.install_title": [
+  "Install {A}",
+  "{A} 설치"
+ ],
+ "plug.address_title": [
+  "Install from an address",
+  "주소로 설치"
+ ],
+ "plug.address_hint": [
+  "https://github.com/owner/repo or owner/repo",
+  "https://github.com/owner/repo 또는 owner/repo"
+ ],
+ "plug.commit_hint": [
+  "Commit to stay at, 40 characters (optional)",
+  "고정할 커밋, 40자 (선택)"
+ ],
+ "plug.commit_wrong": [
+  "A commit has 40 characters, 0 to 9 and a to f. Branches and tags are not accepted.",
+  "커밋은 0~9와 a~f로 된 40자예요. 브랜치나 태그는 쓸 수 없어요."
+ ],
+ "plug.address_note": [
+  "The server reads the source first. Nothing is installed before you have seen what it holds.",
+  "서버가 먼저 소스를 읽어요. 내용을 확인하기 전에는 아무것도 설치되지 않아요."
+ ],
+ "plug.folder": [
+  "Folder: {A}",
+  "폴더: {A}"
+ ],
+ "plug.for_agent": [
+  "For the agent {A}",
+  "설치할 에이전트: {A}"
+ ],
+ "plug.read": [
+  "Read the source",
+  "소스 읽기"
+ ],
+ "plug.reading": [
+  "The server reads the source. Nothing is installed yet.",
+  "서버가 소스를 읽는 중이에요. 아직 설치된 것은 없어요."
+ ],
+ "plug.read_at": [
+  "Read at commit {A}. Exactly this version is installed.",
+  "커밋 {A}의 내용을 확인했어요. 이 버전 그대로 설치돼요."
+ ],
+ "plug.unverified": [
+  "Unverified: this address is not in the catalogue. Install it only if you trust who made it.",
+  "확인되지 않은 플러그인이에요. 카탈로그에 없는 주소이니, 제작자를 믿을 수 있을 때만 설치하세요."
+ ],
+ "plug.does": [
+  "What it does",
+  "하는 일"
+ ],
+ "plug.runs_there": [
+  "Its code runs on the server, with everything Hermes itself may do there.",
+  "플러그인 코드는 서버에서 Hermes와 같은 권한으로 실행돼요."
+ ],
+ "plug.rights": [
+  "What you allow it with the installation",
+  "설치하면 허용되는 권한"
+ ],
+ "plug.no_rights": [
+  "It asks for no further rights.",
+  "추가로 요청하는 권한은 없어요."
+ ],
+ "plug.enable_after": [
+  "Switch it on after installing",
+  "설치한 뒤 바로 켜기"
+ ],
+ "plug.exists": [
+  "{A} is installed already. It stays as it is unless you switch this on:",
+  "{A} 플러그인이 이미 설치되어 있어요. 아래 스위치를 켜야 새로 덮어써요."
+ ],
+ "plug.force": [
+  "Replace a copy that is there, and accept a scan that asks for caution",
+  "이미 있으면 덮어쓰고, 보안 검사에서 주의가 나와도 설치"
+ ],
+ "plug.install": [
+  "Install",
+  "설치"
+ ],
+ "plug.installing_note": [
+  "Installing on the server. This can take a few minutes.",
+  "서버에 설치하는 중이에요. 몇 분 걸릴 수 있어요."
+ ],
+ "plug.background": [
+  "Go on in the background",
+  "백그라운드에서 계속"
+ ],
+ "plug.installed": [
+  "Installed and ready.",
+  "설치했어요. 바로 쓸 수 있어요."
+ ],
+ "plug.installed_next_chat": [
+  "Installed. New chats have all of it.",
+  "설치했어요. 새 채팅부터 모든 기능을 쓸 수 있어요."
+ ],
+ "plug.installed_off": [
+  "Installed, and switched off.",
+  "설치했어요. 지금은 꺼져 있어요."
+ ],
+ "plug.needs_values": [
+  "It does not work before it has these variables: {A}",
+  "다음 환경 변수를 입력해야 작동해요: {A}"
+ ],
+ "plug.enter_values": [
+  "Enter them",
+  "입력하기"
+ ],
+ "plug.values_title": [
+  "What {A} needs",
+  "{A}에 필요한 값"
+ ],
+ "plug.values_note": [
+  "The plugin is installed, but it does not work without these. They are kept on the server, in the agent's .env, and not in this app.",
+  "플러그인은 설치됐지만 이 값이 있어야 작동해요. 값은 서버에 있는 에이전트의 .env에만 저장되고, 이 앱에는 남지 않아요."
+ ],
+ "plug.later": [
+  "Later",
+  "나중에"
+ ],
  "list.title": [
   "Chats",
   "채팅"

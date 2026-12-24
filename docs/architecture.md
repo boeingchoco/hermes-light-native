@@ -16,6 +16,7 @@
 | `http` | REST; no redirects, errors with a stable reason |
 | `rpc`, `cursor` | the WebSocket driver: dialling, heartbeat, subscriptions, replay |
 | `client`, `api`, `wire` | the public calls and the events for the window |
+| `plugins` | plugins of an agent and their catalogue: typed calls and answers |
 | `transcript` | turns stored rows and live events into rows to draw; pure, without IO or clock |
 
 The network runs on a small tokio runtime. The window runs on GPUI's executor, so every public `async fn` can be awaited
@@ -38,6 +39,11 @@ hands every event to the window once and in order:
 the client repeats these calls as often as it needs. Calls without such an id (`session.steer`, `session.redirect`) are
 never repeated by themselves: when their answer is lost, the user decides.
 
+The same goes for every call that changes a plugin. It fails at once while the connection is away, and when its answer is
+lost the window says so and reads the list again. Only reading calls (`list`, `inspect`, `check`, the catalogue) may be
+repeated. An install names the commit that `inspect` read; when the source has moved since, the client refuses and the
+window asks again.
+
 Answers to approvals carry the `prompt_id` and the generation of the turn that asked. An answer that comes too late
 cannot reach a later turn.
 
@@ -46,6 +52,13 @@ cannot reach a later turn.
 `Root` shows either `Connect` or a `Workspace`. A `Workspace` belongs to one connection and holds the `Sidebar` and some
 open `Chat`s, of which one is on the screen. A `Chat` owns its `Transcript`, its `Composer` and the cards of `prompts.rs`.
 `Workspace::pump` hands the events of the client over in batches, once per frame.
+
+### Plugins
+
+The page about plugins (`plugins/page.rs`) takes the place of the active chat while it is open. `plugins/store.rs` belongs to
+the `Workspace` and owns the lists and every running change, so an install goes on and is reported when the page or its
+dialog is closed. `plugins/desktop.rs` holds what the page says about plugins with a screen of their own; this app does not
+run those.
 
 ### Themes
 
