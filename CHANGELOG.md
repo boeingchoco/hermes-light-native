@@ -27,6 +27,7 @@ The app has the version of the Hermes Agent release it is made for.
   exactly that commit. When the scan of the server objects, it shows why.
 - Updates for one plugin or all, automatic updates, uninstall, and the settings of a plugin with its keys.
 - When a plugin needs a restart of the gateway, the page says so and offers it. It names the other agents it would stop.
+  When the server process that the app talks to has to start anew, the page says what to do there.
 - Install a pinned desktop screen separately from the catalogue. Enabled screens can add themes.
 - Enable local desktop plugin screens in Plugins: pages in the sidebar, panes, settings, commands (Ctrl+Shift+J), menus,
   dialogs, status chips and controls around the message box, drawn natively with the plugin's styles and your theme.

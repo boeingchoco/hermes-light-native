@@ -3,45 +3,33 @@
 //! is by then.
 
 use super::catalogue::Catalogue;
+use super::due::{AllDue, Due, Slot, Wait};
 use super::install;
+use super::listing::{Asked, Listing, Load};
+use super::page::short;
+use super::{cut, listed};
 use crate::dialogs;
 use crate::i18n::{t, ta, tab};
 use crate::server::{Server, explain};
 use crate::sidebar::profile_label;
-use crate::ui::quiet_button;
+use crate::ui::{quiet_button, visible_line, visible_text};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::*;
 use hermes_client::Error;
 use hermes_client::client::Client;
 use hermes_client::plugins::{
-    Accepted, Activation, Checked, Finding, Install, Installed, Outcome, Plugin, Switched, Updated, UpdatedAll,
+    Accepted, Activation, Checked, Finding, Install, Installed, Outcome, Plugin, Restart, Status, Switched, Updated,
+    UpdatedAll,
 };
 use serde_json::{Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
 /// The gateway looks for new entries every few hours.
 const CATALOGUE_AGE: Duration = Duration::from_secs(3600);
 const FINDINGS: usize = 8;
-
-#[derive(Default)]
-pub enum Load<T> {
-    #[default]
-    Waiting,
-    Ready(T),
-    Failed(String),
-}
-
-impl<T> Load<T> {
-    pub fn ready(&self) -> Option<&T> {
-        match self {
-            Load::Ready(value) => Some(value),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Work {
@@ -51,9 +39,6 @@ pub enum Work {
     Remove,
     Install,
 }
-
-/// An agent, and one of its plugins or the source of an install.
-type Slot = (String, String);
 
 /// The changes that run now. A plugin takes one at a time.
 #[derive(Default)]
@@ -67,29 +52,6 @@ impl Running {
         }
         self.0.insert(slot.clone(), work);
         Ok(())
-    }
-}
-
-/// What a restart of the gateway would do with a plugin.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Wait {
-    /// Load it: the running gateway could not.
-    Start,
-    /// End it: a gateway cannot unload what it once loaded.
-    Stop,
-}
-
-pub struct Due {
-    name: String,
-    pub wait: Wait,
-    /// Packages that the gateway lacks until then.
-    pub missing: Vec<String>,
-}
-
-impl Due {
-    /// Whether it still holds for the plugin as the list has it now.
-    fn holds(&self, plugin: Option<&Plugin>) -> bool {
-        plugin.is_some_and(Plugin::is_enabled) == (self.wait == Wait::Start)
     }
 }
 
@@ -116,19 +78,41 @@ struct Question {
     accepted: Option<Accepted>,
 }
 
-fn question(profile: &str, plugin: &Plugin, accepted: Accepted, answer: &Updated) -> Option<Question> {
-    let (text, accepted) = match answer {
+/// `before` is what the user has agreed to by now.
+fn question(profile: &str, plugin: &Plugin, before: &Accepted, answer: &Updated) -> Option<Question> {
+    let sha = match answer {
         Updated::Done { .. } => return None,
-        Updated::NeedsConsent { added, .. } => {
-            (format!("{}\n\n{}", t("plug.adds"), bullets(added)), Some(Accepted { additions: true, ..accepted }))
-        }
-        Updated::Blocked { can_accept, findings, text } => {
-            let intro = t(if *can_accept { "plug.scan_caution" } else { "plug.scan_danger" });
-            let found = if findings.is_empty() { brief(text) } else { findings_text(findings) };
-            (format!("{intro}\n\n{found}"), can_accept.then_some(Accepted { findings: true, ..accepted }))
-        }
+        Updated::NeedsConsent { sha, .. } | Updated::Blocked { sha, .. } => sha.clone(),
     };
-    Some(Question { profile: profile.to_owned(), plugin: plugin.clone(), text, accepted })
+    let is_same = before.sha == sha;
+    // What was agreed to for one commit says nothing about the next.
+    let agreed = Accepted { sha: sha.clone(), ..if is_same { before.clone() } else { Accepted::default() } };
+    let mut text = Vec::new();
+    if before.is_any() && !is_same {
+        text.push(t("plug.newer").to_owned());
+    }
+    let mut accepted = match answer {
+        Updated::Blocked { can_accept, findings, text: report, .. } => {
+            text.push(t(if *can_accept { "plug.scan_caution" } else { "plug.scan_danger" }).into());
+            text.push(if findings.is_empty() { brief(report) } else { findings_text(findings) });
+            can_accept.then_some(Accepted { findings: true, ..agreed })
+        }
+        Updated::NeedsConsent { added, .. } => {
+            // Never cut: this is what the user agrees to.
+            let added: Vec<_> = added.iter().map(|text| visible_text(text)).collect();
+            text.extend([t("plug.adds").into(), bullets(&added)]);
+            Some(Accepted { additions: true, ..agreed })
+        }
+        Updated::Done { .. } => None,
+    };
+    if let Some(sha) = &sha {
+        text.push(ta("plug.at_commit", short(sha)));
+    } else if plugin.catalogue_name.is_some() && accepted.is_some() {
+        // Nobody could tell later whether a yes was meant for that version.
+        accepted = None;
+        text.push(t("plug.commit_unknown").into());
+    }
+    Some(Question { profile: profile.to_owned(), plugin: plugin.clone(), text: text.join("\n\n"), accepted })
 }
 
 /// How an install ended that the gateway did not undo.
@@ -151,24 +135,56 @@ trait Answer {
     fn is_final(&self) -> bool {
         true
     }
+
+    /// Something that the user has to know about a change that was made.
+    fn remark(&self) -> Option<String> {
+        None
+    }
+
+    /// What to tell of a failure away from where the user made the change.
+    fn blame(error: &Error) -> String {
+        brief(&said(error))
+    }
 }
 
 impl Answer for () {}
 impl Answer for Switched {}
-impl Answer for Landed {}
-impl Answer for Option<Plugin> {}
+impl Answer for Landed {
+    fn remark(&self) -> Option<String> {
+        match self {
+            Landed::Done(done) => done.instead.as_ref().map(|source| ta("plug.other_source", visible_line(source))),
+            Landed::Off { .. } => None,
+        }
+    }
+}
+/// The answer to new settings. The gateway can quote a value that it refuses, which is not for a note.
+impl Answer for Option<Plugin> {
+    fn blame(error: &Error) -> String {
+        if is_uncertain(error) { said(error) } else { t("plug.save_failed").into() }
+    }
+}
 impl Answer for Updated {
     fn is_final(&self) -> bool {
         matches!(self, Updated::Done { .. })
+    }
+
+    fn remark(&self) -> Option<String> {
+        match self {
+            Updated::Done { instead, .. } => instead.as_ref().map(|sha| ta("plug.other_commit", short(sha))),
+            _ => None,
+        }
     }
 }
 
 /// What to tell when the user has gone to another server before the answer came.
 fn left_behind<T: Answer>(server: &str, result: &Result<T, Error>) -> Told {
     match result {
-        Ok(answer) if answer.is_final() => Told::Fine(ta("plug.left_done", server)),
+        Ok(answer) if answer.is_final() => match answer.remark() {
+            Some(remark) => Told::Trouble(tab("plug.on_server", server, remark)),
+            None => Told::Fine(ta("plug.left_done", server)),
+        },
         Ok(_) => Told::Trouble(ta("plug.left_waits", server)),
-        Err(error) => Told::Trouble(tab("plug.on_server", server, brief(&said(error)))),
+        Err(error) => Told::Trouble(tab("plug.on_server", server, T::blame(error))),
     }
 }
 
@@ -189,21 +205,22 @@ fn land<T>(
 pub struct PluginStore {
     server: Entity<Server>,
     pub profile: String,
-    /// Those of `profile`.
-    pub plugins: Load<Vec<Plugin>>,
+    /// The plugins of `profile`.
+    pub list: Listing,
     pub auto_update: Option<bool>,
+    /// The switch for `auto_update` was used, and the answer is not here yet.
+    pub switching_auto: bool,
     pub catalogue: Load<Rc<Catalogue>>,
     running: Running,
-    due: BTreeMap<Slot, Due>,
+    due: AllDue,
     /// Looking for updates, or running them all.
     pub checking: bool,
     pub updating_all: bool,
     pub restarting: bool,
     /// The page is on the screen.
     shown: bool,
-    /// The connection was away since the last answer.
-    dropped: bool,
     reading: Task<()>,
+    reading_auto: Task<()>,
     reading_catalogue: Option<Task<()>>,
 }
 
@@ -212,17 +229,18 @@ impl PluginStore {
         Self {
             server,
             profile,
-            plugins: Load::Waiting,
+            list: Listing::default(),
             auto_update: None,
+            switching_auto: false,
             catalogue: Load::Waiting,
             running: Running::default(),
-            due: BTreeMap::new(),
+            due: AllDue::default(),
             checking: false,
             updating_all: false,
             restarting: false,
             shown: false,
-            dropped: false,
             reading: Task::ready(()),
+            reading_auto: Task::ready(()),
             reading_catalogue: None,
         }
     }
@@ -264,9 +282,10 @@ impl PluginStore {
             return;
         }
         self.profile = profile;
-        self.plugins = Load::Waiting;
+        self.list.clear();
         self.auto_update = None;
         self.reading = Task::ready(());
+        self.reading_auto = Task::ready(());
         if self.shown {
             self.reload(cx);
         }
@@ -274,69 +293,77 @@ impl PluginStore {
     }
 
     /// The connection came or went.
-    pub fn set_online(&mut self, online: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if !online {
-            self.dropped = true;
-            return;
-        }
-        // The gateway may have started anew, and nobody knows which plugins still wait for that.
-        if std::mem::take(&mut self.dropped) {
-            self.due.clear();
-            window.remove_notification::<DueNote>(cx);
-        }
-        if self.shown {
+    pub fn set_online(&mut self, online: bool, cx: &mut Context<Self>) {
+        if online && self.shown {
             self.reload(cx);
+        }
+    }
+
+    /// The first words of the server on a new connection.
+    pub fn greeted(&mut self, greeting: &Value, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = greeting["replay_epoch"].as_str() else { return };
+        for slot in self.due.greeted(run) {
+            self.tell_due(&slot, window, cx);
         }
         cx.notify();
     }
 
-    /// Keeps what is on the screen until the answer is here.
+    /// Keeps what is on the screen until the answers are here, and shows each as soon as it is.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        let (client, profile) = (self.client(cx), self.profile.clone());
+        let (client, profile, asked) = (self.client(cx), self.profile.clone(), self.list.ask());
         self.reading = cx.spawn(async move |this, cx| {
-            let (plugins, auto) = futures::join!(client.plugins(&profile), client.plugin_auto_update(&profile));
+            let answer = client.plugins(&profile).await;
+            let _ = this.update(cx, |this, cx| this.listed(asked, answer, cx));
+        });
+        self.read_auto_update(cx);
+        cx.notify();
+    }
+
+    fn read_auto_update(&mut self, cx: &mut Context<Self>) {
+        // The answer to the switch says it.
+        if self.switching_auto {
+            return;
+        }
+        let (client, profile) = (self.client(cx), self.profile.clone());
+        self.reading_auto = cx.spawn(async move |this, cx| {
+            let Ok(auto) = client.plugin_auto_update(&profile).await else { return };
             let _ = this.update(cx, |this, cx| {
-                match plugins {
-                    Ok(plugins) => this.set_plugins(plugins),
-                    Err(error) if this.plugins.ready().is_none() => this.plugins = Load::Failed(explain(&error)),
-                    Err(_) => {}
-                }
-                this.auto_update = auto.ok().or(this.auto_update);
+                this.auto_update = Some(auto);
                 cx.notify();
             });
         });
-        cx.notify();
     }
 
-    fn set_plugins(&mut self, plugins: Vec<Plugin>) {
-        let (profile, listed) = (&self.profile, &plugins);
-        self.due.retain(|(owner, id), due| owner != profile || due.holds(listed.iter().find(|p| p.id() == id)));
-        self.plugins = Load::Ready(plugins.into_iter().filter(Plugin::is_listed).collect());
+    fn listed(&mut self, asked: Asked, answer: Result<Vec<Plugin>, Error>, cx: &mut Context<Self>) {
+        if self.list.is_late(asked) {
+            return self.reload(cx);
+        }
+        if let Ok(plugins) = &answer {
+            self.due.follow(&self.profile, plugins);
+        }
+        self.list.set(answer);
+        cx.notify();
     }
 
     /// The row as the gateway has it now.
     fn put(&mut self, profile: &str, plugin: Option<Plugin>, cx: &mut Context<Self>) {
-        let Load::Ready(plugins) = &mut self.plugins else { return };
-        if self.profile != profile {
-            return;
-        }
-        match plugin.and_then(|new| Some((plugins.iter_mut().find(|old| old.id() == new.id())?, new))) {
-            Some((old, new)) => *old = new,
-            None => self.reload(cx),
+        if self.profile == profile && !self.list.put(plugin) {
+            self.reload(cx);
         }
     }
 
     pub fn plugin(&self, id: &str) -> Option<&Plugin> {
-        self.plugins.ready()?.iter().find(|plugin| plugin.id() == id)
+        self.list.rows.ready()?.iter().find(|plugin| plugin.id() == id)
     }
 
     /// The copy that was installed from this entry of the catalogue.
     pub fn installed(&self, entry: &str) -> Option<&Plugin> {
-        let own = |plugin: &&Plugin| match &plugin.catalogue_name {
-            Some(name) => name == entry,
-            None => plugin.name == entry,
-        };
-        self.plugins.ready()?.iter().find(own)
+        self.list.rows.ready()?.iter().find(|plugin| is_from(plugin, entry))
+    }
+
+    /// Another plugin that has the name of this entry.
+    pub fn namesake(&self, entry: &str) -> Option<&Plugin> {
+        self.list.rows.ready()?.iter().find(|plugin| plugin.name == entry && !is_from(plugin, entry))
     }
 
     pub fn need_catalogue(&mut self, again: bool, cx: &mut Context<Self>) {
@@ -367,6 +394,13 @@ impl PluginStore {
         cx.notify();
     }
 
+    /// A review has read it anew.
+    pub fn set_catalogue(&mut self, catalogue: Catalogue, cx: &mut Context<Self>) {
+        self.reading_catalogue = None;
+        self.catalogue = Load::Ready(Rc::new(catalogue));
+        cx.notify();
+    }
+
     pub fn is_reading_catalogue(&self) -> bool {
         self.reading_catalogue.is_some()
     }
@@ -388,16 +422,16 @@ impl PluginStore {
         self.due.get(&self.slot(id))
     }
 
-    pub fn all_due(&self, wait: Wait) -> Vec<&str> {
-        let own = self.due.iter().filter(|((owner, _), due)| *owner == self.profile && due.wait == wait);
-        own.map(|(_, due)| due.name.as_str()).collect()
+    pub fn all_due(&self) -> impl Iterator<Item = &Due> {
+        self.due.of(&self.profile)
     }
 
-    /// The title of a note. The page may show another agent by now.
+    /// The title of a note. It can stay while the user goes on to another agent.
     fn titled(&self, profile: &str, name: &str, cx: &App) -> String {
-        match self.agent(profile, cx).filter(|_| self.profile != profile) {
+        let name = visible_line(name);
+        match self.agent(profile, cx) {
             Some(agent) => format!("{name} · {agent}"),
-            None => name.to_owned(),
+            None => name,
         }
     }
 
@@ -418,12 +452,13 @@ impl PluginStore {
             return cx.defer_in(window, move |this, window, cx| done(this, slot.0, Err(refused), window, cx));
         }
         let call = call(self.client(cx), slot.0.clone());
-        let (server, id) = (self.server.read(cx).label.clone(), slot.1.clone());
+        let (server, title) = (self.server.read(cx).label.clone(), self.titled(&slot.0, &slot.1, cx));
         cx.spawn_in(window, async move |this, cx| {
             let result = call.await;
-            let gone = |result| left_behind(&server, &result).into_notification(id);
+            let gone = |result| left_behind(&server, &result).into_notification(title);
             land(&this, cx, result, gone, |this, result, window, cx| {
                 this.running.0.remove(&slot);
+                this.list.changed();
                 if result.as_ref().is_err_and(is_uncertain) && this.profile == slot.0 {
                     this.reload(cx);
                 }
@@ -449,10 +484,11 @@ impl PluginStore {
             move |this, profile, result, window, cx| match result {
                 Ok(done) => {
                     this.put(&profile, done.plugin, cx);
-                    let wait = done.restart_required.then_some(if on { Wait::Start } else { Wait::Stop });
-                    this.settle((profile, id), &name, wait, &done.activation, window, cx);
+                    let wait = if on { Wait::Start } else { Wait::Stop };
+                    let due = due(&name, wait, done.restart, &done.activation);
+                    this.settle((profile, id), &name, due, &done.activation, window, cx);
                 }
-                Err(error) => fail(&error, ta("plug.fail_switch", name), window, cx),
+                Err(error) => fail(&error, ta("plug.fail_switch", visible_line(&name)), window, cx),
             },
         );
     }
@@ -462,33 +498,43 @@ impl PluginStore {
         &mut self,
         slot: Slot,
         name: &str,
-        wait: Option<Wait>,
+        due: Option<Due>,
         activation: &Activation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (note, title) = (note_id(&slot), self.titled(&slot.0, name, cx));
+        let title = self.titled(&slot.0, name, cx);
         for (server, reason) in &activation.failed_servers {
-            let text = tab("plug.server_failed", server, reason);
-            window.push_notification(Notification::warning(brief(&text)).title(title.clone()), cx);
+            let text = tab("plug.server_failed", visible_line(server), brief(reason));
+            window.push_notification(Notification::warning(text).title(title.clone()), cx);
         }
         if let Some(error) = &activation.load_error {
             window.push_notification(Notification::warning(brief(error)).title(title.clone()), cx);
         }
-        let Some(wait) = wait else {
-            self.due.remove(&slot);
-            return window.remove_notification1::<DueNote>(note, cx);
+        self.due.set(slot.clone(), due);
+        self.tell_due(&slot, window, cx);
+    }
+
+    /// Shows what a plugin waits for, or takes the note away.
+    fn tell_due(&self, slot: &Slot, window: &mut Window, cx: &mut Context<Self>) {
+        // The page has a card about it. A new note takes the place of the one before by itself.
+        let has_card = self.shown && self.profile == slot.0;
+        let Some(due) = self.due.get(slot).filter(|_| !has_card) else {
+            return window.remove_notification1::<DueNote>(note_id(slot), cx);
         };
-        let missing = activation.missing_dependencies.clone();
-        let due = Due { name: name.to_owned(), wait, missing };
-        let (this, profile, text) = (cx.entity().downgrade(), slot.0.clone(), due_text(&due));
-        self.due.insert(slot, due);
-        // The page has a card about it.
-        if self.shown && self.profile == profile {
-            return;
+        let (this, profile) = (cx.entity().downgrade(), slot.0.clone());
+        let mut text = due.text();
+        // With the button for the gateway below it, this would read as if that did not work.
+        if due.gateway.is_none() {
+            text = format!("{text}\n{}", t("plug.backend_how"));
         }
-        let kind = if wait == Wait::Start { Notification::warning(text) } else { Notification::info(text) };
-        let note = kind.title(title).id1::<DueNote>(note).autohide(wait == Wait::Stop).action(move |_, _, cx| {
+        let stops = due.gateway == Some(Wait::Stop);
+        let note = if stops { Notification::info(text) } else { Notification::warning(text) };
+        let note = note.title(self.titled(&profile, &due.name, cx)).id1::<DueNote>(note_id(slot)).autohide(stops);
+        if due.gateway.is_none() {
+            return window.push_notification(note, cx);
+        }
+        let note = note.action(move |_, _, cx| {
             let (this, profile) = (this.clone(), profile.clone());
             quiet_button("restart", cx).label(t("plug.restart")).on_click(cx.listener(move |note, _, window, cx| {
                 let _ = this.update(cx, |this, cx| this.ask_restart(profile.clone(), window, cx));
@@ -498,7 +544,8 @@ impl PluginStore {
         window.push_notification(note, cx);
     }
 
-    /// Puts the secrets into the `.env` of the agent, then the values. `told` gets a text when it failed.
+    /// Puts the secrets into the `.env` of the agent, then the values. `told` gets a text when it failed, and says
+    /// whether the user sees it there. If not, a note tells.
     #[allow(clippy::too_many_arguments)]
     pub fn save(
         &mut self,
@@ -508,15 +555,15 @@ impl PluginStore {
         values: Map<String, Value>,
         window: &mut Window,
         cx: &mut Context<Self>,
-        told: impl FnOnce(Option<String>, &mut Window, &mut App) + 'static,
+        told: impl FnOnce(Option<String>, &mut Window, &mut App) -> bool + 'static,
     ) {
-        let key = id.to_owned();
+        let (key, target) = (id.to_owned(), id.to_owned());
         let call = |client: Client, profile: String| async move {
             for (name, value) in &secrets {
                 client.set_env(&profile, name, value).await?;
             }
             // Also without a value: the gateway tells the plugin, whose servers may need the secret.
-            client.set_plugin_fields(&profile, &key, values).await
+            client.set_plugin_fields(&profile, &target, values).await
         };
         self.run(
             (profile.to_owned(), id.to_owned()),
@@ -526,9 +573,16 @@ impl PluginStore {
             call,
             move |this, profile, result, window, cx| {
                 let failure = result.as_ref().err().map(said);
+                let blame = result.as_ref().err().map(<Option<Plugin>>::blame);
+                let name = this.plugin(&key).filter(|_| this.profile == profile).map_or(&key, |plugin| &plugin.name);
+                let title = ta("plug.fail_save", this.titled(&profile, name, cx));
                 // A secret can be saved although the values were refused.
                 this.put(&profile, result.unwrap_or_default(), cx);
-                told(failure, window, cx);
+                if !told(failure, window, cx)
+                    && let Some(text) = blame
+                {
+                    window.push_notification(Notification::error(text).title(title).autohide(false), cx);
+                }
             },
         );
     }
@@ -543,26 +597,30 @@ impl PluginStore {
     ) {
         let (slot, plugin) = ((profile.to_owned(), plugin.id().to_owned()), plugin.clone());
         window.remove_notification1::<AskNote>(note_id(&slot), cx);
-        let key = slot.1.clone();
-        let call =
-            move |client: Client, profile: String| async move { client.update_plugin(&profile, &key, accepted).await };
+        let (target, agreed) = (plugin.clone(), accepted.clone());
+        let call = move |client: Client, profile: String| async move {
+            client.update_plugin(&profile, &target, &agreed).await
+        };
         self.run(slot, Work::Update, window, cx, call, move |this, profile, result, window, cx| {
             let title = this.titled(&profile, &plugin.name, cx);
             if let Some(question) =
-                result.as_ref().ok().and_then(|answer| question(&profile, &plugin, accepted, answer))
+                result.as_ref().ok().and_then(|answer| question(&profile, &plugin, &accepted, answer))
             {
                 return this.ask_update(question, window, cx);
+            }
+            if let Some(remark) = result.as_ref().ok().and_then(Updated::remark) {
+                window.push_notification(Notification::warning(remark).title(title.clone()).autohide(false), cx);
             }
             match result {
                 Ok(Updated::Done { unchanged: true, .. }) => {
                     window.push_notification(Notification::info(t("plug.is_current")).title(title), cx);
                 }
-                Ok(Updated::Done { warnings, restart_required, activation, .. }) => {
-                    let text = lines([t("plug.updated").to_owned()].into_iter().chain(warnings));
+                Ok(Updated::Done { warnings, restart, activation, .. }) => {
+                    let text = lines([t("plug.updated").to_owned()].into_iter().chain(cut(&warnings, visible_text)));
                     window.push_notification(Notification::success(text).title(title), cx);
-                    let wait = restart_required.then_some(Wait::Start);
+                    let due = due(&plugin.name, Wait::Start, restart, &activation);
                     let slot = (profile, plugin.id().to_owned());
-                    this.settle(slot, &plugin.name, wait, &activation, window, cx);
+                    this.settle(slot, &plugin.name, due, &activation, window, cx);
                 }
                 // Those were questions.
                 Ok(_) => {}
@@ -578,15 +636,20 @@ impl PluginStore {
         let text = self.for_agent(&question.profile, &question.text, cx);
         let (this, question) = (cx.entity().downgrade(), Rc::new(question));
         let ask = move |window: &mut Window, cx: &mut App| {
-            let Some(accepted) = question.accepted else {
-                return dialogs::tell(ta("plug.not_updated", &question.plugin.name), text.clone(), window, cx);
+            let Some(accepted) = question.accepted.clone() else {
+                return dialogs::tell(
+                    ta("plug.not_updated", visible_line(&question.plugin.name)),
+                    text.clone(),
+                    window,
+                    cx,
+                );
             };
             let (this, question) = (this.clone(), question.clone());
-            let title = ta("plug.ask_update", &question.plugin.name);
+            let title = ta("plug.ask_update", visible_line(&question.plugin.name));
             let ok = if accepted.findings { "plug.update_anyway" } else { "plug.update" };
             dialogs::confirm(title, text.clone(), t(ok), accepted.findings, window, cx, move |window, cx| {
                 let _ = this.update(cx, |this, cx| {
-                    this.update(&question.profile, &question.plugin, accepted, window, cx);
+                    this.update(&question.profile, &question.plugin, accepted.clone(), window, cx);
                 });
             });
         };
@@ -623,8 +686,9 @@ impl PluginStore {
                         window.push_notification(Notification::success(t("plug.removed")).title(title), cx);
                         // The gateway deletes the files and goes on with what it has loaded.
                         let slot = (profile, id);
-                        let runs = on || this.due.get(&slot).is_some_and(|due| due.wait == Wait::Stop);
-                        this.settle(slot, &name, runs.then_some(Wait::Stop), &Activation::default(), window, cx);
+                        let runs = on || this.due.get(&slot).is_some_and(|due| due.gateway == Some(Wait::Stop));
+                        let (restart, nothing) = (Restart { gateway: runs, backend: false }, Activation::default());
+                        this.settle(slot, &name, due(&name, Wait::Stop, restart, &nothing), &nothing, window, cx);
                     }
                     Err(error) => fail(&error, ta("plug.fail_remove", title), window, cx),
                 }
@@ -644,7 +708,7 @@ impl PluginStore {
         told: impl FnOnce(&Result<Landed, Error>, &mut Window, &mut App) -> bool + 'static,
     ) {
         let (label, name) = (id.to_owned(), install.reviewed.name.clone());
-        let own = self.plugins.ready().filter(|_| self.profile == profile);
+        let own = self.list.rows.ready().filter(|_| self.profile == profile);
         let known = own.map(|plugins| plugins.iter().any(|plugin| plugin.name == name));
         let call = move |client: Client, profile: String| async move {
             let why = match client.install_plugin(&profile, &install).await {
@@ -658,6 +722,10 @@ impl PluginStore {
         let slot = (profile.to_owned(), id.to_owned());
         self.run(slot, Work::Install, window, cx, call, move |this, profile, result, window, cx| {
             let seen = told(&result, window, cx);
+            if let Some(remark) = result.as_ref().ok().and_then(Landed::remark) {
+                let title = this.titled(&profile, &label, cx);
+                window.push_notification(Notification::warning(remark).title(title).autohide(false), cx);
+            }
             match result {
                 Ok(Landed::Done(done)) => this.tell_installed(profile, done, seen, window, cx),
                 Ok(Landed::Off { name, why }) => {
@@ -683,17 +751,17 @@ impl PluginStore {
         cx: &mut Context<Self>,
     ) {
         let title = self.titled(&profile, &done.name, cx);
-        let text = lines([installed_text(&done).to_owned()].into_iter().chain(done.warnings));
+        let text = lines([installed_text(&done).to_owned()].into_iter().chain(cut(&done.warnings, visible_text)));
         window.push_notification(Notification::success(text).title(title.clone()), cx);
         let slot = (profile.clone(), done.name.clone());
         let id = note_id(&slot);
-        let wait = (done.enabled && done.restart_required).then_some(Wait::Start);
-        self.settle(slot, &done.name, wait, &done.activation, window, cx);
+        let due = due(&done.name, Wait::Start, done.restart, &done.activation).filter(|_| done.enabled);
+        self.settle(slot, &done.name, due, &done.activation, window, cx);
         if done.missing_env.is_empty() || seen {
             return;
         }
         let (this, name, missing) = (cx.entity().downgrade(), done.name, done.missing_env);
-        let text = ta("plug.needs_values", missing.join(", "));
+        let text = ta("plug.needs_values", listed(&missing));
         let note = Notification::warning(text).title(title).id1::<ValuesNote>(id).autohide(false);
         let note = note.action(move |_, _, cx| {
             let (this, profile, name, missing) = (this.clone(), profile.clone(), name.clone(), missing.clone());
@@ -714,7 +782,7 @@ impl PluginStore {
         if std::mem::replace(&mut self.checking, true) {
             return;
         }
-        let (client, profile) = (self.client(cx), self.profile.clone());
+        let (client, profile, asked) = (self.client(cx), self.profile.clone(), self.list.ask());
         cx.spawn_in(window, async move |this, cx| {
             let answer = client.check_plugins(&profile).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -724,7 +792,7 @@ impl PluginStore {
                         if let Some(note) = found(&checked).filter(|_| this.shown) {
                             window.push_notification(note.into_notification(t("plug.check")), cx);
                         }
-                        this.set_plugins(checked.plugins);
+                        this.listed(asked, Ok(checked.plugins), cx);
                     }
                     Ok(_) => {}
                     Err(error) => fail(&error, t("plug.fail_check"), window, cx),
@@ -750,6 +818,7 @@ impl PluginStore {
             };
             land(&this, cx, answer, gone, |this, answer, window, cx| {
                 this.updating_all = false;
+                this.list.changed();
                 match answer {
                     Ok(all) => {
                         window.push_notification(all_done(&all).into_notification(t("plug.update_all")), cx);
@@ -764,13 +833,20 @@ impl PluginStore {
     }
 
     pub fn set_auto_update(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.switching_auto, true) {
+            return;
+        }
+        self.reading_auto = Task::ready(());
         let before = self.auto_update.replace(on);
         let (client, profile) = (self.client(cx), self.profile.clone());
         cx.spawn_in(window, async move |this, cx| {
             let answer = client.set_plugin_auto_update(&profile, on).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                this.switching_auto = false;
                 if this.profile == profile {
                     this.auto_update = answer.as_ref().ok().copied().or(before);
+                } else {
+                    this.read_auto_update(cx);
                 }
                 if let Err(error) = answer {
                     fail(&error, t("plug.auto_update"), window, cx);
@@ -811,6 +887,14 @@ impl PluginStore {
         .detach();
     }
 
+    /// This app did it, or the user says that it happened.
+    pub fn gateway_restarted(&mut self, profiles: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        for slot in self.due.gateway_restarted(&profiles) {
+            self.tell_due(&slot, window, cx);
+        }
+        cx.notify();
+    }
+
     fn restart(&mut self, profile: String, shared: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.restarting, true) {
             return;
@@ -823,8 +907,7 @@ impl PluginStore {
                 this.restarting = false;
                 match answer {
                     Ok(()) => {
-                        this.due.retain(|(owner, _), _| *owner != profile && !shared.contains(owner));
-                        window.remove_notification::<DueNote>(cx);
+                        this.gateway_restarted([vec![profile], shared].concat(), window, cx);
                         window.push_notification(Notification::success(t("plug.restarted")), cx);
                         this.reload(cx);
                     }
@@ -842,23 +925,31 @@ fn note_id(slot: &Slot) -> SharedString {
     format!("{}/{}", slot.0, slot.1).into()
 }
 
-/// What a restart is needed for.
-pub fn due_text(due: &Due) -> String {
-    match (due.wait, due.missing.as_slice()) {
-        (Wait::Stop, _) => t("plug.still_runs").into(),
-        (Wait::Start, []) => t("plug.restart_needed").into(),
-        (Wait::Start, missing) => ta("plug.restart_packages", missing.join(", ")),
-    }
+/// A plugin can carry the name of an entry and have come from somewhere else.
+fn is_from(plugin: &Plugin, entry: &str) -> bool {
+    plugin.catalogue_name.as_deref() == Some(entry)
+}
+
+fn due(name: &str, wait: Wait, restart: Restart, activation: &Activation) -> Option<Due> {
+    restart.is_due().then(|| Due {
+        name: name.to_owned(),
+        gateway: restart.gateway.then_some(wait),
+        backend: restart.backend,
+        missing: activation.missing_dependencies.clone(),
+    })
 }
 
 /// Promises nothing that another note takes back: what is missing or did not start is told there.
 fn installed_text(done: &Installed) -> &'static str {
     let live = &done.activation;
-    if !done.enabled {
+    if done.status.is_some_and(|status| status != Status::Enabled) {
         t("plug.installed_off")
+    } else if !done.enabled {
+        // A copy that was on before stays on, whatever the switch said.
+        t("plug.installed_plain")
     } else if live.load_error.is_some() {
         t("plug.installed_broken")
-    } else if done.restart_required || !done.missing_env.is_empty() || !live.failed_servers.is_empty() {
+    } else if done.restart.is_due() || !done.missing_env.is_empty() || !live.failed_servers.is_empty() {
         t("plug.installed_plain")
     } else if live.next_chat {
         t("plug.installed_next_chat")
@@ -890,13 +981,7 @@ fn fail(error: &Error, title: impl Into<SharedString>, window: &mut Window, cx: 
 
 /// The first paragraph. The report of a scan would fill the window.
 fn brief(text: &str) -> String {
-    const LONGEST: usize = 300;
-    let first = text.split("\n\n").next().unwrap_or_default();
-    let mut out: String = first.chars().take(LONGEST).collect();
-    if out.len() < first.len() {
-        out.push('…');
-    }
-    out
+    visible_line(text.split("\n\n").next().unwrap_or_default())
 }
 
 fn lines(texts: impl Iterator<Item = String>) -> String {
@@ -909,7 +994,9 @@ fn bullets(texts: &[String]) -> String {
 
 fn findings_text(findings: &[Finding]) -> String {
     let line = |finding: &Finding| {
-        format!("{} · {}:{} · {}", finding.severity, finding.file, finding.line, finding.description)
+        let [severity, file, about] =
+            [&finding.severity, &finding.file, &finding.description].map(|text| visible_line(text));
+        format!("{severity} · {file}:{} · {about}", finding.line)
     };
     let mut all: Vec<_> = findings.iter().take(FINDINGS).map(line).collect();
     if findings.len() > FINDINGS {
@@ -962,7 +1049,8 @@ fn all_done(all: &UpdatedAll) -> Told {
 /// What a look for updates has to say. Nothing when the list shows it.
 fn found(checked: &Checked) -> Option<Told> {
     if !checked.unknown.is_empty() {
-        let each = checked.unknown.iter().map(|(name, reason)| tab("plug.not_checked", name, brief(reason)));
+        let each =
+            checked.unknown.iter().map(|(name, reason)| tab("plug.not_checked", visible_line(name), brief(reason)));
         return Some(Told::Trouble(lines(each)));
     }
     let current = checked.plugins.iter().filter(|plugin| plugin.is_listed()).all(|plugin| plugin.update.is_none());
@@ -972,7 +1060,7 @@ fn found(checked: &Checked) -> Option<Told> {
 fn summary(all: &UpdatedAll) -> String {
     let with = |wanted: Outcome| {
         let names = all.results.iter().filter(move |(_, outcome, _)| *outcome == wanted);
-        names.map(|(name, ..)| name.as_str()).collect::<Vec<_>>().join(", ")
+        names.map(|(name, ..)| visible_line(name)).collect::<Vec<_>>().join(", ")
     };
     let mut out = Vec::new();
     for (outcome, id) in [(Outcome::Updated, "plug.all_updated"), (Outcome::NeedsReview, "plug.all_review")] {
@@ -982,8 +1070,8 @@ fn summary(all: &UpdatedAll) -> String {
         }
     }
     let failed = all.results.iter().filter(|(_, outcome, _)| *outcome == Outcome::Failed);
-    out.extend(failed.map(|(name, _, detail)| tab("plug.all_failed", name, brief(detail))));
-    out.extend(all.skipped.iter().map(|(name, reason)| tab("plug.all_skipped", name, brief(reason))));
+    out.extend(failed.map(|(name, _, detail)| tab("plug.all_failed", visible_line(name), brief(detail))));
+    out.extend(all.skipped.iter().map(|(name, reason)| tab("plug.all_skipped", visible_line(name), brief(reason))));
     if out.is_empty() { t("plug.all_current").into() } else { out.join("\n") }
 }
 
@@ -1050,34 +1138,87 @@ mod tests {
             line: 3,
             description: "runs a shell".into(),
         };
-        let text = findings_text(&vec![finding; 10]);
+        let text = findings_text(&vec![finding.clone(); 10]);
         assert_eq!(text.lines().count(), 9);
         assert!(text.starts_with("• high · a.py:3 · runs a shell"));
+        // One finding cannot pass for two.
+        let odd = Finding { file: "a\n\n• low · b.py".into(), ..finding };
+        assert_eq!(findings_text(&[odd]).lines().count(), 1);
     }
 
     #[test]
     fn a_question_belongs_to_the_agent_that_was_updated() {
         let plugin = Plugin { name: "a".into(), ..Plugin::default() };
-        let more = Updated::NeedsConsent { sha: "1".into(), added: vec!["tools: x".into()] };
-        let asked = question("work", &plugin, Accepted::default(), &more).unwrap();
+        let more = Updated::NeedsConsent { sha: None, added: vec!["tools: x".into()] };
+        let asked = question("work", &plugin, &Accepted::default(), &more).unwrap();
         assert_eq!((asked.profile.as_str(), &asked.plugin), ("work", &plugin));
         // A yes to what is added is none to a scan, and the other way round.
-        let first = Accepted { additions: true, findings: false };
-        assert_eq!(asked.accepted, Some(first));
-        let blocked = |can_accept| Updated::Blocked { can_accept, findings: vec![], text: "eval".into() };
-        let asked = question("work", &plugin, first, &blocked(true)).unwrap();
-        assert_eq!(asked.accepted, Some(Accepted { additions: true, findings: true }));
-        assert_eq!(question("work", &plugin, first, &blocked(false)).unwrap().accepted, None);
+        let first = Accepted { additions: true, ..Accepted::default() };
+        assert_eq!(asked.accepted, Some(first.clone()));
+        let blocked = |can_accept| Updated::Blocked { sha: None, can_accept, findings: vec![], text: "eval".into() };
+        let asked = question("work", &plugin, &first, &blocked(true)).unwrap();
+        assert_eq!(asked.accepted, Some(Accepted { additions: true, findings: true, sha: None }));
+        assert_eq!(question("work", &plugin, &first, &blocked(false)).unwrap().accepted, None);
         let done = Updated::Done {
             unchanged: false,
             warnings: vec![],
-            restart_required: false,
+            restart: Restart::default(),
             activation: Activation::default(),
+            instead: None,
         };
-        assert_eq!(question("work", &plugin, first, &done), None);
+        assert_eq!(question("work", &plugin, &first, &done), None);
         // An answer that finds its server left behind says so, too.
         assert!(matches!(left_behind("Home", &Ok(more)), Told::Trouble(_)));
         assert!(matches!(left_behind("Home", &Ok(done)), Told::Fine(_)));
+        let landed = Landed::Done(Installed { instead: Some("a/b @ 1".into()), ..Installed::default() });
+        assert!(matches!(left_behind("Home", &Ok(landed)), Told::Trouble(text) if text.contains("a/b @ 1")));
+    }
+
+    #[test]
+    fn a_yes_belongs_to_the_commit_of_its_question() {
+        crate::i18n::set_language(crate::i18n::Language::English);
+        let plugin = Plugin { name: "a".into(), catalogue_name: Some("a".into()), ..Plugin::default() };
+        let blocked = |sha: Option<&str>| Updated::Blocked {
+            sha: sha.map(str::to_owned),
+            can_accept: true,
+            findings: vec![],
+            text: "eval".into(),
+        };
+        let added = |sha: &str| Updated::NeedsConsent { sha: Some(sha.into()), added: vec!["tools: x".into()] };
+        let asked = question("", &plugin, &Accepted::default(), &blocked(Some("1111111111111111"))).unwrap();
+        assert!(asked.text.contains("Commit 11111111") && !asked.text.contains("newer version"));
+        let yes = asked.accepted.unwrap();
+        assert_eq!(yes.sha.as_deref(), Some("1111111111111111"));
+        // The same commit asks for something more: both are agreed to then.
+        let more = question("", &plugin, &yes, &added("1111111111111111")).unwrap().accepted.unwrap();
+        assert!(more.additions && more.findings);
+        // Another commit: the first yes is gone, and the user reads why.
+        let asked = question("", &plugin, &yes, &added("2222222222222222")).unwrap();
+        assert!(asked.text.starts_with("There is a newer version"));
+        let other = asked.accepted.unwrap();
+        assert!(other.additions && !other.findings && other.sha.as_deref() == Some("2222222222222222"));
+        // Without a commit there is nothing to agree to.
+        assert_eq!(question("", &plugin, &Accepted::default(), &blocked(None)).unwrap().accepted, None);
+    }
+
+    #[test]
+    fn a_note_about_settings_holds_no_value() {
+        crate::i18n::set_language(crate::i18n::Language::English);
+        let refused = Error::Invalid("days: 'my value' is no number".into());
+        assert!(!<Option<Plugin>>::blame(&refused).contains("my value"));
+        let gone = left_behind("Home", &Err::<Option<Plugin>, _>(refused));
+        assert!(matches!(gone, Told::Trouble(text) if text.contains("Home") && !text.contains("my value")));
+    }
+
+    #[test]
+    fn a_name_alone_does_not_make_an_entry_installed() {
+        let plugin = |from: Option<&str>| Plugin {
+            name: "a".into(),
+            catalogue_name: from.map(str::to_owned),
+            ..Plugin::default()
+        };
+        assert!(is_from(&plugin(Some("a")), "a"));
+        assert!(!is_from(&plugin(None), "a") && !is_from(&plugin(Some("b")), "a"));
     }
 
     #[test]
@@ -1095,17 +1236,6 @@ mod tests {
     }
 
     #[test]
-    fn what_is_switched_off_runs_until_a_restart() {
-        let due = |wait| Due { name: "a".into(), wait, missing: vec![] };
-        let on = Plugin { status: hermes_client::plugins::Status::Enabled, ..Plugin::default() };
-        let off = Plugin::default();
-        assert!(due(Wait::Stop).holds(Some(&off)) && !due(Wait::Stop).holds(Some(&on)));
-        assert!(due(Wait::Start).holds(Some(&on)) && !due(Wait::Start).holds(Some(&off)));
-        // Uninstalled: its files are gone, its code is not.
-        assert!(due(Wait::Stop).holds(None) && !due(Wait::Start).holds(None));
-    }
-
-    #[test]
     fn a_refused_install_can_have_left_the_plugin() {
         let there = [Plugin { name: "a".into(), ..Plugin::default() }];
         assert!(left_off(Some(false), &there, "a"));
@@ -1119,8 +1249,13 @@ mod tests {
         crate::i18n::set_language(crate::i18n::Language::English);
         let done = Installed { enabled: true, ..Installed::default() };
         assert_eq!(installed_text(&done), "Installed and ready.");
+        // The switch was off. What the plugin is now, only the list knows.
+        let quiet = |status| Installed { status, ..Installed::default() };
+        assert_eq!(installed_text(&quiet(None)), "Installed.");
+        assert_eq!(installed_text(&quiet(Some(Status::Enabled))), "Installed.");
+        assert_eq!(installed_text(&quiet(Some(Status::Disabled))), "Installed, and switched off.");
         for waits in [
-            Installed { restart_required: true, ..done.clone() },
+            Installed { restart: Restart { gateway: true, backend: false }, ..done.clone() },
             Installed { missing_env: vec!["KEY".into()], ..done.clone() },
         ] {
             assert_eq!(installed_text(&waits), "Installed.");

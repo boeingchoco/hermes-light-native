@@ -4,8 +4,8 @@ use crate::i18n::{self, Language, t, ta, tab};
 use crate::prefs::Env;
 use crate::server::{Server, explain};
 use crate::settings::{SIZES, choices, row, set_text_size, toggle};
-use crate::theme::{self, Appearance, Place, Rgb, SWATCHES, Theme, Tokens};
-use crate::ui::{Spinner, dot, follow_language, framed_button, icon, icon_button};
+use crate::theme::{self, Appearance, Place, Rgb, SWATCHES, Theme, Tokens, Wish};
+use crate::ui::{Spinner, dot, follow_language, framed_button, icon, icon_button, visible_line};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::notification::Notification;
@@ -20,7 +20,6 @@ use std::time::Duration;
 
 /// The pointer has to rest on a theme before the whole window changes.
 const REST: Duration = Duration::from_millis(120);
-const MAX_FILE: u64 = 4 << 20;
 
 /// A theme in the grid, with the colours of its picture.
 struct Card {
@@ -165,18 +164,39 @@ impl AppearancePage {
         theme::remove(name, cx);
     }
 
-    fn add(&mut self, theme: Option<Theme>, cx: &mut Context<Self>) {
-        self.preview = None;
-        self.problem = match theme {
-            None => Some(t("theme.unreadable").into()),
-            Some(theme) => keep(theme, theme::place(cx), cx),
-        };
-        cx.notify();
+    /// Ends what [`Self::read`] or [`Self::install`] began. The settings can be closed by now.
+    fn finish(this: &WeakEntity<Self>, theme: Result<Theme, String>, wish: &Wish, cx: &mut AsyncWindowContext) {
+        let problem = theme.map(|theme| cx.update(|_, cx| theme::install(theme, wish, cx))).err();
+        let seen = this.update(cx, |this, cx| {
+            this.preview = None;
+            this.problem = problem.clone();
+            cx.notify();
+        });
+        if let (Err(_), Some(problem)) = (seen, problem) {
+            warn(t("theme.title"), problem, cx);
+        }
     }
 
-    fn paste(&mut self, cx: &mut Context<Self>) {
-        let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
-        self.add(theme::from_text(&text), cx);
+    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        self.read(move || theme::from_text(&text?), theme::place(cx), window, cx);
+    }
+
+    /// Reads a theme beside the window: it can be a large one, or no theme at all.
+    fn read(
+        &mut self,
+        theme: impl FnOnce() -> Option<Theme> + Send + 'static,
+        place: Option<Place>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let wish = theme::wish(place, cx);
+        let theme = cx.background_spawn(async move { theme() });
+        cx.spawn_in(window, async move |this, cx| {
+            let theme = theme.await.ok_or_else(|| t("theme.unreadable").into());
+            Self::finish(&this, theme, &wish, cx);
+        })
+        .detach();
     }
 
     fn open_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -186,11 +206,11 @@ impl AppearancePage {
             multiple: false,
             prompt: Some(t("theme.file").into()),
         });
+        let place = theme::place(cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = chosen.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            let theme = cx.background_spawn(async move { theme::from_text(&read_text(path)?) }).await;
-            let _ = this.update(cx, |this, cx| this.add(theme, cx));
+            let _ = this.update_in(cx, |this, window, cx| this.read(|| read_file(path), place, window, cx));
         })
         .detach();
     }
@@ -229,27 +249,23 @@ impl AppearancePage {
         self.problem = None;
         self.installing.push(id.clone());
         let (rt, place) = (Env::get(cx).rt.clone(), theme::place(cx));
+        let wish = theme::wish(place, cx);
         cx.spawn_in(window, async move |this, cx| {
             let package = marketplace::fetch(&rt, &id).await;
             let theme = cx.background_spawn(async move { package.map(|package| theme::from_package(&package)) }).await;
-            let problem = match theme {
-                Ok(Some(theme)) => cx.update(|_, cx| keep(theme, place, cx)).ok().flatten(),
-                Ok(None) => Some(ta("theme.no_colors", &id)),
-                Err(error) => Some(refused(&error)),
+            let theme = match theme {
+                Ok(Some(theme)) => Ok(theme),
+                Ok(None) => Err(ta("theme.no_colors", &id)),
+                Err(error) => Err(refused(&error)),
             };
-            let seen = this.update_in(cx, |this, window, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 this.installing.retain(|other| *other != id);
                 // The name of the theme can be another one than its id, and it would be hidden.
-                if problem.is_none() && this.search.read(cx).value().trim() == id {
+                if theme.is_ok() && this.search.read(cx).value().trim() == id {
                     this.search.update(cx, |search, cx| search.set_value("", window, cx));
                 }
-                this.preview = None;
-                this.problem = problem.clone();
-                cx.notify();
             });
-            if let (Err(_), Some(problem)) = (seen, problem) {
-                warn(t("theme.title"), problem, cx);
-            }
+            Self::finish(&this, theme, &wish, cx);
         })
         .detach();
         cx.notify();
@@ -364,7 +380,7 @@ impl AppearancePage {
     }
 
     fn render_card(&self, card: &Card, current: &str, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let name = card.theme.name.clone();
+        let (name, label) = (card.theme.name.clone(), SharedString::from(visible_line(&card.theme.label)));
         let (picked, removed, shown) = (name.clone(), name.clone(), card.theme.clone());
         let on = name == current;
         let own = theme::is_installed(&name, cx);
@@ -373,7 +389,7 @@ impl AppearancePage {
             .id(SharedString::from(format!("theme-{name}")))
             .group("theme")
             .track_focus(&card.focus)
-            .aria_label(card.theme.label.clone())
+            .aria_label(label.clone())
             .relative()
             .rounded(px(8.))
             .border_2()
@@ -391,7 +407,7 @@ impl AppearancePage {
                     .text_size(rems(0.75))
                     .text_color(if on { tk.text } else { tk.text_soft })
                     .when(on, |d| d.font_weight(FontWeight::SEMIBOLD))
-                    .child(div().flex_1().min_w_0().truncate().child(card.theme.label.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
                     .when(on, |d| d.child(icon(IconName::Check, 13.).text_color(tk.accent_text))),
             )
             .when(own, |d| {
@@ -426,10 +442,10 @@ impl AppearancePage {
             .min_h(px(40.))
             .gap_2()
             .text_size(rems(0.8125))
-            .child(v_flex().flex_1().min_w_0().child(div().truncate().child(found.name.clone())).child(
+            .child(v_flex().flex_1().min_w_0().child(div().truncate().child(visible_line(&found.name))).child(
                 div().truncate().text_size(rems(0.7)).text_color(tk.text_faint).child(tab(
                     "theme.installs",
-                    &found.publisher,
+                    visible_line(&found.publisher),
                     thousands(found.installs),
                 )),
             ))
@@ -498,7 +514,7 @@ impl AppearancePage {
                     .child(
                         framed_button("paste-theme", cx)
                             .label(t("theme.paste"))
-                            .on_click(cx.listener(|this, _, _, cx| this.paste(cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.paste(window, cx))),
                     )
                     .child(
                         framed_button("open-theme", cx)
@@ -606,12 +622,6 @@ fn picture(t: &Tokens) -> impl IntoElement + use<> {
 }
 
 /// Built-in themes are described in the language of the app.
-/// Saves a theme and changes to it, or says why not.
-fn keep(theme: Theme, place: Option<Place>, cx: &mut App) -> Option<String> {
-    let label = theme.label.clone();
-    (!theme::install(theme, place.as_ref(), cx)).then(|| ta("theme.taken", label))
-}
-
 /// For what went wrong after the settings were closed.
 fn warn(title: &'static str, text: String, cx: &mut AsyncWindowContext) {
     let _ = cx.update(|window, cx| window.push_notification(Notification::warning(text).title(title), cx));
@@ -621,7 +631,7 @@ fn describe(theme: &Theme) -> String {
     if theme.is_skin() {
         return t("theme.about.skin").into();
     }
-    i18n::find(&format!("theme.about.{}", theme.name)).map_or_else(|| theme.description.clone(), str::to_owned)
+    i18n::find(&format!("theme.about.{}", theme.name)).map_or_else(|| visible_line(&theme.description), str::to_owned)
 }
 
 fn is_swatch(color: Rgb) -> bool {
@@ -649,11 +659,12 @@ fn refused(error: &Error) -> String {
     }
 }
 
-fn read_text(path: PathBuf) -> Option<String> {
+fn read_file(path: PathBuf) -> Option<Theme> {
     let mut text = String::new();
-    let file = std::fs::File::open(path).ok()?;
-    file.take(MAX_FILE).read_to_string(&mut text).ok()?;
-    Some(text)
+    let file = std::fs::File::open(&path).ok()?;
+    // One byte more than a theme may have tells that it is too long.
+    file.take(marketplace::MAX_FILE as u64 + 1).read_to_string(&mut text).ok()?;
+    Some(Theme { file: Some(path.to_string_lossy().into_owned()), ..theme::from_text(&text)? })
 }
 
 /// 1,234,567

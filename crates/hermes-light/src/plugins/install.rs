@@ -1,13 +1,15 @@
 //! The way of a plugin to the server: where it comes from, what it holds and may do, and only then a button that
 //! installs exactly that.
 
+use super::catalogue::Catalogue;
 use super::desktop;
 use super::page::tier_text;
 use super::store::{Landed, PluginStore, is_uncertain, said};
+use super::{cut, listed};
 use crate::dialogs::main_button;
 use crate::i18n::{t, ta};
 use crate::theme::{FONT_MONO, Tokens};
-use crate::ui::{self, Spinner, icon, quiet_button};
+use crate::ui::{self, Spinner, icon, quiet_button, visible_line, visible_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::dialog::DialogId;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -17,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hermes_client::Error;
 use hermes_client::client::Client;
-use hermes_client::plugins::{Entry, Inspection, Install, Origin, Tier};
+use hermes_client::plugins::{Entry, Inspection, Install, Origin, Plugin, Tier};
 use serde_json::Map;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -28,28 +30,49 @@ enum Step {
     /// The gateway reads the source. Nothing is installed.
     Reading,
     /// The user can decide.
-    Ready(Inspection),
-    Installing(Inspection),
+    Ready(Reviewed),
+    Installing(Reviewed),
     /// The answer got lost: another try could install twice.
     Unknown,
+}
+
+/// What the gateway read, and what the user allows for exactly that.
+#[derive(Clone, Debug, PartialEq)]
+struct Reviewed {
+    origin: Origin,
+    seen: Inspection,
+    force: bool,
+}
+
+impl Reviewed {
+    fn new(origin: Origin, seen: Inspection) -> Self {
+        Self { origin, seen, force: false }
+    }
+
+    /// `asked` is whether the switch for `force` was there to be seen.
+    fn install(&self, enable: bool, asked: bool) -> Install {
+        let (origin, reviewed) = (self.origin.clone(), self.seen.clone());
+        Install { origin, reviewed, enable, force: self.force && asked }
+    }
+
+    fn is_same_source(&self, other: &Reviewed) -> bool {
+        self.origin == other.origin && self.seen == other.seen
+    }
 }
 
 pub struct Review {
     store: Entity<PluginStore>,
     client: Client,
     profile: String,
-    /// `None` for an address that the user types.
-    entry: Option<Box<Entry>>,
-    /// What was read, whatever the boxes say since.
+    /// What was read, whatever the boxes say since. An entry is the one of the last look at the catalogue.
     origin: Origin,
     address: Entity<InputState>,
     commit: Entity<InputState>,
     step: Step,
     error: Option<String>,
-    /// The source changed after it was read, so it was read again.
-    moved: bool,
+    /// The gateway found something else than this when it had to install it, so it was read again.
+    refused: Option<Reviewed>,
     enable: bool,
-    force: bool,
     dialog: Rc<Cell<Option<DialogId>>>,
     reading: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -57,21 +80,21 @@ pub struct Review {
 
 /// Asks about an entry of the catalogue, or for an address.
 pub fn open(store: Entity<PluginStore>, entry: Option<Entry>, window: &mut Window, cx: &mut App) {
-    let title = match &entry {
-        Some(entry) => ta("plug.install_title", entry.label()),
-        None => t("plug.address_title").to_owned(),
-    };
     let dialog = Rc::new(Cell::new(None));
     let review = cx.new(|cx| Review::new(store, entry, dialog.clone(), window, cx));
     let first = Cell::new(true);
     let id = window.open_dialog(cx, move |dialog, window, cx| {
-        if first.replace(false) && review.read(cx).entry.is_none() {
+        if first.replace(false) && review.read(cx).entry().is_none() {
             let address = review.read(cx).address.clone();
             address.update(cx, |address, cx| address.focus(window, cx));
         }
         // Enter reads an address. It never installs: that takes the button.
         let enter = review.downgrade();
-        dialog.title(ui::heading(title.clone())).w(px(560.)).child(review.clone()).on_ok(move |_, window, cx| {
+        let title = match review.read(cx).entry() {
+            Some(entry) => ta("plug.install_title", visible_line(entry.label())),
+            None => t("plug.address_title").to_owned(),
+        };
+        dialog.title(ui::heading(title)).w(px(560.)).child(review.clone()).on_ok(move |_, window, cx| {
             let _ = enter.update(cx, |this, cx| this.read_address(window, cx));
             false
         })
@@ -101,35 +124,44 @@ impl Review {
             client: store.read(cx).client(cx),
             profile: store.read(cx).profile.clone(),
             store,
-            origin: entry.as_ref().map_or(Origin::Git { source: String::new(), commit: None }, Entry::origin),
-            entry: entry.map(Box::new),
+            origin: match entry {
+                Some(entry) => Origin::Catalogue(Box::new(entry)),
+                None => Origin::Git { source: String::new(), commit: None },
+            },
             address,
             commit,
             step: Step::Asking,
             error: None,
-            moved: false,
+            refused: None,
             enable: true,
-            force: false,
             dialog,
             reading: Task::ready(()),
             _subscriptions: subscriptions.into(),
         };
-        if this.entry.is_some() {
+        if this.entry().is_some() {
             this.read(cx);
         }
         this
     }
 
+    /// `None` for an address that the user types.
+    fn entry(&self) -> Option<&Entry> {
+        match &self.origin {
+            Origin::Catalogue(entry) => Some(entry),
+            Origin::Git { .. } => None,
+        }
+    }
+
     fn ask_again(&mut self, cx: &mut Context<Self>) {
         self.step = Step::Asking;
         self.error = None;
-        self.moved = false;
+        self.refused = None;
         self.reading = Task::ready(());
         cx.notify();
     }
 
     fn read_address(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if !matches!(self.step, Step::Asking) || self.entry.is_some() {
+        if !matches!(self.step, Step::Asking) || self.entry().is_some() {
             return;
         }
         let source = self.address.read(cx).value().trim().to_owned();
@@ -149,19 +181,25 @@ impl Review {
         self.step = Step::Reading;
         self.error = None;
         let (client, profile, origin) = (self.client.clone(), self.profile.clone(), self.origin.clone());
-        let entry = self.entry.as_deref().cloned();
-        // The catalogue can be read again for it, which is several megabytes.
-        let answer = cx.background_spawn(async move { read_source(&client, &profile, &origin, entry).await });
+        // The catalogue is several megabytes.
+        let answer = cx.background_spawn(async move { read_source(&client, &profile, origin).await });
         self.reading = cx.spawn(async move |this, cx| {
             let answer = answer.await;
             let _ = this.update(cx, |this, cx| {
                 match answer {
-                    Ok((inspection, None)) => this.step = Step::Ready(inspection),
-                    Ok((inspection, Some(entry))) => {
-                        this.step = Step::Ready(inspection);
-                        this.origin = entry.origin();
-                        this.entry = Some(Box::new(entry));
-                        this.store.update(cx, |store, cx| store.need_catalogue(true, cx));
+                    Ok((reviewed, catalogue)) => {
+                        this.origin = reviewed.origin.clone();
+                        if let Some(catalogue) = catalogue {
+                            this.store.update(cx, |store, cx| store.set_catalogue(catalogue, cx));
+                        }
+                        // It refused exactly this. Asking the user once more would go round in circles.
+                        if this.refused.as_ref().is_some_and(|refused| refused.is_same_source(&reviewed)) {
+                            this.refused = None;
+                            this.step = Step::Asking;
+                            this.error = Some(t("plug.source_differs").into());
+                        } else {
+                            this.step = Step::Ready(reviewed);
+                        }
                     }
                     Err(error) => {
                         this.step = Step::Asking;
@@ -178,12 +216,11 @@ impl Review {
     fn install(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Step::Ready(reviewed) = &self.step else { return };
         let reviewed = reviewed.clone();
-        let install =
-            Install { origin: self.origin.clone(), reviewed: reviewed.clone(), enable: self.enable, force: self.force };
-        let id = self.entry.as_ref().map_or(reviewed.name.clone(), |entry| entry.name.clone());
+        let install = reviewed.install(self.enable, self.offers_force(&reviewed.seen, cx));
+        let id = self.entry().map_or(&reviewed.seen.name, |entry| &entry.name).clone();
         self.step = Step::Installing(reviewed);
         self.error = None;
-        self.moved = false;
+        self.refused = None;
         let (this, profile) = (cx.weak_entity(), self.profile.clone());
         self.store.update(cx, |store, cx| {
             // A closed dialog is gone, and the store tells the outcome itself.
@@ -209,8 +246,10 @@ impl Review {
                 }
             }
             Err(error) if error.reason() == "source_moved" => {
+                if let Step::Installing(reviewed) = step {
+                    self.refused = Some(reviewed);
+                }
                 self.read(cx);
-                self.moved = true;
             }
             Err(error) => {
                 self.error = Some(said(error));
@@ -228,11 +267,20 @@ impl Review {
         }
     }
 
+    fn is_there(&self, seen: &Inspection, cx: &App) -> bool {
+        self.store.read(cx).plugin(&seen.name).is_some_and(Plugin::is_removable)
+    }
+
+    /// The gateway trusts what the catalogue has checked. Elsewhere its scan can ask for caution.
+    fn offers_force(&self, seen: &Inspection, cx: &App) -> bool {
+        self.entry().is_none() || self.is_there(seen, cx)
+    }
+
     // ---- drawing ----
 
     fn render_source(&self, tk: &Tokens, cx: &mut Context<Self>) -> Div {
         let agent = self.store.read(cx).agent(&self.profile, cx).map(|agent| note(ta("plug.for_agent", agent), tk));
-        let Some(entry) = &self.entry else {
+        let Some(entry) = self.entry() else {
             let fixed = matches!(self.step, Step::Installing(_));
             return v_flex()
                 .gap_2()
@@ -241,14 +289,18 @@ impl Review {
                 .child(note(t("plug.address_note"), tk))
                 .children(agent);
         };
+        let mono = |text: &str| div().font_family(FONT_MONO).text_size(rems(0.78)).child(visible_line(text));
         v_flex()
             .gap_1()
-            .child(div().font_family(FONT_MONO).text_size(rems(0.78)).child(entry.repo.clone()))
-            .when(!entry.subdir.is_empty(), |d| d.child(note(ta("plug.folder", &entry.subdir), tk)))
+            // A title can be anything. The name is what the gateway installs.
+            .when(entry.name != entry.label(), |d| d.child(note(ta("plug.name", visible_line(&entry.name)), tk)))
+            .child(mono(&entry.repo))
+            .when(!entry.subdir.is_empty(), |d| d.child(note(ta("plug.folder", visible_line(&entry.subdir)), tk)))
             .children(agent)
     }
 
-    fn render_review(&self, seen: &Inspection, tk: &Tokens, cx: &mut Context<Self>) -> Div {
+    fn render_review(&self, reviewed: &Reviewed, tk: &Tokens, cx: &mut Context<Self>) -> Div {
+        let seen = &reviewed.seen;
         let mut out = v_flex().gap_4();
         let warn = |text: String| line(IconName::CircleAlert, tk.warn, text);
         let mut head = v_flex().gap_1p5().child(line(
@@ -256,17 +308,17 @@ impl Review {
             tk.ok,
             ta("plug.read_at", seen.sha.chars().take(12).collect::<String>()),
         ));
-        if self.moved {
+        if self.refused.is_some() {
             head = head.child(warn(t("plug.source_moved").into()));
         }
-        head = head.child(match self.entry.as_ref().and_then(|entry| entry.tier) {
+        head = head.child(match self.entry().and_then(|entry| entry.tier) {
             Some(tier @ (Tier::Official | Tier::Verified)) => {
                 line(IconName::ShieldCheck, tk.ok, tier_text(tier).into())
             }
             Some(Tier::Community) => warn(tier_text(Tier::Community).into()),
             None => warn(t("plug.unverified").into()),
         });
-        head = head.children(seen.warnings.iter().cloned().map(warn));
+        head = head.children(cut(&seen.warnings, visible_text).into_iter().map(warn));
         out = out.child(head);
 
         if !desktop::can_install(seen) {
@@ -277,27 +329,30 @@ impl Review {
         if seen.desktop_half {
             brings = brings.child(line(IconName::AppWindow, tk.text_soft, t("plug.desktop_available").into()));
         }
-        if let Some(entry) = &self.entry {
+        if let Some(entry) = self.entry() {
             brings = brings.children(facts(entry).into_iter().map(|text| line(IconName::Wrench, tk.text_soft, text)));
         }
         out = out.child(brings);
 
         let declared = seen.capabilities.as_ref().map(|all| all.declared.as_slice()).unwrap_or_default();
+        // Never cut: this is what the user agrees to.
         out = out.child(if declared.is_empty() {
             section(t("plug.rights"), tk).child(note(t("plug.no_rights"), tk))
         } else {
             section(t("plug.rights"), tk).children(declared.iter().map(|(id, text)| {
-                let text = if text.is_empty() { id.clone() } else { text.clone() };
-                line(IconName::KeyRound, tk.warn, text)
+                line(IconName::KeyRound, tk.warn, visible_text(if text.is_empty() { id } else { text }))
             }))
         });
-        if let Some(entry) = self.entry.as_ref().filter(|entry| !entry.known_issues.is_empty()) {
-            out = out.child(section(t("plug.issues"), tk).children(entry.known_issues.iter().cloned().map(warn)));
+        if let Some(entry) = self.entry().filter(|entry| !entry.known_issues.is_empty()) {
+            out = out.child(
+                section(t("plug.issues"), tk).children(cut(&entry.known_issues, visible_text).into_iter().map(warn)),
+            );
         }
-        out.child(self.render_choices(seen, cx))
+        out.child(self.render_choices(reviewed, cx))
     }
 
-    fn render_choices(&self, seen: &Inspection, cx: &mut Context<Self>) -> Div {
+    fn render_choices(&self, reviewed: &Reviewed, cx: &mut Context<Self>) -> Div {
+        let seen = &reviewed.seen;
         let toggle = |id: &'static str, label: &'static str, on: bool, set: fn(&mut Self, bool)| {
             h_flex()
                 .justify_between()
@@ -311,15 +366,18 @@ impl Review {
                     },
                 )))
         };
-        let there = self.store.read(cx).plugin(&seen.name).is_some_and(|plugin| plugin.is_removable());
+        let set_force = |this: &mut Self, on| {
+            if let Step::Ready(reviewed) = &mut this.step {
+                reviewed.force = on;
+            }
+        };
         v_flex()
             .gap_2()
             .child(toggle("enable", t("plug.enable_after"), self.enable, |this, on| this.enable = on))
-            // The gateway trusts what the catalogue has checked. Elsewhere its scan can ask for caution.
-            .when(there, |d| d.child(line(IconName::CircleAlert, Tokens::get(cx).warn, ta("plug.exists", &seen.name))))
-            .when(self.entry.is_none() || there, |d| {
-                d.child(toggle("force", t("plug.force"), self.force, |this, on| this.force = on))
+            .when(self.is_there(seen, cx), |d| {
+                d.child(line(IconName::CircleAlert, Tokens::get(cx).warn, ta("plug.exists", visible_line(&seen.name))))
             })
+            .when(self.offers_force(seen, cx), |d| d.child(toggle("force", t("plug.force"), reviewed.force, set_force)))
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> Div {
@@ -330,7 +388,7 @@ impl Review {
                 .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
         };
         match &self.step {
-            Step::Asking if self.entry.is_none() => row.child(close(t("common.cancel"))).child(
+            Step::Asking if self.entry().is_none() => row.child(close(t("common.cancel"))).child(
                 main_button("read-source", t("plug.read"), false)
                     .disabled(self.address.read(cx).value().trim().is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.read_address(window, cx))),
@@ -341,12 +399,14 @@ impl Review {
                     .on_click(cx.listener(|this, _, _, cx| this.read(cx))),
             ),
             Step::Reading => row.child(close(t("common.cancel"))),
-            Step::Ready(seen) => row.child(close(t("common.cancel"))).when(desktop::can_install(seen), |d| {
-                d.child(
-                    main_button("install", t("plug.install"), false)
-                        .on_click(cx.listener(|this, _, window, cx| this.install(window, cx))),
-                )
-            }),
+            Step::Ready(reviewed) => {
+                row.child(close(t("common.cancel"))).when(desktop::can_install(&reviewed.seen), |d| {
+                    d.child(
+                        main_button("install", t("plug.install"), false)
+                            .on_click(cx.listener(|this, _, window, cx| this.install(window, cx))),
+                    )
+                })
+            }
             Step::Installing(_) => row.child(close(t("plug.background"))),
             Step::Unknown => row.child(close(t("common.close"))),
         }
@@ -365,7 +425,7 @@ impl Render for Review {
         let body = match &self.step {
             Step::Reading => Some(busy(t("plug.reading"))),
             Step::Installing(_) => Some(busy(t("plug.installing_note"))),
-            Step::Ready(seen) => Some(self.render_review(seen, &tk, cx)),
+            Step::Ready(reviewed) => Some(self.render_review(reviewed, &tk, cx)),
             Step::Asking | Step::Unknown => None,
         };
         v_flex()
@@ -385,27 +445,20 @@ impl Render for Review {
     }
 }
 
-/// What the source of an entry or an address holds, and the entry as it is now if it was another one. The gateway
-/// always reads the newest entry, while the list here can be an hour old: what that says about the plugin, and
-/// where it comes from, holds only for the commit it names.
+/// What a source holds, and the catalogue when the entry had to be looked up. The list here can be an hour old, so
+/// an entry is always read anew: title, notes, repository, folder and commit belong together.
 async fn read_source(
     client: &Client,
     profile: &str,
-    origin: &Origin,
-    entry: Option<Entry>,
-) -> Result<(Inspection, Option<Entry>), Error> {
-    let seen = client.inspect_plugin(profile, origin).await?;
-    match entry {
-        Some(entry) if !describes(&entry, &entry.name, &seen) => {
-            let now = client.plugin_catalogue().await?.into_iter().find(|now| describes(now, &entry.name, &seen));
-            now.map(|now| (seen, Some(now))).ok_or_else(|| Error::Invalid(t("plug.entry_changed").into()))
-        }
-        _ => Ok((seen, None)),
+    mut origin: Origin,
+) -> Result<(Reviewed, Option<Catalogue>), Error> {
+    let mut catalogue = None;
+    if let Origin::Catalogue(entry) = &mut origin {
+        let now = catalogue.insert(Catalogue::new(client.plugin_catalogue().await?));
+        **entry = now.find(&entry.name).cloned().ok_or_else(|| Error::Invalid(t("plug.entry_gone").into()))?;
     }
-}
-
-fn describes(entry: &Entry, name: &str, seen: &Inspection) -> bool {
-    entry.name == name && entry.sha.eq_ignore_ascii_case(&seen.sha)
+    let seen = client.inspect_plugin(profile, &origin).await?;
+    Ok((Reviewed::new(origin, seen), catalogue))
 }
 
 /// How tall the text of a dialog may get before it scrolls.
@@ -427,9 +480,9 @@ pub fn facts(entry: &Entry) -> Vec<String> {
         ("plug.platforms", &entry.platforms),
     ];
     let mut out: Vec<_> =
-        lists.into_iter().filter(|(_, all)| !all.is_empty()).map(|(id, all)| ta(id, all.join(", "))).collect();
+        lists.into_iter().filter(|(_, all)| !all.is_empty()).map(|(id, all)| ta(id, listed(all))).collect();
     if !entry.requires_hermes.is_empty() {
-        out.push(ta("plug.requires", &entry.requires_hermes));
+        out.push(ta("plug.requires", visible_line(&entry.requires_hermes)));
     }
     out
 }
@@ -465,7 +518,7 @@ fn report(id: &'static str, text: String, tk: &Tokens) -> impl IntoElement + use
         .border_color(tk.error_line)
         .bg(tk.error_fill)
         .text_size(rems(0.78))
-        .child(text)
+        .child(visible_text(&text))
 }
 
 /// Asks for the variables that a plugin needs. Each goes to the `.env` of the agent and stays nowhere here.
@@ -477,7 +530,7 @@ pub fn ask_values(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let title = ta("plug.values_title", &plugin);
+    let title = ta("plug.values_title", visible_line(&plugin));
     let dialog = Rc::new(Cell::new(None));
     let values = cx.new(|cx| Values {
         store,
@@ -531,7 +584,7 @@ impl Values {
         let this = cx.weak_entity();
         self.store.update(cx, |store, cx| {
             store.save(&self.profile, &self.plugin, typed, Map::new(), window, cx, move |failure, window, cx| {
-                let _ = this.update(cx, |this, cx| {
+                let told = this.update(cx, |this, cx| {
                     this.saving = false;
                     this.error = failure;
                     if let (None, Some(id)) = (&this.error, this.dialog.get()) {
@@ -539,6 +592,7 @@ impl Values {
                     }
                     cx.notify();
                 });
+                told.is_ok()
             });
         });
         cx.notify();
@@ -561,7 +615,7 @@ impl Render for Values {
                     .children(self.rows.iter().map(|(name, field)| {
                         v_flex()
                             .gap_1()
-                            .child(div().font_family(FONT_MONO).text_size(rems(0.78)).child(name.clone()))
+                            .child(div().font_family(FONT_MONO).text_size(rems(0.78)).child(visible_line(name)))
                             .child(Input::new(field).small().mask_toggle().disabled(self.saving))
                     })),
             )
@@ -597,11 +651,19 @@ mod tests {
     }
 
     #[test]
-    fn an_entry_describes_only_the_commit_it_names() {
-        let entry = Entry { name: "a".into(), sha: "ab".repeat(20), ..Entry::default() };
-        let seen = |sha: String| Inspection { sha, ..Inspection::default() };
-        assert!(describes(&entry, "a", &seen("AB".repeat(20))));
-        assert!(!describes(&entry, "a", &seen("cd".repeat(20))) && !describes(&entry, "b", &seen("ab".repeat(20))));
+    fn what_was_allowed_holds_for_one_source() {
+        let review = |folder: &str| {
+            let entry = Entry { name: "a".into(), subdir: folder.into(), ..Entry::default() };
+            Reviewed::new(Origin::Catalogue(Box::new(entry)), Inspection::default())
+        };
+        let mut first = review("one");
+        assert!(!first.install(true, true).force);
+        first.force = true;
+        assert!(first.install(true, true).force);
+        // The switch was not on the screen, so nobody agreed to it.
+        assert!(!first.install(true, false).force);
+        // The same review again is still the same source, whatever was allowed; another folder is not.
+        assert!(first.is_same_source(&review("one")) && !first.is_same_source(&review("two")));
     }
 
     #[test]

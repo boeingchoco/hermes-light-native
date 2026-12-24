@@ -13,6 +13,10 @@ What the program promises:
 - A plugin is installed only by a click on a dialog that names its source and its rights, and only at the commit that was
   read for that dialog. The agent half runs on the server. Keys entered in the gateway setup form go to the server
   and are neither kept nor logged here. An enabled desktop half runs on the PC. It can read the fields in its own views.
+- An entry of the catalogue is read anew for that dialog and once more right before the install. A gap of one request
+  remains, because the server takes only the name of the entry: if it changes in that moment, the app says so after the
+  install. A yes to an update from the catalogue holds only for the commit that the question named, with the same gap.
+  For a plugin from a git address the server does not name the commit that it scanned.
 
 Problems in the agent or the server belong to [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 

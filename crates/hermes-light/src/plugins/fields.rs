@@ -1,12 +1,14 @@
 //! The settings that a plugin declares, as a form. Everything is edited as text and becomes a value only when it is
 //! saved, so half a number never fights with the box. A secret leaves here once, for the `.env` of the agent.
 
+use super::install::line;
 use super::soft_button;
 use super::store::PluginStore;
 use crate::dialogs::main_button;
 use crate::i18n::{t, ta, tab};
 use crate::theme::{FONT_MONO, Tokens};
-use crate::ui::Spinner;
+use crate::ui::{Spinner, visible_line, visible_text};
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
@@ -27,6 +29,8 @@ enum Control {
 struct Row {
     field: Field,
     control: Control,
+    /// A typed secret was dropped, because it would go to another place now.
+    dropped: bool,
     _typed: Option<Subscription>,
 }
 
@@ -51,7 +55,7 @@ impl Row {
                 (Control::Line(state), Some(typed))
             }
         };
-        Row { field, control, _typed: typed }
+        Row { field, control, dropped: false, _typed: typed }
     }
 
     fn text(&self, cx: &App) -> String {
@@ -60,6 +64,10 @@ impl Row {
             Control::Lines(state) => state.read(cx).value().to_string(),
             Control::Pick(text) => text.clone(),
         }
+    }
+
+    fn is_changed(&self, cx: &App) -> bool {
+        self.text(cx) != first_text(&self.field)
     }
 }
 
@@ -96,7 +104,7 @@ impl FieldForm {
     }
 
     pub fn is_changed(&self, cx: &App) -> bool {
-        self.rows.iter().any(|row| row.text(cx) != first_text(&row.field))
+        self.rows.iter().any(|row| row.is_changed(cx))
     }
 
     /// The plugin as the gateway has it now. An update can bring other fields, and another window other values.
@@ -107,8 +115,12 @@ impl FieldForm {
             return;
         }
         let typed: Vec<_> = self.rows.iter().map(|row| (row.field.clone(), row.text(cx))).collect();
-        self.rows =
-            plugin.fields.iter().map(|field| Row::new(field.clone(), kept(&typed, field), window, cx)).collect();
+        let told: Vec<_> = self.rows.iter().filter(|row| row.dropped).map(|row| row.field.key.clone()).collect();
+        let row = |field: &Field| {
+            let dropped = is_dropped(&typed, field) || told.contains(&field.key);
+            Row { dropped, ..Row::new(field.clone(), kept(&typed, field), window, cx) }
+        };
+        self.rows = plugin.fields.iter().map(row).collect();
         cx.notify();
     }
 
@@ -134,10 +146,10 @@ impl FieldForm {
         let (this, profile, id) = (cx.entity().downgrade(), self.profile.clone(), self.id.clone());
         self.store.update(cx, |store, cx| {
             store.save(&profile, &id, secrets, values, window, cx, move |failure, window, cx| {
+                let Some(this) = this.upgrade() else { return false };
                 // Later: the store is in use until then.
-                window.defer(cx, move |window, cx| {
-                    let _ = this.update(cx, |this, cx| this.saved(failure, window, cx));
-                });
+                window.defer(cx, move |window, cx| this.update(cx, |this, cx| this.saved(failure, window, cx)));
+                true
             });
         });
         cx.notify();
@@ -169,8 +181,10 @@ impl FieldForm {
                 d.child(div().text_size(rems(0.72)).text_color(tk.text_faint).child(t("plug.required")))
             });
         let note = match (&field.kind, &field.env) {
-            (FieldKind::Secret, Some(env)) => sentences(&field.description, &ta("plug.secret_place", env)),
-            _ => field.description.clone(),
+            (FieldKind::Secret, Some(env)) => {
+                sentences(&visible_text(&field.description), &ta("plug.secret_place", visible_line(env)))
+            }
+            _ => visible_text(&field.description),
         };
         let below = match &row.control {
             Control::Line(state) => Some(Input::new(state).small().disabled(self.saving).into_any_element()),
@@ -199,16 +213,20 @@ impl FieldForm {
             .gap_1p5()
             .child(h_flex().gap_4().child(label).children(beside))
             .when(!note.is_empty(), |d| d.child(div().text_size(rems(0.78)).text_color(tk.text_soft2).child(note)))
+            .when(row.dropped && !row.is_changed(cx), |d| {
+                d.child(line(IconName::CircleAlert, tk.warn, t("plug.secret_dropped").into()))
+            })
             .children(below)
     }
 
     fn render_choices(&self, ix: usize, now: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (this, choices, now) = (cx.entity().downgrade(), self.rows[ix].field.choices.clone(), now.to_owned());
-        let button = soft_button(("field", ix), cx).label(now.clone()).dropdown_caret(true).disabled(self.saving);
+        let button =
+            soft_button(("field", ix), cx).label(visible_line(&now)).dropdown_caret(true).disabled(self.saving);
         button.dropdown_menu(move |menu, _, _| {
             choices.iter().fold(menu.scrollable(true), |menu, choice| {
                 let (this, choice) = (this.clone(), choice.clone());
-                menu.item(PopupMenuItem::new(choice.clone()).checked(choice == now).on_click(move |_, _, cx| {
+                menu.item(PopupMenuItem::new(visible_line(&choice)).checked(choice == now).on_click(move |_, _, cx| {
                     let _ = this.update(cx, |this, cx| this.pick(ix, choice.clone(), cx));
                 }))
             })
@@ -229,7 +247,9 @@ impl Render for FieldForm {
         v_flex()
             .gap_4()
             .children((0..self.rows.len()).map(|ix| self.render_row(ix, &tk, cx)).collect::<Vec<_>>())
-            .children(self.error.clone().map(|e| div().text_size(rems(0.8125)).text_color(tk.bad).child(e)))
+            .children(
+                self.error.clone().map(|e| div().text_size(rems(0.8125)).text_color(tk.bad).child(visible_text(&e))),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -255,11 +275,20 @@ fn first_text(field: &Field) -> String {
     }
 }
 
-/// What the user typed into a field, if it is still one of the same kind and with that choice.
+/// What the user typed into a field, if it is still one of the same kind and with that choice. A secret is meant
+/// for one variable and never goes to another.
 fn kept(typed: &[(Field, String)], now: &Field) -> Option<String> {
-    let (field, text) = typed.iter().find(|(field, _)| field.key == now.key && field.kind == now.kind)?;
+    let is_same = |field: &Field| (&field.key, field.kind, &field.env) == (&now.key, now.kind, &now.env);
+    let (field, text) = typed.iter().find(|(field, _)| is_same(field))?;
     let fits = now.kind != FieldKind::Choice || now.choices.contains(text);
     (fits && *text != first_text(field)).then(|| text.clone())
+}
+
+/// Whether the user typed a secret that this field does not take over.
+fn is_dropped(typed: &[(Field, String)], now: &Field) -> bool {
+    let secret =
+        |(field, text): &(Field, String)| field.key == now.key && field.kind == FieldKind::Secret && !text.is_empty();
+    typed.iter().any(secret) && kept(typed, now).is_none()
 }
 
 /// Secrets by their variable and values by their key, only what the user changed. Fails with a text to show.
@@ -307,11 +336,11 @@ fn number(text: &str) -> Option<Value> {
 fn title(field: &Field) -> String {
     let label = field.label.trim();
     if !label.is_empty() && label != field.key {
-        return label.to_owned();
+        return visible_line(label);
     }
     // `webhookURL` has its words apart as well.
     let mut key = String::new();
-    for letter in field.key.chars() {
+    for letter in visible_line(&field.key).chars() {
         if letter.is_uppercase() && key.ends_with(|before: char| before.is_lowercase() || before.is_numeric()) {
             key.push(' ');
         }
@@ -381,6 +410,19 @@ mod tests {
     }
 
     #[test]
+    fn a_typed_secret_stays_with_its_variable() {
+        let key = field("key", FieldKind::Secret, Value::Null);
+        let typed = [(key.clone(), "s3cret".to_owned())];
+        assert_eq!(kept(&typed, &Field { has_value: true, ..key.clone() }).as_deref(), Some("s3cret"));
+        assert!(!is_dropped(&typed, &key));
+        let elsewhere = Field { env: Some("OTHER_KEY".into()), ..key.clone() };
+        assert_eq!(kept(&typed, &elsewhere), None);
+        assert!(is_dropped(&typed, &elsewhere) && is_dropped(&typed, &field("key", FieldKind::Text, json!(""))));
+        // Nothing was typed, so nothing is missing.
+        assert!(!is_dropped(&[(key, String::new())], &elsewhere));
+    }
+
+    #[test]
     fn only_changed_values_are_sent_and_with_their_type() {
         let fields = [
             field("days", FieldKind::Number, json!(3)),
@@ -425,6 +467,8 @@ mod tests {
         let labelled = Field { label: "Loud mode".into(), ..field("loud", FieldKind::Switch, Value::Null) };
         assert_eq!(title(&labelled), "Loud mode");
         assert_eq!(named("été"), "Été");
+        let turned = Field { label: "Key\u{202e}yek".into(), ..field("key", FieldKind::Text, Value::Null) };
+        assert_eq!(title(&turned), "Key\\u{202e}yek");
     }
 
     #[test]

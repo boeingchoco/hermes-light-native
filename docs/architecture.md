@@ -43,7 +43,8 @@ never repeated by themselves: when their answer is lost, the user decides.
 The same goes for every call that changes a plugin. It fails at once while the connection is away, and when its answer is
 lost the window says so and reads the list again. Only reading calls (`list`, `inspect`, `check`, the catalogue) may be
 repeated. An install names the commit that `inspect` read; when the source has moved since, the gateway refuses and the
-window asks again.
+window asks again. Of an entry of the catalogue the gateway takes only the name. So `install_plugin` and `update_plugin`
+look the entry up right before the call and send no yes for another one, and compare again afterwards.
 
 Answers to approvals carry the `prompt_id` and the generation of the turn that asked. An answer that comes too late
 cannot reach a later turn.
@@ -56,12 +57,17 @@ open `Chat`s, of which one is on the screen. A `Chat` owns its `Transcript`, its
 
 ### Plugins
 
-The page about plugins (`plugins/page.rs`) takes the place of the active chat while it is open. `plugins/store.rs` belongs to
-the `Workspace` and owns the lists and every running change, so an install goes on and is reported when the page or its
-dialog is closed. `plugins/desktop.rs` connects inventory rows and catalogue entries to the workspace's local screens.
-The catalogue download uses a separate HTTPS client without gateway headers or redirects. It reads a full commit
-from raw.githubusercontent.com. Acorn reads static declarations in a disposable worker. Dynamic defaults stay
-off. Installation publishes a directory with the reviewed file and its origin by one rename after confirmation.
+The page about plugins (`plugins/page.rs`) takes the place of the active chat while it is open. `plugins/store.rs`
+belongs to the `Workspace` and owns the lists and every running change, so an install goes on and is reported when the
+page or its dialog is closed. `plugins/due.rs` keeps what waits for a restart, per agent and per process, until the app
+has restarted the gateway, a greeting names another `replay_epoch`, or the user says that it happened.
+`plugins/listing.rs` drops a list that was asked for before the last change. What a plugin or the catalogue says about
+itself is shown with `ui::visible_line` and `ui::visible_text`, and long lists are cut with the number of what is left
+out, but never the rights in a review. `plugins/desktop.rs` connects inventory rows and catalogue entries to the
+workspace's local screens. The catalogue download uses a separate HTTPS client without gateway headers or redirects. It
+reads a full commit from raw.githubusercontent.com. Acorn reads static declarations in a disposable worker. Dynamic
+defaults stay off. Installation publishes a directory with the reviewed file and its origin by one rename after
+confirmation.
 
 ### Themes
 
@@ -85,6 +91,14 @@ A theme can come from four places. When a name is taken twice, built-in themes w
 servers, then themes that a plugin contributed with `theme::contribute`. What is needed to draw the chosen one is in the
 settings, so the first frame after a start has the right colours before the server has answered.
 
+A theme of an extension is known by the id of the extension, one from a file by the path of the file. Both take the place
+of what came from there before, and every other theme with a name that is taken gets a number. Names, descriptions and
+publishers come from strangers: views show them with `ui::visible_line`, which spells out what nobody sees, and
+`ui::visible_in_markdown` keeps them from being read as Markdown.
+
+A theme can take a while to arrive. It is always saved, but only chosen when the user is still in the same profile and
+has not picked or asked for another one since (`theme::Wish`).
+
 Every profile has its own theme and mode, and one without gets the last choice, first the last one on its connection. The
 desktop app keeps the choice of the default profile in the place of that last one, so there a choice in another profile
 changes the default one too.
@@ -94,7 +108,8 @@ the user. A change that comes later does, as the user, or Hermes on their behalf
 skin (`customCSS`) needs a browser engine and is ignored.
 
 `hermes-client::marketplace` downloads extensions from the VS Code Marketplace, only when the user asks. It reads the theme
-files in memory and never runs or stores anything else of them.
+files in memory and never runs or stores anything else of them. The limits are those of the desktop app: 40 MiB for the
+package, 64 theme files, 16 MiB for each and 64 MiB for all of them. A pasted or opened theme has at most 16 MiB too.
 
 `tools/themes.mjs` makes `assets/themes.json` from the sources of the desktop app.
 

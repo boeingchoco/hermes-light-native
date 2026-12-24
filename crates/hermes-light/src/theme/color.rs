@@ -53,6 +53,10 @@ impl Rgb {
     pub fn from_hex(text: &str, backdrop: Rgb) -> Option<Rgb> {
         let text = text.trim();
         let digits = text.strip_prefix('#').unwrap_or(text).as_bytes();
+        // Before they are collected: a file can have millions of them.
+        if digits.len() > 8 {
+            return None;
+        }
         let digits: Vec<u32> = digits.iter().map(|digit| char::from(*digit).to_digit(16)).collect::<Option<_>>()?;
         let bytes: Vec<u8> = match digits.len() {
             3 | 4 => digits.iter().map(|digit| (digit * 17) as u8).collect(),
@@ -66,6 +70,9 @@ impl Rgb {
     /// [`Rgb::from_hex`] and `rgb(1, 2, 3)`.
     pub fn parse(text: &str, backdrop: Rgb) -> Option<Rgb> {
         let text = text.trim();
+        if text.len() > 64 {
+            return None;
+        }
         let Some(inner) = text.strip_prefix("rgba(").or(text.strip_prefix("rgb(")) else {
             return Rgb::from_hex(text, backdrop);
         };

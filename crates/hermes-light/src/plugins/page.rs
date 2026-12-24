@@ -2,14 +2,17 @@
 
 use super::catalogue::{CATEGORIES, Filter};
 use super::desktop;
+use super::due::{Due, Wait};
 use super::fields::FieldForm;
 use super::install::{self, facts, line};
+use super::listing::Load;
 use super::soft_button;
-use super::store::{Load, PluginStore, Wait, Work, due_text};
+use super::store::{PluginStore, Work};
+use super::{cut, listed};
 use crate::dialogs::{self, main_button};
 use crate::i18n::{t, ta};
 use crate::theme::{FONT_MONO, Tokens};
-use crate::ui::{self, Spinner, dot, icon, icon_button, quiet_button};
+use crate::ui::{self, Spinner, dot, icon, icon_button, quiet_button, visible_line, visible_text};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -24,6 +27,8 @@ use std::ops::Range;
 
 /// Height of a line of the catalogue, for the normal text size.
 const ENTRY: f32 = 62.;
+/// The most links to pictures of one entry.
+const PICTURES: usize = 20;
 /// Lines wider than this are hard to read.
 const WIDEST: f32 = 860.;
 
@@ -195,7 +200,7 @@ impl PluginPage {
             let words = [&plugin.name, &plugin.description];
             self.show.fits(plugin) && words.into_iter().any(|text| text.to_lowercase().contains(&query))
         };
-        let plugins = self.store.read(cx).plugins.ready();
+        let plugins = self.store.read(cx).list.rows.ready();
         plugins.into_iter().flatten().filter(fits).cloned().collect()
     }
 
@@ -272,7 +277,7 @@ impl PluginPage {
 
     fn ask_remove(&self, plugin: &Plugin, window: &mut Window, cx: &mut Context<Self>) {
         let (store, plugin, profile) = (self.store.downgrade(), plugin.clone(), self.store.read(cx).profile.clone());
-        let title = ta("plug.remove_title", &plugin.name);
+        let title = ta("plug.remove_title", visible_line(&plugin.name));
         let text = t(if plugin.desktop_half { "plug.remove_text_desktop" } else { "plug.remove_text" });
         let text = self.store.read(cx).for_agent(&profile, text, cx);
         dialogs::confirm(title, text, t("plug.remove"), true, window, cx, move |window, cx| {
@@ -285,7 +290,7 @@ impl PluginPage {
     fn render_top(&self, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let store = self.store.read(cx);
         let counts = [
-            (Tab::Installed, "plug.installed_tab", store.plugins.ready().map(Vec::len)),
+            (Tab::Installed, "plug.installed_tab", store.list.rows.ready().map(Vec::len)),
             (Tab::Catalogue, "plug.catalogue_tab", store.catalogue.ready().map(|catalogue| catalogue.len())),
         ];
         let tabs = counts.map(|(tab, label, count)| {
@@ -310,11 +315,23 @@ impl PluginPage {
     fn render_due(&self, tk: &Tokens, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let store = self.store.read(cx);
         let restarting = store.restarting;
-        let due = [("plug.due", Wait::Start), ("plug.due_off", Wait::Stop)].into_iter().filter_map(|(id, wait)| {
-            let names = store.all_due(wait);
+        type Kind = fn(&Due) -> bool;
+        let kinds: [(&str, Kind); 3] = [
+            ("plug.due", |due| due.gateway == Some(Wait::Start)),
+            ("plug.due_off", |due| due.gateway == Some(Wait::Stop)),
+            ("plug.due_backend", |due| due.backend),
+        ];
+        let due = kinds.into_iter().filter_map(|(id, fits)| {
+            let names: Vec<_> = store.all_due().filter(|due| fits(due)).map(|due| visible_line(&due.name)).collect();
             (!names.is_empty()).then(|| ta(id, names.join(", ")))
         });
-        let text = if restarting { t("plug.restarting").to_owned() } else { due.collect::<Vec<_>>().join("\n") };
+        let gateway = store.all_due().any(|due| due.gateway.is_some());
+        let backend = store.all_due().any(|due| due.backend).then(|| t("plug.backend_how").to_owned());
+        let text = if restarting {
+            t("plug.restarting").to_owned()
+        } else {
+            due.chain(backend).collect::<Vec<_>>().join("\n")
+        };
         if text.is_empty() {
             return None;
         }
@@ -333,21 +350,40 @@ impl PluginPage {
                     icon(IconName::CircleAlert, 15.).text_color(tk.warn).into_any_element()
                 })
                 .child(div().flex_1().min_w(px(150.)).text_size(rems(0.8125)).child(text))
-                .when(!restarting, |d| {
-                    d.child(soft_button("restart-gateway", cx).label(t("plug.restart")).on_click(cx.listener(
+                .when(!restarting && gateway, |d| {
+                    // It can have happened on the server, which this app does not see.
+                    d.child(quiet_button("was-restarted", cx).label(t("plug.was_restarted")).on_click(cx.listener(
                         |this, _, window, cx| {
-                            this.store.update(cx, |store, cx| store.ask_restart(store.profile.clone(), window, cx));
+                            this.store.update(cx, |store, cx| {
+                                store.gateway_restarted(vec![store.profile.clone()], window, cx);
+                            });
                         },
                     )))
+                    .child(soft_button("restart-gateway", cx).label(t("plug.restart")).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.store.update(cx, |store, cx| store.ask_restart(store.profile.clone(), window, cx));
+                        }),
+                    ))
                 }),
         )
+    }
+
+    /// The list on the screen is older than it should be.
+    fn render_old(&self, tk: &Tokens, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let error = self.store.read(cx).list.old.as_ref()?;
+        let text = line(IconName::CircleAlert, tk.warn, ta("plug.not_refreshed", visible_line(error)));
+        Some(h_flex().gap_3().child(div().flex_1().min_w_0().child(text)).child(
+            soft_button("refresh", cx).label(t("common.retry")).on_click(cx.listener(|this, _, _, cx| {
+                this.store.update(cx, |store, cx| store.reload(cx));
+            })),
+        ))
     }
 
     // ---- the installed plugins ----
 
     fn render_own_tools(&self, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let store = self.store.read(cx);
-        let updates = store.plugins.ready().into_iter().flatten().filter(|plugin| plugin.update.is_some()).count();
+        let updates = store.list.rows.ready().into_iter().flatten().filter(|plugin| plugin.update.is_some()).count();
         let busy = store.checking || store.updating_all;
         let auto = store.auto_update;
         let this = cx.entity().downgrade();
@@ -410,6 +446,7 @@ impl PluginPage {
                                         .small()
                                         .accessibility_label(t("plug.auto_update"))
                                         .checked(on)
+                                        .disabled(store.switching_auto)
                                         .on_change(cx.listener(|this, on: &bool, window, cx| {
                                             let on = *on;
                                             this.store.update(cx, |store, cx| store.set_auto_update(on, window, cx));
@@ -438,9 +475,9 @@ impl PluginPage {
 
     fn render_own(&self, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
         let words = self.own_search.read(cx).value();
-        let installed = self.store.read(cx).plugins.ready().cloned().unwrap_or_default();
+        let installed = self.store.read(cx).list.rows.ready().cloned().unwrap_or_default();
         let here = desktop::rows(&self.screens, &installed, &words, cx);
-        match &self.store.read(cx).plugins {
+        match &self.store.read(cx).list.rows {
             Load::Waiting if here.is_empty() => return waiting(tk).into_any_element(),
             Load::Waiting => {}
             Load::Failed(error) => {
@@ -456,9 +493,8 @@ impl PluginPage {
             Load::Ready(_) => {}
         }
         let plugins = self.own(cx);
-
         if plugins.is_empty() && here.is_empty() {
-            let none = self.store.read(cx).plugins.ready().is_some_and(Vec::is_empty);
+            let none = self.store.read(cx).list.rows.ready().is_some_and(Vec::is_empty);
             return empty(t(if none { "plug.none" } else { "plug.no_hits" }), tk).into_any_element();
         }
         let rows: Vec<_> =
@@ -517,7 +553,7 @@ impl PluginPage {
                                 .text_ellipsis()
                                 .text_size(rems(0.8125))
                                 .text_color(tk.text_soft2)
-                                .child(crate::sidebar::one_line(&plugin.description)),
+                                .child(visible_line(&plugin.description)),
                         )
                     })
                     .children(self.render_state(plugin, tk, cx)),
@@ -536,7 +572,7 @@ impl PluginPage {
     fn render_state(&self, plugin: &Plugin, tk: &Tokens, cx: &App) -> Vec<Div> {
         let mut out = Vec::new();
         if let Some(due) = self.store.read(cx).due(plugin.id()) {
-            out.push(line(IconName::CircleAlert, tk.warn, due_text(due)));
+            out.push(line(IconName::CircleAlert, tk.warn, due.text()));
         }
         let servers = plugin.servers.iter().filter(|server| plugin.is_enabled() && server.link != Link::Connected);
         out.extend(servers.map(|server| server_line(server, tk)));
@@ -558,7 +594,7 @@ impl PluginPage {
             .child(
                 Switch::new(("on", ix))
                     .small()
-                    .accessibility_label(plugin.name.clone())
+                    .accessibility_label(visible_line(&plugin.name))
                     .checked(on)
                     .disabled(fixed)
                     .on_change(cx.listener(move |this, on: &bool, window, cx| {
@@ -571,7 +607,8 @@ impl PluginPage {
     fn render_update(&self, ix: usize, plugin: &Plugin, cx: &mut Context<Self>) -> Option<Button> {
         let store = self.store.read(cx);
         let target = plugin.update.as_ref()?;
-        let label = if target.is_empty() { t("plug.update").to_owned() } else { ta("plug.update_to", target) };
+        let label =
+            if target.is_empty() { t("plug.update").to_owned() } else { ta("plug.update_to", visible_line(target)) };
         let work = store.work(plugin.id());
         let busy = work.is_some() || store.updating_all;
         let plugin = plugin.clone();
@@ -669,7 +706,7 @@ impl PluginPage {
     fn render_entry(&self, ix: usize, tk: &Tokens, cx: &mut Context<Self>) -> Option<AnyElement> {
         let store = self.store.read(cx);
         let entry = store.catalogue.ready()?.at(*self.hits.get(ix)?);
-        let name = entry.name.clone();
+        let (name, faint) = (entry.name.clone(), tk.text_faint);
         let state = match (store.work(&entry.name), store.installed(&entry.name)) {
             (Some(Work::Install), _) => Some(t("plug.installing")),
             (_, Some(plugin)) if plugin.update.is_some() => Some(t("plug.has_update")),
@@ -700,8 +737,13 @@ impl PluginPage {
                                     .truncate()
                                     .text_size(rems(0.875))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .child(entry.label().to_owned()),
+                                    .child(visible_line(entry.label())),
                             )
+                            // Two entries can have the same title, but never the same name.
+                            .when(entry.name != entry.label(), |d| {
+                                let name = visible_line(&entry.name);
+                                d.child(div().min_w_0().truncate().text_size(rems(0.75)).text_color(faint).child(name))
+                            })
                             .children(entry.tier.map(|tier| tier_badge(tier, tk))),
                     )
                     .child(
@@ -709,7 +751,7 @@ impl PluginPage {
                             .truncate()
                             .text_size(rems(0.8))
                             .text_color(tk.text_soft2)
-                            .child(first_line(&entry.description)),
+                            .child(visible_line(&entry.description)),
                     ),
             )
             .children(state.map(|state| div().flex_none().text_size(rems(0.75)).text_color(tk.ok).child(state)))
@@ -816,7 +858,7 @@ impl PluginPage {
             out.push(part(t("plug.servers"), tk).children(connected).into_any_element());
         }
         if !plugin.tools.is_empty() {
-            out.push(part(t("plug.tools_title"), tk).child(mono(plugin.tools.join(", "), tk)).into_any_element());
+            out.push(part(t("plug.tools_title"), tk).child(mono(listed(&plugin.tools), tk)).into_any_element());
         }
         out.push(self.render_origin(plugin, tk, cx).into_any_element());
         out
@@ -830,7 +872,7 @@ impl PluginPage {
             out = out.child(soft(ta("plug.at_commit", short(sha)), tk));
         }
         if !plugin.install_dir.is_empty() {
-            out = out.child(mono(plugin.install_dir.clone(), tk));
+            out = out.child(mono(visible_line(&plugin.install_dir), tk));
         }
         let Some(name) = plugin.catalogue_name.clone() else { return out };
         out.child(h_flex().child(soft_button("see-entry", cx).label(t("plug.see_entry")).on_click(cx.listener(
@@ -845,9 +887,9 @@ impl PluginPage {
         let mut out = Vec::new();
         let shelf = CATEGORIES.iter().find(|(id, _)| *id == entry.category).map(|(_, label)| t(label));
         let facts_line = [
-            Some(entry.name.clone()).filter(|name| name != entry.label()),
-            Some(entry.version.clone()).filter(|version| !version.is_empty()),
-            (!entry.maintainer.is_empty()).then(|| ta("plug.by", &entry.maintainer)),
+            (entry.name != entry.label()).then(|| visible_line(&entry.name)),
+            (!entry.version.is_empty()).then(|| visible_line(&entry.version)),
+            (!entry.maintainer.is_empty()).then(|| ta("plug.by", visible_line(&entry.maintainer))),
             shelf.map(str::to_owned),
         ];
         out.push(
@@ -857,7 +899,7 @@ impl PluginPage {
                     h_flex()
                         .flex_wrap()
                         .gap_2()
-                        .child(ui::heading(entry.label().to_owned()))
+                        .child(ui::heading(visible_line(entry.label())))
                         .children(entry.tier.map(|tier| tier_badge(tier, tk))),
                 )
                 .child(soft(facts_line.into_iter().flatten().collect::<Vec<_>>().join(" · "), tk))
@@ -867,7 +909,9 @@ impl PluginPage {
         out.push(self.render_entry_buttons(entry, tk, cx).into_any_element());
         out.push(paragraph(&entry.description, tk).into_any_element());
         if !entry.known_issues.is_empty() {
-            let issues = entry.known_issues.iter().map(|text| line(IconName::CircleAlert, tk.warn, text.clone()));
+            let issues = cut(&entry.known_issues, visible_text)
+                .into_iter()
+                .map(|text| line(IconName::CircleAlert, tk.warn, text));
             out.push(part(t("plug.issues"), tk).children(issues).into_any_element());
         }
         let facts = facts(entry);
@@ -879,7 +923,7 @@ impl PluginPage {
             soft_button(("link", ix), cx)
                 .icon(icon(IconName::ExternalLink, 13.))
                 .label(label)
-                .tooltip(SharedString::from(url.clone()))
+                .tooltip(SharedString::from(visible_line(&url)))
                 .on_click(move |_, window, cx| ui::open_link(&url, window, cx))
         });
         out.push(part(t("plug.links"), tk).child(h_flex().flex_wrap().gap_2().children(links)).into_any_element());
@@ -899,24 +943,30 @@ impl PluginPage {
             return row.child(Spinner::new(14.)).child(soft(t("plug.installing"), tk));
         }
         if let Some(plugin) = store.installed(&entry.name).cloned() {
-            let id = plugin.id().to_owned();
-            let see = soft_button("see-own", cx).label(t("plug.see_own")).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.go(Tab::Installed, window, cx);
-                    this.open(Open::Plugin(id.clone()), window, cx);
-                },
-            ));
+            let see = self.render_see(plugin.id().to_owned(), cx);
             let done = line(IconName::Check, tk.ok, t("plug.is_installed").into());
             return row.child(div().child(done)).child(see).children(self.render_update(0, &plugin, cx));
         }
         // Without the list nobody knows whether it is there already.
-        let ready = store.plugins.ready().is_some();
+        let ready = store.list.rows.ready().is_some();
+        let namesake = store.namesake(&entry.name).map(|plugin| plugin.id().to_owned());
         let picked = entry.clone();
-        row.child(main_button("install-entry", t("plug.review_install"), false).disabled(!ready).on_click(cx.listener(
-            move |this, _, window, cx| {
-                install::open(this.store.clone(), Some(picked.clone()), window, cx);
-            },
-        )))
+        let install =
+            row.child(main_button("install-entry", t("plug.review_install"), false).disabled(!ready).on_click(
+                cx.listener(move |this, _, window, cx| {
+                    install::open(this.store.clone(), Some(picked.clone()), window, cx);
+                }),
+            ));
+        let Some(id) = namesake else { return install };
+        let note = line(IconName::CircleAlert, tk.warn, t("plug.namesake").into());
+        v_flex().gap_2().child(note).child(install.child(self.render_see(id, cx)))
+    }
+
+    fn render_see(&self, id: String, cx: &mut Context<Self>) -> Button {
+        soft_button("see-own", cx).label(t("plug.see_own")).on_click(cx.listener(move |this, _, window, cx| {
+            this.go(Tab::Installed, window, cx);
+            this.open(Open::Plugin(id.clone()), window, cx);
+        }))
     }
 }
 
@@ -956,6 +1006,7 @@ impl Render for PluginPage {
                     .gap_3()
                     .when(self.open.is_none(), |d| d.child(self.render_top(&tk, cx)))
                     .children(self.render_due(&tk, cx))
+                    .children(self.render_old(&tk, cx))
                     .child(body),
             )
     }
@@ -963,12 +1014,12 @@ impl Render for PluginPage {
 
 /// The name with its version and where it comes from.
 fn render_name(plugin: &Plugin, tk: &Tokens) -> Div {
-    let version = Some(plugin.version.clone()).filter(|version| !version.is_empty());
+    let version = (!plugin.version.is_empty()).then(|| visible_line(&plugin.version));
     h_flex()
         .flex_wrap()
         .gap_2()
         .text_size(rems(0.875))
-        .child(div().font_weight(FontWeight::MEDIUM).child(plugin.name.clone()))
+        .child(div().font_weight(FontWeight::MEDIUM).child(visible_line(&plugin.name)))
         .children(version.map(|version| div().text_size(rems(0.75)).text_color(tk.text_faint).child(version)))
         .map(|d| match (plugin.tier, plugin.source) {
             (Some(tier), _) => d.child(tier_badge(tier, tk)),
@@ -1009,7 +1060,7 @@ pub fn tier_text(tier: Tier) -> &'static str {
 
 fn source_name(plugin: &Plugin) -> String {
     match (&plugin.catalogue_name, plugin.source) {
-        (Some(name), _) => ta("plug.source_catalogue", name),
+        (Some(name), _) => ta("plug.source_catalogue", visible_line(name)),
         (None, Source::Bundled) => t("plug.source_bundled").into(),
         (None, Source::Git) => t("plug.source_git").into(),
         (None, Source::User) => t("plug.source_user").into(),
@@ -1024,10 +1075,11 @@ fn server_line(server: &hermes_client::plugins::PluginServer, tk: &Tokens) -> Di
         Link::Impossible => tk.bad,
         Link::Other => tk.warn,
     };
+    let name = visible_line(&server.name);
     let text = match (server.sentence.as_str(), server.link) {
-        ("", Link::Connected) => server.name.clone(),
-        ("", _) => ta("plug.server_away", &server.name),
-        (sentence, _) => format!("{}: {sentence}", server.name),
+        ("", Link::Connected) => name,
+        ("", _) => ta("plug.server_away", name),
+        (sentence, _) => format!("{name}: {}", visible_text(sentence)),
     };
     h_flex()
         .items_start()
@@ -1051,7 +1103,7 @@ fn links(entry: &Entry) -> Vec<(String, String)> {
     if !entry.docs_url.is_empty() {
         out.push((t("plug.link_docs").into(), entry.docs_url.clone()));
     }
-    let pictures = entry.screenshots.iter().enumerate();
+    let pictures = entry.screenshots.iter().take(PICTURES).enumerate();
     out.extend(pictures.map(|(ix, url)| (ta("plug.link_picture", ix + 1), url.clone())));
     out
 }
@@ -1071,7 +1123,7 @@ fn mono(text: String, tk: &Tokens) -> Div {
 }
 
 fn paragraph(text: &str, tk: &Tokens) -> Div {
-    div().text_size(rems(0.875)).line_height(relative(1.55)).text_color(tk.text_soft).child(text.to_owned())
+    div().text_size(rems(0.875)).line_height(relative(1.55)).text_color(tk.text_soft).child(visible_text(text))
 }
 
 fn waiting(tk: &Tokens) -> Div {
@@ -1094,7 +1146,7 @@ fn failed(
         .items_center()
         .text_size(rems(0.875))
         .text_color(tk.text_soft2)
-        .child(div().text_center().child(error))
+        .child(div().text_center().child(visible_text(&error)))
         .child(
             soft_button("read-again", cx)
                 .label(t("common.retry"))
@@ -1102,14 +1154,8 @@ fn failed(
         )
 }
 
-/// Some descriptions are pages long, and only this much of one fits.
-fn first_line(text: &str) -> String {
-    let short: String = text.chars().take(240).collect();
-    crate::sidebar::one_line(&short)
-}
-
-fn short(sha: &str) -> String {
-    sha.chars().take(8).collect()
+pub fn short(sha: &str) -> String {
+    visible_line(&sha.chars().take(8).collect::<String>())
 }
 
 #[cfg(test)]
