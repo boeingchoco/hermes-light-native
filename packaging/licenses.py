@@ -63,7 +63,7 @@ def main():
         parts.append("These packages ship no licence file; the licence named above applies:\n\n" + "\n".join(bare))
     parts += [", ".join(users) + "\n\n" + body for body, users in bodies.items()]
     (out / "THIRD-PARTY.txt").write_text(rule.join(parts) + "\n", encoding="utf-8")
-    shutil.copy(ROOT.parent.parent / "LICENSE", out / "LICENSE.txt")
+    shutil.copy(ROOT / "LICENSE", out / "LICENSE.txt")
     for font in sorted((ROOT / "assets" / "fonts").glob("*.txt")):
         shutil.copy(font, out / font.name)
     print(f"{len(listing)} packages, {len(bodies)} licence texts, {len(bare)} without a file")
