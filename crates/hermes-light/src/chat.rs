@@ -38,8 +38,9 @@ const LOAD_AHEAD: usize = 10;
 const PICTURE: u32 = 1400;
 
 pub enum ChatEvent {
-    /// The first message created the session, or the server continues this chat under another id.
-    Adopted(SessionKey),
+    /// The first message created the session, or the server continues this chat under another id. `draft` was
+    /// written for that id before, in another view or an earlier run.
+    Adopted { key: SessionKey, draft: Option<String> },
     /// Show this chat, for example a fresh branch.
     Open(SessionKey),
     /// `/new`
@@ -694,12 +695,14 @@ impl Chat {
     /// The chat has this id from now on: it is made, or the server goes on with it under another one.
     pub fn adopt(&mut self, key: SessionKey, cx: &mut Context<Self>) {
         let there = slot(&self.server.read(cx).id, &self.profile, &key.id);
-        let kept = Env::get(cx).prefs.unsent.get(&there).cloned().unwrap_or_default().outbox();
+        let prefs = &Env::get(cx).prefs;
+        let draft = prefs.drafts.get(&there).cloned();
+        let kept = prefs.unsent.get(&there).cloned().unwrap_or_default().outbox();
         let ours = std::mem::replace(&mut self.outbox, kept);
         self.merge_outbox(ours);
         self.key = Some(key.clone());
         self.keep(cx);
-        cx.emit(ChatEvent::Adopted(key));
+        cx.emit(ChatEvent::Adopted { key, draft });
     }
 
     fn load_older(&mut self, cx: &mut Context<Self>) {
@@ -1058,7 +1061,13 @@ impl Chat {
 
     pub(crate) fn is_last_of_turn(&self, ix: usize) -> bool {
         let rest = &self.transcript.rows()[ix + 1..];
-        match rest.iter().find(|r| !matches!(r.kind, RowKind::Notice { .. } | RowKind::Error(_) | RowKind::Stopped)) {
+        let aside = |row: &Row| match &row.kind {
+            RowKind::Notice { .. } | RowKind::Error(_) | RowKind::Stopped => true,
+            // Nobody knows whether it became a part of the turn.
+            RowKind::User(user) => user.steer && matches!(user.delivery, Delivery::Failed(_)),
+            _ => false,
+        };
+        match rest.iter().find(|row| !aside(row)) {
             Some(next) => matches!(&next.kind, RowKind::User(user) if !user.steer),
             None => !self.transcript.running(),
         }
@@ -2059,7 +2068,7 @@ impl Chat {
     }
 
     /// Writes down what exists only here: the words in the box and the messages the server has not taken.
-    fn keep(&mut self, cx: &mut App) {
+    pub fn keep(&mut self, cx: &mut App) {
         self.draft_task = None;
         let text = Some(self.composer.read(cx).text(cx)).filter(|text| !text.trim().is_empty());
         let create = self.key.is_none().then_some(&self.creating);
