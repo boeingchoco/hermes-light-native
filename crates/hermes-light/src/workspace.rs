@@ -136,6 +136,11 @@ impl Workspace {
         for unsent in unsent {
             this.give_unsent(unsent, window, cx);
         }
+        for unsent in crate::chat::left_behind(&this.connection.id, cx) {
+            if !this.chats.iter().any(|chat| Some(chat.read(cx).request()) == unsent.request()) {
+                this.give_unsent(unsent, window, cx);
+            }
+        }
         this
     }
 
@@ -150,6 +155,11 @@ impl Workspace {
         }
     }
 
+    /// Closing the window now would lose files.
+    pub fn needs_window(&self, cx: &App) -> bool {
+        self.chats.iter().any(|chat| chat.read(cx).needs_window(cx))
+    }
+
     fn give_unsent(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
         let same = |chat: &&Entity<Chat>| {
             let chat = chat.read(cx);
@@ -160,7 +170,7 @@ impl Workspace {
             self.chats.insert(0, chat.clone());
             chat
         });
-        chat.update(cx, |chat, cx| chat.give_unsent(unsent, cx));
+        chat.update(cx, |chat, cx| chat.give_unsent(unsent, window, cx));
     }
 
     fn make_chat(
@@ -251,9 +261,16 @@ impl Workspace {
             ClientEvent::SessionsChanged(payload) => {
                 self.sidebar.update(cx, |sidebar, cx| sidebar.on_changed(&payload, cx));
             }
-            ClientEvent::Resync { key, snapshot, .. } => {
+            // At once: the events of the new id come right behind.
+            ClientEvent::Renamed { key, id } => {
                 if let Some(chat) = self.chat(&key, cx) {
-                    chat.update(cx, |chat, cx| chat.resync(snapshot["session_id"].as_str(), window, cx));
+                    chat.update(cx, |chat, cx| chat.adopt(SessionKey { id, ..key }, cx));
+                }
+            }
+            // The cursor was lost: read everything again.
+            ClientEvent::Resync { key, .. } => {
+                if let Some(chat) = self.chat(&key, cx) {
+                    chat.update(cx, |chat, cx| chat.load(window, cx));
                 }
             }
             ClientEvent::CredentialChanged(credential) => self.connection.credential = credential,
@@ -399,9 +416,33 @@ impl Workspace {
         self.show(chat, window, cx);
     }
 
+    /// Two views of one chat would share its events. The one on the screen stays, with the unsent words of both.
+    fn join(&mut self, adopted: &Entity<Chat>, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
+        let same = |chat: &&Entity<Chat>| *chat != adopted && chat.read(cx).key.as_ref() == Some(key);
+        let Some(other) = self.chats.iter().find(same).cloned() else { return };
+        let (stays, goes) = if *adopted == self.active { (adopted, &other) } else { (&other, adopted) };
+        // Not `drop_chat`: that would also end the events of the view that stays.
+        self.chats.retain(|chat| chat != goes);
+        let (unsent, typed) = goes.update(cx, |chat, cx| {
+            let unsent = chat.take_unsent(cx);
+            chat.release(window, cx);
+            (unsent, chat.composer.read(cx).text(cx))
+        });
+        stays.update(cx, |chat, cx| {
+            if !typed.trim().is_empty() {
+                chat.composer.update(cx, |composer, cx| composer.restore(&typed, Vec::new(), window, cx));
+            }
+            if let Some(unsent) = unsent {
+                chat.give_unsent(unsent, window, cx);
+            }
+            chat.load(window, cx);
+        });
+    }
+
     fn on_chat(&mut self, chat: &Entity<Chat>, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             ChatEvent::Adopted(key) => {
+                self.join(chat, key, window, cx);
                 if *chat == self.active {
                     self.remember(Some(key.clone()), cx);
                     self.sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(key.clone()), cx));
@@ -434,6 +475,7 @@ impl Workspace {
                     }
                     self.drop_chat(&chat, window, cx);
                 }
+                crate::chat::forget(&self.connection.id, key, cx);
             }
             // Its unsent words stay until the chat has to make room, in case it comes back.
             SidebarEvent::Archived(key) => {

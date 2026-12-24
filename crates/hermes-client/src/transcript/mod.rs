@@ -2,6 +2,7 @@
 mod history;
 mod live;
 mod state;
+mod steer;
 mod stored;
 mod text;
 mod tools;
@@ -9,6 +10,8 @@ mod tools;
 use crate::model::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+
+pub use steer::Mark;
 
 fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v[key].as_str().filter(|s| !s.is_empty())
@@ -141,18 +144,6 @@ impl Transcript {
         self.rows.iter().rposition(|r| matches!(&r.kind,RowKind::User(u) if u.submission_id.as_deref()==Some(id)))
     }
 
-    /// Call after the server accepts a steer or redirect. Neither sends
-    /// the user's words back over the event stream.
-    pub fn local_steer(&mut self, text: impl AsRef<str>) -> Vec<Change> {
-        let user = text::user(text.as_ref(), None, vec![], true);
-        let mut out = Vec::new();
-        if !user.text.is_empty() || !user.attachments.is_empty() {
-            self.turn.steered = true;
-            self.insert(self.turn_end(), RowKind::User(user), &mut out);
-        }
-        out
-    }
-
     pub fn local_send(
         &mut self,
         submission_id: impl AsRef<str>,
@@ -163,7 +154,12 @@ impl Transcript {
         if id.is_empty() {
             return vec![];
         }
-        let mut user = text::user(text.as_ref(), Some(id), attachments, false);
+        let at = self.rows.len();
+        self.draw_sending(id, text::user(text.as_ref(), Some(id), attachments, false), at)
+    }
+
+    /// Draws a message of ours, or draws it again after a failure.
+    fn draw_sending(&mut self, id: &str, mut user: UserRow, at: usize) -> Vec<Change> {
         user.delivery = Delivery::Sending;
         if let Some(index) = self.find_user(id) {
             if matches!(&self.rows[index].kind,RowKind::User(u) if matches!(u.delivery,Delivery::Failed(_))) {
@@ -173,7 +169,7 @@ impl Transcript {
             return vec![];
         }
         let mut out = vec![];
-        self.insert(self.rows.len(), RowKind::User(user), &mut out);
+        self.insert(at, RowKind::User(user), &mut out);
         out
     }
 

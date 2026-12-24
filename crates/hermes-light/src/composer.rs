@@ -2,16 +2,18 @@
 
 use crate::{
     i18n::{t, ta},
+    ime,
     theme::Tokens,
     ui::{self, icon, icon_button, quiet_button},
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Disableable as _, Sizable as _, Size, WindowExt as _, notification::Notification};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use std::path::PathBuf;
+use hermes_client::api::is_picture;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Client limit. Base64 over the socket delays every event behind it.
@@ -30,7 +32,7 @@ pub struct LocalFile {
 
 impl LocalFile {
     pub fn is_image(&self) -> bool {
-        self.mime.starts_with("image/")
+        is_picture(self.mime)
     }
 }
 
@@ -48,7 +50,10 @@ pub enum ComposerEvent {
         queue: bool,
     },
     Stop,
-    PickModel,
+    /// `press`: where the mouse went down, if it was the mouse.
+    PickModel {
+        press: Option<Point<Pixels>>,
+    },
     Changed,
     /// Up in an empty box.
     Recall,
@@ -135,6 +140,7 @@ impl Composer {
     }
 
     pub fn set_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        ime::cancel(window);
         self.input.update(cx, |input, cx| {
             input.set_value(text.to_owned(), window, cx);
             input.set_selected_range(text.len()..text.len(), cx);
@@ -193,14 +199,7 @@ impl Composer {
         if self.menu_dismissed || !text.starts_with('/') || text.contains(char::is_whitespace) {
             return Vec::new();
         }
-        let needle = text[1..].to_lowercase();
-        let mut hits: Vec<_> = self.commands.iter().filter(|c| c.name[1..].starts_with(&needle)).cloned().collect();
-        hits.extend(
-            self.commands.iter().filter(|c| !c.name[1..].starts_with(&needle) && c.name.contains(&needle)).cloned(),
-        );
-        hits.truncate(8);
-        // A fully typed command needs no menu.
-        if hits.len() == 1 && hits[0].name[1..] == needle { Vec::new() } else { hits }
+        matching(&self.commands, &text.to_lowercase())
     }
 
     fn accept(&mut self, command: &Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -209,10 +208,6 @@ impl Composer {
     }
 
     fn enter(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // The composing syllable is not part of the text yet.
-        if self.input.read(cx).is_composing() {
-            return;
-        }
         let menu = self.suggestions(cx);
         if let Some(command) = menu.get(self.selected) {
             let command = command.clone();
@@ -271,7 +266,7 @@ impl Composer {
             return true;
         }
         let mut taken = false;
-        for entry in item.entries() {
+        for entry in attachable(item.entries()) {
             match entry {
                 ClipboardEntry::Image(image) => {
                     let (mime, extension) = match image.format {
@@ -284,7 +279,11 @@ impl Composer {
                         _ => ("image/png", "png"),
                     };
                     let name = format!("pasted-image.{extension}");
-                    let file = LocalFile { name: name.clone(), mime, bytes: Arc::new(image.bytes.clone()) };
+                    let bytes = match image.format {
+                        ImageFormat::Bmp => mend_bmp(image.bytes.clone()),
+                        _ => image.bytes.clone(),
+                    };
+                    let file = LocalFile { name: name.clone(), mime, bytes: Arc::new(bytes) };
                     self.add_later(name, async move { Ok(Some(file)) }, window, cx);
                     taken = true;
                 }
@@ -339,8 +338,10 @@ impl Composer {
     ) {
         self.reading += 1;
         cx.notify();
+        let svg = cx.svg_renderer();
         cx.spawn_in(window, async move |this, cx| {
-            let read = cx.background_spawn(async move { read.await.map(|file| file.map(as_png)) }).await;
+            let read = async move { read.await.map(|file| file.map(|file| as_png(file, &svg))) };
+            let read = cx.background_spawn(read).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.reading -= 1;
                 match read {
@@ -505,6 +506,7 @@ impl Render for Composer {
             .border_1()
             .border_color(if focused { tk.line_field } else { tk.line })
             .capture_key_down(cx.listener(Self::key))
+            .capture_action(cx.listener(|this, _: &Enter, window, cx| ime::settle(&this.input, window, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.add_paths(paths.paths().to_vec(), window, cx);
             }))
@@ -543,7 +545,13 @@ impl Render for Composer {
                             quiet_button("model", cx)
                                 .h(px(34.))
                                 .tooltip(self.model_id.clone())
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::PickModel)))
+                                .on_click(cx.listener(|_, click, _, cx| {
+                                    let press = match click {
+                                        ClickEvent::Mouse(click) => Some(click.down.position),
+                                        _ => None,
+                                    };
+                                    cx.emit(ComposerEvent::PickModel { press });
+                                }))
                                 .child(
                                     div()
                                         .flex()
@@ -571,21 +579,78 @@ impl Render for Composer {
     }
 }
 
-/// Windows puts screenshots on the clipboard as BMP, which no model provider takes.
-fn as_png(file: LocalFile) -> LocalFile {
-    if file.mime != "image/bmp" {
-        return file;
+/// The commands that begin with `typed`, then those that only contain it.
+fn matching(commands: &[Command], typed: &str) -> Vec<Command> {
+    let word = typed.trim_start_matches('/');
+    let bare = |command: &Command| command.name.trim_start_matches('/').to_lowercase();
+    let mut hits: Vec<_> = commands.iter().filter(|c| bare(c).starts_with(word)).cloned().collect();
+    hits.extend(commands.iter().filter(|c| !bare(c).starts_with(word) && bare(c).contains(word)).cloned());
+    hits.truncate(8);
+    // A fully typed command needs no menu.
+    if hits.len() == 1 && bare(&hits[0]) == word { Vec::new() } else { hits }
+}
+
+/// What of the clipboard to attach. Some apps offer a picture as a file and as pixels at once. The file has
+/// its name and its own format, unless it is gone already.
+fn attachable(entries: &[ClipboardEntry]) -> Vec<&ClipboardEntry> {
+    let is_picture = |path: &PathBuf| mime_of(&path.to_string_lossy()).starts_with("image/") && path.is_file();
+    let file = entries.iter().any(|entry| match entry {
+        ClipboardEntry::ExternalPaths(paths) => paths.paths().iter().any(is_picture),
+        _ => false,
+    });
+    let pixels = entries.iter().any(|entry| matches!(entry, ClipboardEntry::Image(_)));
+    let gone = |paths: &[PathBuf]| paths.iter().all(|path: &PathBuf| !Path::is_file(path));
+    let wanted = |entry: &&ClipboardEntry| match entry {
+        ClipboardEntry::Image(_) => !file,
+        ClipboardEntry::ExternalPaths(paths) => !(pixels && gone(paths.paths())),
+        ClipboardEntry::String(_) => false,
+    };
+    entries.iter().filter(wanted).collect()
+}
+
+/// GPUI puts a file header before the bitmap of the Windows clipboard. It counts three colour masks after
+/// the info header, but the newer, longer info headers have the masks inside.
+fn mend_bmp(mut bytes: Vec<u8>) -> Vec<u8> {
+    const FILE_HEADER: u32 = 14;
+    const OLD_INFO_HEADER: u32 = 40;
+    const MASKS: u32 = 12;
+    const BITFIELDS: u32 = 3;
+    let number = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    if let (Some(pixels), Some(header), Some(BITFIELDS)) = (number(10), number(14), number(30))
+        && header > OLD_INFO_HEADER
+        && pixels.checked_sub(header) == Some(FILE_HEADER + MASKS)
+    {
+        bytes[10..14].copy_from_slice(&(pixels - MASKS).to_le_bytes());
     }
-    let mut bytes = std::io::Cursor::new(Vec::new());
-    let png =
-        image::load_from_memory(&file.bytes).and_then(|image| image.write_to(&mut bytes, image::ImageFormat::Png));
-    match png {
-        Ok(()) => {
+    bytes
+}
+
+/// Windows puts screenshots on the clipboard as BMP, which no model provider takes. What cannot be turned
+/// into a PNG goes along as a plain file.
+fn as_png(file: LocalFile, svg: &SvgRenderer) -> LocalFile {
+    let picture = match file.mime {
+        "image/bmp" | "image/tiff" => image::load_from_memory(&file.bytes).ok(),
+        "image/svg+xml" => drawn(&file.bytes, svg),
+        _ => return file,
+    };
+    let mut png = std::io::Cursor::new(Vec::new());
+    match picture.map(|picture| picture.write_to(&mut png, image::ImageFormat::Png)) {
+        Some(Ok(())) => {
             let stem = file.name.rsplit_once('.').map_or(file.name.as_str(), |(stem, _)| stem);
-            LocalFile { name: format!("{stem}.png"), mime: "image/png", bytes: Arc::new(bytes.into_inner()) }
+            LocalFile { name: format!("{stem}.png"), mime: "image/png", bytes: Arc::new(png.into_inner()) }
         }
-        Err(_) => file,
+        _ => LocalFile { mime: "application/octet-stream", ..file },
     }
+}
+
+fn drawn(bytes: &[u8], svg: &SvgRenderer) -> Option<image::DynamicImage> {
+    let drawn = svg.render_single_frame(bytes, 1.).ok()?;
+    let (size, mut pixels) = (drawn.size(0), drawn.as_bytes(0)?.to_vec());
+    // GPUI has BGRA.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        pixel.swap(0, 2);
+    }
+    image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels).map(Into::into)
 }
 
 fn mime_of(name: &str) -> &'static str {
@@ -596,6 +661,7 @@ fn mime_of(name: &str) -> &'static str {
         "gif" => "image/gif",
         "webp" => "image/webp",
         "bmp" => "image/bmp",
+        "tif" | "tiff" => "image/tiff",
         "heic" => "image/heic",
         "avif" => "image/avif",
         "pdf" => "application/pdf",
@@ -608,5 +674,108 @@ fn mime_of(name: &str) -> &'static str {
         "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
         "zip" => "application/zip",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // GPUI has a `test` of its own.
+    use std::prelude::v1::test;
+
+    /// Two pixels, red and half see-through blue, as an app puts them on the clipboard with a header of
+    /// version 5, behind the file header that GPUI adds.
+    fn pasted_v5() -> Vec<u8> {
+        let mut info = vec![0; 124];
+        let mut put = |at: usize, value: u32| info[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        put(0, 124);
+        put(4, 2);
+        put(8, 1);
+        put(12, 1 | 32 << 16);
+        put(16, 3);
+        put(20, 8);
+        for (at, mask) in [(40, 0x00ff_0000), (44, 0x0000_ff00), (48, 0x0000_00ff), (52, 0xff00_0000)] {
+            put(at, mask);
+        }
+        let mut file = b"BM".to_vec();
+        file.extend((14 + 124 + 8u32).to_le_bytes());
+        file.extend([0; 4]);
+        file.extend((14 + 124 + 12u32).to_le_bytes());
+        file.extend(info);
+        file.extend([0, 0, 255, 255, 255, 0, 0, 128]);
+        file
+    }
+
+    fn svg() -> SvgRenderer {
+        SvgRenderer::new(Arc::new(()))
+    }
+
+    fn file(name: &str, mime: &'static str, bytes: &[u8]) -> LocalFile {
+        LocalFile { name: name.into(), mime, bytes: Arc::new(bytes.to_vec()) }
+    }
+
+    #[test]
+    fn a_pasted_bitmap_with_a_long_header_keeps_its_pixels() {
+        let png = as_png(file("pasted-image.bmp", "image/bmp", &mend_bmp(pasted_v5())), &svg());
+        assert_eq!((png.name.as_str(), png.mime), ("pasted-image.png", "image/png"));
+        let pixels = image::load_from_memory(&png.bytes).unwrap().into_rgba8().into_raw();
+        assert_eq!(pixels, [255, 0, 0, 255, 0, 0, 255, 128]);
+        // A file header that is right stays.
+        let mended = mend_bmp(pasted_v5());
+        assert_eq!(mend_bmp(mended.clone()), mended);
+        assert_eq!(mend_bmp(b"BM".to_vec()), b"BM");
+    }
+
+    #[test]
+    fn a_picture_the_server_does_not_take_becomes_png_or_a_plain_file() {
+        let drawing = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="2"><rect width="4" height="2" fill="red"/></svg>"#;
+        let png = as_png(file("a.svg", "image/svg+xml", drawing), &svg());
+        assert_eq!((png.name.as_str(), png.is_image()), ("a.png", true));
+        assert_eq!(image::load_from_memory(&png.bytes).unwrap().into_rgba8().get_pixel(0, 0).0, [255, 0, 0, 255]);
+
+        let mut tiff = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(3, 2).write_to(&mut tiff, image::ImageFormat::Tiff).unwrap();
+        assert!(as_png(file("scan.tif", mime_of("scan.tif"), &tiff.into_inner()), &svg()).is_image());
+
+        for mime in ["image/bmp", "image/tiff", "image/svg+xml"] {
+            let broken = as_png(file("broken.bin", mime, b"no picture"), &svg());
+            assert_eq!((broken.name.as_str(), broken.is_image()), ("broken.bin", false));
+        }
+        assert!(as_png(file("a.jpg", "image/jpeg", b"as it is"), &svg()).is_image());
+    }
+
+    #[test]
+    fn a_picture_with_its_own_file_is_attached_once() {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let pixels = || ClipboardEntry::Image(Image::from_bytes(ImageFormat::Bmp, vec![1]));
+        let paths = |paths: &[PathBuf]| ClipboardEntry::ExternalPaths(ExternalPaths(paths.to_vec().into()));
+        let kinds = |entries: &[ClipboardEntry]| -> Vec<&str> {
+            let kind = |entry: &&ClipboardEntry| match entry {
+                ClipboardEntry::Image(_) => "pixels",
+                ClipboardEntry::ExternalPaths(_) => "file",
+                ClipboardEntry::String(_) => "text",
+            };
+            attachable(entries).iter().map(kind).collect()
+        };
+        let picture = std::env::temp_dir().join(format!("hln-{}.png", uuid::Uuid::new_v4()));
+        std::fs::write(&picture, b"png").unwrap();
+        assert_eq!(kinds(&[pixels(), paths(std::slice::from_ref(&picture))]), ["file"]);
+        std::fs::remove_file(&picture).unwrap();
+        assert_eq!(kinds(&[pixels(), paths(&[picture])]), ["pixels"], "the file is gone already");
+        // A document and a picture are two things.
+        assert_eq!(kinds(&[pixels(), paths(&[here.join("Cargo.toml")])]), ["pixels", "file"]);
+        assert_eq!(kinds(&[paths(&[here.join("gone.txt")])]), ["file"], "so that the user is told");
+    }
+
+    #[test]
+    fn commands_match_by_the_typed_word() {
+        let command = |name: &str| Command { name: name.into(), description: String::new() };
+        let commands = ["/model", "/remodel", "/한글", "", "모델"].map(command);
+        let names = |typed: &str| matching(&commands, typed).into_iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(names("/mod"), ["/model", "/remodel"]);
+        assert_eq!(names("/한"), ["/한글"]);
+        assert_eq!(names("/모"), ["모델"]);
+        assert!(names("/한글").is_empty(), "typed in full");
+        assert_eq!(names("/").len(), 5);
     }
 }

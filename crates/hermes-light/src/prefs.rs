@@ -1,6 +1,6 @@
 //! Settings of this app and small bits of state that survive a restart. Nothing here is secret.
 
-use crate::{i18n::Language, theme::Appearance};
+use crate::{i18n::Language, outbox::Kept, theme::Appearance};
 use gpui_kit::{App, Global};
 use hermes_client::store::replace;
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ pub struct Prefs {
     pub last_chat: HashMap<String, String>,
     /// Unsent text by `connection/profile/chat`.
     pub drafts: HashMap<String, String>,
+    /// Messages the server has not taken, by the same key.
+    pub unsent: HashMap<String, Kept>,
     /// Connections removed since the start of the app.
     #[serde(skip)]
     removed: HashSet<String>,
@@ -46,6 +48,7 @@ impl Prefs {
             for map in [&mut self.last_profile, &mut self.last_chat, &mut self.drafts] {
                 map.retain(|key, _| keep(key));
             }
+            self.unsent.retain(|key, _| keep(key));
         }
     }
 }
@@ -82,6 +85,7 @@ impl Default for Prefs {
             last_chat: HashMap::new(),
             drafts: HashMap::new(),
             removed: HashSet::new(),
+            unsent: HashMap::new(),
         }
     }
 }
@@ -179,6 +183,7 @@ mod tests {
             last_profile: entries(&["home", "office"], ""),
             last_chat: entries(&["home", "office"], "/default"),
             drafts: entries(&["home", "office"], "/default/new"),
+            unsent: ["home/default/new", "office/default/new"].map(|key| (key.to_owned(), Kept::default())).into(),
             ..Prefs::default()
         };
         prefs.forget("home");
@@ -188,6 +193,7 @@ mod tests {
         assert_eq!(prefs.last_profile, entries(&["office"], ""));
         assert_eq!(prefs.last_chat, entries(&["office"], "/default"));
         assert_eq!(prefs.drafts, entries(&["office"], "/default/new"));
+        assert_eq!(prefs.unsent.keys().collect::<Vec<_>>(), ["office/default/new"]);
     }
 
     #[test]

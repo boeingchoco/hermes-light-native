@@ -88,7 +88,7 @@ impl Chat {
     ) -> AnyElement {
         let (note, failed) = match &user.delivery {
             Delivery::Sent | Delivery::Sending | Delivery::Queued => (None, false),
-            Delivery::Failed(reason) => (Some(format!("{}: {reason}", t("thread.send_failed"))), true),
+            Delivery::Failed(reason) => (Some(reason.clone()), true),
         };
         let group: SharedString = format!("user-{}", row.id.0).into();
         let text = user.text.clone();
@@ -125,13 +125,14 @@ impl Chat {
                         .child(ui::text_view(&self.plain_text(row.id, &text, cx))),
                 )
             })
+            // A line of its own: beside the buttons a narrow window would cut off its beginning.
+            .children(note.map(|note| div().max_w_full().pt_1().text_size(rems(0.7)).text_color(tk.bad).child(note)))
             .child(
                 h_flex()
                     .h(px(24.))
                     .gap_1()
                     .text_size(rems(0.7))
-                    .text_color(if failed { tk.bad } else { tk.text_soft2 })
-                    .children(note)
+                    .text_color(tk.text_soft2)
                     .when(failed, |d| {
                         d.child(quiet_button(("resend", row.id.0), cx).label(t("common.retry")).xsmall().on_click(
                             cx.listener(move |this, _, window, cx| {

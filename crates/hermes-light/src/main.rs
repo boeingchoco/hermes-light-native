@@ -9,8 +9,10 @@ mod connect;
 mod dialogs;
 mod fatal;
 mod i18n;
+mod ime;
 mod log_file;
 mod model_menu;
+mod outbox;
 mod place;
 mod prefs;
 mod prompts;
@@ -29,10 +31,11 @@ use chat::Unsent;
 use connect::{Connect, ConnectEvent};
 use gpui_kit::*;
 use hermes_client::store::{Connection, Store};
-use i18n::{ta, tab};
+use i18n::{t, ta, tab};
 use prefs::Env;
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use workspace::{Workspace, WorkspaceEvent};
 
@@ -47,6 +50,9 @@ struct Root {
     screen: Screen,
     /// Unsent messages and files by connection, while its workspace is closed.
     unsent: HashMap<String, Vec<Unsent>>,
+    /// Alive while the question before closing is on the screen.
+    closing: Weak<()>,
+    focus: ime::FocusWatch,
     _screen: Subscription,
     _subscriptions: Vec<Subscription>,
 }
@@ -85,7 +91,40 @@ impl Root {
                 }
             }),
         ];
-        Self { store, screen, unsent: HashMap::new(), _screen: subscription, _subscriptions: subscriptions }
+        let this = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |this, cx| this.may_close(window, cx)).unwrap_or(true)
+        });
+        Self {
+            store,
+            screen,
+            unsent: HashMap::new(),
+            closing: Weak::new(),
+            focus: ime::FocusWatch::default(),
+            _screen: subscription,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    /// Words outlive the window in the settings. Files that are not sent do not, so the user decides.
+    fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let here = match &self.screen {
+            Screen::Workspace(workspace) => workspace.read(cx).needs_window(cx),
+            Screen::Connect(_) => false,
+        };
+        if !here && !self.unsent.values().flatten().any(Unsent::needs_window) {
+            return true;
+        }
+        if self.closing.upgrade().is_none() {
+            let open = Rc::new(());
+            self.closing = Rc::downgrade(&open);
+            let (title, text) = (t("attach.close_title"), t("attach.close_text"));
+            dialogs::confirm(title, text, t("attach.close_yes"), true, window, cx, move |window, _| {
+                let _open = &open;
+                window.remove_window();
+            });
+        }
+        false
     }
 
     fn connect(
@@ -142,7 +181,8 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.focus.check(window, cx);
         div()
             .size_full()
             .font_family(theme::FONT)

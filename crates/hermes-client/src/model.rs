@@ -110,7 +110,7 @@ pub enum Delivery {
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AttachmentChip {
     pub name: String,
     pub image: bool,

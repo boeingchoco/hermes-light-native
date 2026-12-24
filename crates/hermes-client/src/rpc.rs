@@ -115,8 +115,6 @@ struct Sync {
     /// The cursor is useless: the UI gets a snapshot instead of the missing events.
     rebuild: bool,
     snapshot: Value,
-    /// The id the UI knows, when the server answered with another one.
-    old_id: Option<String>,
     openers: Vec<Reply<Opened>>,
     /// Live events and server requests in the order they came.
     held: Vec<Value>,
@@ -941,8 +939,7 @@ impl Driver {
             let opened = Opened { key, snapshot: sync.snapshot, replay, last_seq };
             sync.openers.retain(|opener| !opener.is_closed());
             if sync.openers.is_empty() {
-                let Opened { mut key, snapshot, replay, .. } = opened;
-                key.id = sync.old_id.unwrap_or(key.id);
+                let Opened { key, snapshot, replay, .. } = opened;
                 self.shared.emit(ClientEvent::Resync { key, snapshot, replay });
             } else {
                 sync.openers.into_iter().for_each(|opener| drop(opener.send(Ok(opened.clone()))));
@@ -1005,13 +1002,13 @@ impl Driver {
         };
         let sync = session.sync.get_or_insert_default();
         sync.rebuild = true;
-        sync.old_id = Some(id.to_owned());
         if let Some(Session { sync: Some(other), .. }) = self.sessions.remove(tip) {
             sync.openers.extend(other.openers);
             sync.held.extend(other.held);
             sync.waiting.extend(other.waiting);
         }
         self.shared.forget(id);
+        self.shared.emit(ClientEvent::Renamed { key: session.key.clone(), id: tip.to_owned() });
         session.key.id = tip.to_owned();
         self.sessions.insert(tip.to_owned(), session);
     }

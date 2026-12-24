@@ -13,6 +13,7 @@ use crate::wire::{
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use reqwest::Method;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -79,8 +80,15 @@ pub struct Opened {
     pub last_seq: u64,
 }
 
-/// Parameters of a new chat. Keep them unchanged, `request_id` included, when trying again.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The server takes these as pictures. Everything else is a file.
+pub fn is_picture(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/heic" | "image/avif")
+}
+
+/// Parameters of a new chat. Keep them unchanged, `request_id` included, when trying again, also after a
+/// restart of the app.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NewSession {
     pub request_id: String,
     pub profile: String,
@@ -466,8 +474,7 @@ impl Client {
         let limit = Duration::from_secs(300);
         let mime = if mime.is_empty() { "application/octet-stream" } else { mime };
         let data_url = format!("data:{mime};base64,{}", BASE64_STANDARD.encode(bytes));
-        const IMAGES: [&str; 6] = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/heic", "image/avif"];
-        if IMAGES.contains(&mime) {
+        if is_picture(mime) {
             let path = format!("/api/chat/image-upload?profile={}", encode(&key.profile));
             let body = json!({"data_url": data_url, "filename": name});
             let stored = self.rest(Method::POST, &path, Some(body), limit).await?;
