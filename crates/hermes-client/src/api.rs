@@ -24,6 +24,8 @@ use uuid::Uuid;
 const PAGE: u32 = 120;
 /// Uploads go through the live socket as base64 and would hold up the reply for too long.
 const MAX_UPLOAD: usize = 25 << 20;
+/// Of a picture that is shown without being asked for.
+const MAX_PICTURE: usize = 64 << 20;
 const MAX_TITLE: usize = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -492,17 +494,29 @@ impl Client {
 
     /// The bytes of a file on the server, such as the picture behind an `@image:` path.
     pub async fn file(&self, profile: &str, path: &str) -> Result<Vec<u8>> {
-        match self.get_bytes(&download_path(profile, path)).await {
-            Err(Error::Http { status: 403, .. }) => self.locked_file(profile, path).await,
+        match self.get_bytes(&file_path("download", profile, None, path)).await {
+            Err(Error::Http { status: 403, .. }) => self.locked_file(profile, None, path).await,
+            done => done,
+        }
+    }
+
+    /// A picture to show without being asked. `None` when it is too large for that.
+    ///
+    /// An agent in a container has paths of its own, which only mean something together with its stored `session`.
+    /// The server refuses a session that the profile does not have.
+    pub async fn picture(&self, profile: &str, session: Option<&str>, path: &str) -> Result<Option<Vec<u8>>> {
+        match self.get_bytes_up_to(MAX_PICTURE, &file_path("download", profile, session, path)).await {
+            Err(Error::Http { status: 403, .. }) => self.locked_file(profile, session, path).await.map(Some),
             done => done,
         }
     }
 
     /// Saves a file of the server on this computer, whatever its size. After a failure `target` is as it was.
-    pub async fn download(&self, profile: &str, path: &str, target: &Path) -> Result<()> {
-        match self.get_file(&download_path(profile, path), target).await {
+    /// `session` as for [`Client::picture`].
+    pub async fn download(&self, profile: &str, session: Option<&str>, path: &str, target: &Path) -> Result<()> {
+        match self.get_file(&file_path("download", profile, session, path), target).await {
             Err(Error::Http { status: 403, .. }) => {
-                let bytes = self.locked_file(profile, path).await?;
+                let bytes = self.locked_file(profile, session, path).await?;
                 self.write_file(bytes, target).await
             }
             done => done,
@@ -510,8 +524,8 @@ impl Client {
     }
 
     /// A server that only gives out files below one folder still gives out pasted pictures this way.
-    async fn locked_file(&self, profile: &str, path: &str) -> Result<Vec<u8>> {
-        let path = format!("/api/fs/read-data-url?path={}&profile={}", encode(path), encode(profile));
+    async fn locked_file(&self, profile: &str, session: Option<&str>, path: &str) -> Result<Vec<u8>> {
+        let path = file_path("read-data-url", profile, session, path);
         data_url(&self.rest(Method::GET, &path, None, Duration::from_secs(120)).await?)
     }
 
@@ -916,8 +930,9 @@ fn given_answers(questions: &[Question], answers: Vec<Vec<String>>) -> Map<Strin
     given.filter_map(one).collect()
 }
 
-fn download_path(profile: &str, path: &str) -> String {
-    format!("/api/fs/download?path={}&profile={}", encode(path), encode(profile))
+fn file_path(call: &str, profile: &str, session: Option<&str>, path: &str) -> String {
+    let session = session.map(|id| format!("&session_id={}", encode(id))).unwrap_or_default();
+    format!("/api/fs/{call}?path={}&profile={}{session}", encode(path), encode(profile))
 }
 
 #[cfg(test)]

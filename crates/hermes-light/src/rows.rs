@@ -181,7 +181,7 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if chip.image
-            && let Some(image) = self.image(&chip.reference, window, cx)
+            && let Some(image) = self.image(None, &chip.reference, window, cx)
         {
             let size = image.size(0);
             let (width, height) = (size.width.0 as f32, size.height.0 as f32);
@@ -224,7 +224,7 @@ impl Chat {
         let after = &self.transcript.rows()[ix + 1..];
         let latest = after.iter().all(|r| matches!(r.kind, RowKind::Notice { .. } | RowKind::Stopped));
         let code_color = *tk;
-        let (files, chat) = (Files(cx.weak_entity()), cx.weak_entity());
+        let (files, chat) = (Files { chat: cx.weak_entity(), row: row.id }, cx.weak_entity());
         v_flex()
             .on_children_prepainted(move |parts, _, cx| {
                 let width = parts.first().map_or(0., |text| f32::from(text.size.width));

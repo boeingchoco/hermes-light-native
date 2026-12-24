@@ -1,6 +1,6 @@
 //! Files that an answer names: pictures and chips in its text, and saving them. Saved files are never opened.
 
-use crate::chat::{Chat, Picture};
+use crate::chat::{Chat, FileKey, Picture};
 use crate::i18n::{t, ta};
 use crate::server::explain;
 use crate::theme::Tokens;
@@ -14,7 +14,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use hermes_client::model::AttachmentChip;
+use hermes_client::model::{AttachmentChip, RowId};
 use hermes_client::transcript::media;
 use std::path::PathBuf;
 
@@ -25,7 +25,11 @@ const HEIGHT: f32 = 360.;
 const INSET: f32 = 56.;
 
 /// Draws the links that [`hermes_client::transcript::with_media`] puts in the place of files.
-pub struct Files(pub WeakEntity<Chat>);
+pub struct Files {
+    pub chat: WeakEntity<Chat>,
+    /// The answer.
+    pub row: RowId,
+}
 
 impl MarkdownPlugin for Files {
     fn name(&self) -> &str {
@@ -49,7 +53,7 @@ impl MarkdownPlugin for Files {
         cx: &mut App,
     ) -> Option<InlineElement> {
         let chip = node.data::<AttachmentChip>()?;
-        self.0.update(cx, |chat, cx| chat.render_file(chip, context, window, cx)).ok()
+        self.chat.update(cx, |chat, cx| chat.render_file(self.row, chip, context, window, cx)).ok()
     }
 }
 
@@ -63,30 +67,32 @@ enum Mark {
 impl Chat {
     fn render_file(
         &mut self,
+        row: RowId,
         chip: &AttachmentChip,
         context: &InlineRenderContext,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> InlineElement {
+        let key = (Some(row), chip.reference.clone());
         let mut mark = Mark::None;
         if chip.image {
-            if let Some(image) = self.image(&chip.reference, window, cx) {
+            if let Some(image) = self.image(Some(row), &chip.reference, window, cx) {
                 return InlineElement::new(self.render_picture(image));
             }
-            match self.pictures.get(&chip.reference) {
-                Some(Picture::Loading) => mark = Mark::Busy,
-                Some(Picture::Failed) => mark = Mark::Failed,
-                _ => {}
-            }
+            mark = match self.pictures.get(&key) {
+                Some(Picture::Failed) => Mark::Failed,
+                Some(Picture::Unknown) => Mark::None,
+                _ => Mark::Busy,
+            };
         }
-        if self.saving.contains(&chip.reference) {
+        if self.saving.contains(&key) {
             mark = Mark::Busy;
-        } else if self.unsaved.contains(&chip.reference) {
+        } else if self.unsaved.contains(&key) {
             mark = Mark::Failed;
         }
         let tk = Tokens::get(cx);
         let height = 26.;
-        let file = chip.clone();
+        let name = chip.name.clone();
         let element = h_flex()
             .id("file")
             .gap_1p5()
@@ -111,7 +117,7 @@ impl Chat {
                 d.child(div().flex_none().text_color(tk.bad).text_size(rems(0.7)).child(t("file.failed")))
             })
             .tooltip(|window, cx| Tooltip::new(t("file.save")).build(window, cx))
-            .on_click(cx.listener(move |this, _, window, cx| this.save(&file, window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| this.save(key.clone(), name.clone(), window, cx)));
         // Its middle is on the middle of the letters.
         InlineElement::new(element).with_baseline(px(height / 2.) + context.font_size() * 0.36)
     }
@@ -150,28 +156,27 @@ impl Chat {
     }
 
     /// Asks where to, then saves the file there. The mark on its chip tells how it goes.
-    fn save(&mut self, chip: &AttachmentChip, window: &mut Window, cx: &mut Context<Self>) {
-        let reference = chip.reference.clone();
-        if !self.saving.insert(reference.clone()) {
+    fn save(&mut self, file: FileKey, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.saving.insert(file.clone()) {
             return;
         }
-        let asked = cx.prompt_for_new_path(&downloads(), Some(&saved_name(&chip.name)));
-        let (client, profile, name) = (self.server.read(cx).client.clone(), self.profile.clone(), chip.name.clone());
+        let asked = cx.prompt_for_new_path(&downloads(), Some(&saved_name(&name)));
+        let (client, profile, session) = (self.server.read(cx).client.clone(), self.profile.clone(), self.session());
         cx.spawn_in(window, async move |this, cx| {
             let target = asked.await;
             let done = match &target {
-                Ok(Ok(Some(target))) => Some(client.download(&profile, &reference, target).await),
+                Ok(Ok(Some(target))) => Some(client.download(&profile, session.as_deref(), &file.1, target).await),
                 _ => None,
             };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.saving.remove(&reference);
+                this.saving.remove(&file);
                 match (done, target) {
                     (Some(Ok(())), _) => {
-                        this.unsaved.remove(&reference);
+                        this.unsaved.remove(&file);
                         window.push_notification(Notification::success(ta("file.saved", ui::visible(&name))), cx);
                     }
                     (Some(Err(error)), _) => {
-                        this.unsaved.insert(reference);
+                        this.unsaved.insert(file);
                         let title = ta("file.not_saved", ui::visible(&name));
                         window.push_notification(Notification::error(explain(&error)).title(title), cx);
                     }

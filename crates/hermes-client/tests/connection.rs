@@ -737,18 +737,76 @@ async fn a_download_replaces_a_file_only_when_it_is_whole() {
     let target = folder.0.join("차트 1.pdf");
     std::fs::write(&target, "old").unwrap();
 
-    assert_eq!(reason(client.download("work", "/gone", &target).await), "http_404");
+    assert_eq!(reason(client.download("work", None, "/gone", &target).await), "http_404");
     assert_eq!(folder.files(), [file("차트 1.pdf", "old")]);
-    assert_eq!(reason(client.download("work", "/cut", &target).await), "unreachable");
+    assert_eq!(reason(client.download("work", None, "/cut", &target).await), "unreachable");
     assert_eq!(folder.files(), [file("차트 1.pdf", "old")], "nothing of the half file is left");
 
-    client.download("work", "/a 가.pdf", &target).await.unwrap();
+    client.download("work", None, "/a 가.pdf", &target).await.unwrap();
     assert_eq!(folder.files(), [file("차트 1.pdf", "\"whole\"")]);
-    client.download("work", "/locked", &target).await.unwrap();
+    client.download("work", None, "/locked", &target).await.unwrap();
     assert_eq!(folder.files(), [file("차트 1.pdf", "abc")]);
 
     let nowhere = folder.0.join("no folder").join("a.pdf");
-    assert_eq!(reason(client.download("work", "/a 가.pdf", &nowhere).await), "disk");
+    assert_eq!(reason(client.download("work", None, "/a 가.pdf", &nowhere).await), "disk");
+}
+
+#[tokio::test]
+async fn only_an_answer_with_the_whole_file_counts() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        _ if request.contains("%2Fnothing") => (204, Value::Null),
+        _ => (206, json!("a part")),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    let folder = Folder::new();
+    let target = folder.0.join("a.pdf");
+    std::fs::write(&target, "old").unwrap();
+    for path in ["/nothing", "/part"] {
+        assert_eq!(reason(client.download("work", None, path, &target).await), "protocol");
+        assert_eq!(folder.files(), [file("a.pdf", "old")]);
+        assert_eq!(reason(client.picture("work", None, path).await), "protocol");
+    }
+}
+
+#[tokio::test]
+async fn a_file_of_an_answer_is_read_where_its_chat_runs() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        "GET /api/fs/download?path=%2Fworkspace%2Fa%2Epng&profile=work&session_id=s%201" => (200, json!("own")),
+        "GET /api/fs/download?path=%2Fworkspace%2Fa%2Epng&profile=work" => (200, json!("shared")),
+        "GET /api/fs/download?path=%2Flocked&profile=work&session_id=s%201" => (403, json!({"detail": "locked"})),
+        "GET /api/fs/read-data-url?path=%2Flocked&profile=work&session_id=s%201" => {
+            (200, json!({"dataUrl": "data:image/png;base64,YWJj"}))
+        }
+        _ => (404, json!({"detail": "File not found"})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    let folder = Folder::new();
+    let target = folder.0.join("a.png");
+    for (session, path, text) in [
+        (Some("s 1"), "/workspace/a.png", "\"own\""),
+        (None, "/workspace/a.png", "\"shared\""),
+        (Some("s 1"), "/locked", "abc"),
+    ] {
+        client.download("work", session, path, &target).await.unwrap();
+        assert_eq!(folder.files(), [file("a.png", text)]);
+        assert_eq!(client.picture("work", session, path).await.unwrap().unwrap(), text.as_bytes());
+    }
+}
+
+#[tokio::test]
+async fn a_picture_that_is_too_large_is_not_read() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        _ if request.contains("%2Fknown") => (200, json!({"part": "x", "length": 2_000_000_000u64, "hangs": true})),
+        _ => (200, json!({"endless": true})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    for path in ["/known.png", "/endless.png"] {
+        let read = tokio::time::timeout(Duration::from_secs(30), client.picture("work", None, path));
+        assert_eq!(read.await.expect("it stops by itself").unwrap(), None);
+    }
 }
 
 #[tokio::test]
@@ -759,7 +817,7 @@ async fn a_download_that_stands_still_ends() {
     let target = folder.0.join("a.pdf");
     let load = tokio::spawn({
         let (client, target) = (client.clone(), target.clone());
-        async move { client.download("work", "/a.pdf", &target).await }
+        async move { client.download("work", None, "/a.pdf", &target).await }
     });
     pass(Duration::from_secs(50)).await;
     assert!(!load.is_finished());
@@ -769,8 +827,17 @@ async fn a_download_that_stands_still_ends() {
     assert_eq!(reason(done(load).await), "timeout");
     assert_eq!(folder.files(), []);
 
-    // The user closed the chat.
-    let load = tokio::spawn(async move { client.download("work", "/a.pdf", &target).await });
+    // So does a refusal.
+    let refusing = Gateway::with_rest(|_, _| (500, json!({"part": "{", "hangs": true}))).await;
+    let (refused, _events) = refusing.client();
+    let load = tokio::spawn({
+        let target = target.clone();
+        async move { refused.download("work", None, "/a.pdf", &target).await }
+    });
+    pass(Duration::from_secs(70)).await;
+    assert_eq!(reason(done(load).await), "timeout");
+
+    let load = tokio::spawn(async move { client.download("work", None, "/a.pdf", &target).await });
     settle().await;
     give_up(load).await;
     assert_eq!(folder.files(), []);

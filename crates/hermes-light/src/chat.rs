@@ -74,13 +74,18 @@ pub(crate) enum Picture {
     Ready(Arc<RenderImage>, u64),
     /// The file did not come.
     Failed,
-    /// It came and is no picture this app knows.
+    /// It is no picture this app knows, or a very large one.
     Unknown,
 }
+
+/// A file by its path. One of an answer has its row too: the agent writes the same path again with other content.
+pub(crate) type FileKey = (Option<RowId>, String);
 
 /// Decoded pictures kept per chat, up to 8 MB each. Older ones load again when they come into view. More are kept only
 /// while all of them are drawn.
 const KEEP_PICTURES: usize = 24;
+/// Pictures of a chat that are on their way at the same time.
+const LOAD_PICTURES: usize = 4;
 
 /// What a chat holds that is nowhere else. Survives a new sign-in and a visit to another server.
 pub struct Unsent {
@@ -300,12 +305,12 @@ pub struct Chat {
     tick: u64,
     open_groups: HashSet<RowId>,
     groups: Vec<Span>,
-    pub(crate) pictures: HashMap<String, Picture>,
+    pub(crate) pictures: HashMap<FileKey, Picture>,
     /// Counts the draws.
     picture_tick: u64,
     /// Files of answers that are on their way to this computer, and those that did not get there.
-    pub(crate) saving: HashSet<String>,
-    pub(crate) unsaved: HashSet<String>,
+    pub(crate) saving: HashSet<FileKey>,
+    pub(crate) unsaved: HashSet<FileKey>,
     /// The width of an answer in pixels.
     pub(crate) column: f32,
     /// In the order they were sent.
@@ -1160,14 +1165,16 @@ impl Chat {
         parts.join("\n\n")
     }
 
-    /// A decoded picture, or `None` while it loads.
+    /// A decoded picture, or `None` while it loads or waits for others. `row` is that of an answer.
     pub(crate) fn image(
         &mut self,
+        row: Option<RowId>,
         reference: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
-        match self.pictures.get_mut(reference) {
+        let file = (row, reference.to_owned());
+        match self.pictures.get_mut(&file) {
             Some(Picture::Ready(image, used)) => {
                 *used = self.picture_tick;
                 return Some(image.clone());
@@ -1175,15 +1182,27 @@ impl Chat {
             Some(_) => return None,
             None => {}
         }
+        let loading = self.pictures.values().filter(|picture| matches!(picture, Picture::Loading));
+        if loading.count() >= LOAD_PICTURES {
+            // The next draw asks again. There is one as soon as a picture is here.
+            return None;
+        }
         self.drop_old_pictures(window, cx);
-        self.pictures.insert(reference.to_owned(), Picture::Loading);
-        let (client, profile, reference) = (self.client(cx), self.profile.clone(), reference.to_owned());
+        self.pictures.insert(file.clone(), Picture::Loading);
+        let (client, profile) = (self.client(cx), self.profile.clone());
+        let session = row.and_then(|_| self.session());
         cx.spawn(async move |this, cx| {
-            let source = reference.clone();
-            let read = async move { bytes_of(&client, &profile, &source).await.ok().map(|bytes| decode(&bytes)) };
+            let source = file.1.clone();
+            let read = async move {
+                let bytes = match source.starts_with("data:") {
+                    true => bytes_of(&client, &profile, &source).await.map(Some),
+                    false => client.picture(&profile, session.as_deref(), &source).await,
+                };
+                bytes.ok().map(|bytes| decode(&bytes?))
+            };
             let picture = cx.background_spawn(read).await;
             let _ = this.update(cx, |this, cx| {
-                this.keep_picture(reference, picture);
+                this.keep_picture(file, picture);
                 // The row grew, wherever it is.
                 this.scroller.update(cx, |list, cx| list.remeasure(cx));
                 cx.notify();
@@ -1193,14 +1212,19 @@ impl Chat {
         None
     }
 
-    /// `None` when the file did not come, `Some(None)` when it is no picture.
-    fn keep_picture(&mut self, reference: String, image: Option<Option<Arc<RenderImage>>>) {
+    /// The stored id of this chat, once it has one.
+    pub(crate) fn session(&self) -> Option<String> {
+        self.key.as_ref().map(|key| key.id.clone())
+    }
+
+    /// `None` when the file did not come, `Some(None)` when it cannot be shown.
+    fn keep_picture(&mut self, file: FileKey, image: Option<Option<Arc<RenderImage>>>) {
         let picture = match image {
             Some(Some(image)) => Picture::Ready(image, self.picture_tick),
             Some(None) => Picture::Unknown,
             None => Picture::Failed,
         };
-        self.pictures.insert(reference, picture);
+        self.pictures.insert(file, picture);
     }
 
     /// What did not come is asked for once more, as the server may have it now or be back.
@@ -1217,20 +1241,20 @@ impl Chat {
             _ => None,
         });
         let drawn: HashSet<&String> = chips.flatten().map(|chip| &chip.reference).collect();
-        let done = |name: &&String| name.starts_with("local:") && !drawn.contains(name);
-        let done: Vec<String> = self.pictures.keys().filter(done).cloned().collect();
+        let done = |(_, name): &&FileKey| name.starts_with("local:") && !drawn.contains(name);
+        let done: Vec<FileKey> = self.pictures.keys().filter(done).cloned().collect();
         for name in done {
             if let Some(Picture::Ready(image, _)) = self.pictures.remove(&name) {
                 cx.drop_image(image, Some(window));
             }
         }
         loop {
-            let ready = self.pictures.iter().filter_map(|(name, picture)| match picture {
+            let ready = self.pictures.iter().filter_map(|(file, picture)| match picture {
                 // The only copy of a picture that is not on the server yet.
-                Picture::Ready(_, used) if !name.starts_with("local:") => Some((*used, name)),
+                Picture::Ready(_, used) if !file.1.starts_with("local:") => Some((*used, file)),
                 _ => None,
             });
-            let (count, oldest) = ready.fold((0, None), |(count, oldest): (usize, Option<(u64, &String)>), next| {
+            let (count, oldest) = ready.fold((0, None), |(count, oldest): (usize, Option<(u64, &FileKey)>), next| {
                 (count + 1, Some(oldest.map_or(next, |old| old.min(next))))
             });
             // One of the last draw would be asked for again at once, and push out the next one.
@@ -1506,13 +1530,14 @@ impl Chat {
         });
         let chips = message.stored.iter().cloned().chain(chips).collect::<Vec<_>>();
         for (chip, file) in chips[message.stored.len()..].iter().zip(files) {
-            if chip.image && !self.pictures.contains_key(&chip.reference) {
-                self.pictures.insert(chip.reference.clone(), Picture::Loading);
-                let (reference, bytes) = (chip.reference.clone(), file.bytes.clone());
+            let picture = (None, chip.reference.clone());
+            if chip.image && !self.pictures.contains_key(&picture) {
+                self.pictures.insert(picture.clone(), Picture::Loading);
+                let (name, bytes) = (picture, file.bytes.clone());
                 cx.spawn(async move |this, cx| {
                     let picture = cx.background_spawn(async move { Some(decode(&bytes)) }).await;
                     let _ = this.update(cx, |this, cx| {
-                        this.keep_picture(reference, picture);
+                        this.keep_picture(name, picture);
                         this.scroller.update(cx, |list, cx| list.remeasure(cx));
                         cx.notify();
                     });

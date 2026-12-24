@@ -237,15 +237,33 @@ impl Client {
 
     // ---- for api.rs ----
 
+    /// `None` when there are more than `limit` bytes. No more than that are read.
+    pub(crate) async fn get_bytes_up_to(&self, limit: usize, path_and_query: &str) -> Result<Option<Vec<u8>>> {
+        let request = Request { limit: Duration::from_secs(120), ..Request::new(Method::GET, path_and_query) };
+        self.fetch(request, move |response| async move {
+            let mut response = whole(response).await?;
+            if response.content_length().is_some_and(|length| length > limit as u64) {
+                return Ok(None);
+            }
+            let mut bytes = Vec::new();
+            while let Some(more) = response.chunk().await.map_err(http::transport)? {
+                if bytes.len() + more.len() > limit {
+                    return Ok(None);
+                }
+                bytes.extend_from_slice(&more);
+            }
+            Ok(Some(bytes))
+        })
+        .await
+    }
+
     /// Writes the answer to a file. When it does not come whole, a file with that name stays as it was.
     pub(crate) async fn get_file(&self, path_and_query: &str, target: &Path) -> Result<()> {
         let day = Duration::from_secs(24 * 60 * 60);
         let request = Request { limit: day, wait: Some(STALLED), ..Request::new(Method::GET, path_and_query) };
         let target = target.to_owned();
-        self.fetch(request, |mut response| async move {
-            if !response.status().is_success() {
-                return Err(http::refused(response).await);
-            }
+        self.fetch(request, |response| async move {
+            let mut response = in_time(STALLED, whole(response)).await?;
             let mut file = Download::start(target).await?;
             while let Some(bytes) = in_time(STALLED, async { response.chunk().await.map_err(http::transport) }).await? {
                 file.write(&bytes).await?;
@@ -340,6 +358,15 @@ impl Client {
             finish(response?).await
         })
         .await
+    }
+}
+
+/// Lets only an answer pass that brings a whole file, and not a part of it or nothing.
+async fn whole(response: Response) -> Result<Response> {
+    match response.status() {
+        StatusCode::OK => Ok(response),
+        status if status.is_success() => Err(Error::Protocol(format!("HTTP {} in place of a file", status.as_u16()))),
+        _ => Err(http::refused(response).await),
     }
 }
 
