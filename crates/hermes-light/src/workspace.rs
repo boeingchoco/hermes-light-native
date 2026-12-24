@@ -599,7 +599,7 @@ impl Workspace {
                 window.activate_window();
                 let _ = this.update(cx, |this, cx| {
                     this.use_profile(key.profile.clone(), window, cx);
-                    this.open(key.clone(), false, window, cx);
+                    this.open(key.clone(), read_only, window, cx);
                 });
             },
         );
@@ -810,9 +810,10 @@ fn calls(kind: Kind, prefs: &Notify, read_only: bool, focused: bool, open: bool)
         Kind::Done => prefs.done,
         Kind::Error => prefs.error,
     };
-    let elsewhere = !open && matches!(kind, Kind::Approval | Kind::Input);
-    // The app that a read-only chat belongs to tells about it. Here it would be one more for each scheduled run.
-    prefs.enabled && wanted && !read_only && (!focused || elsewhere)
+    let question = matches!(kind, Kind::Approval | Kind::Input);
+    // The app that a read-only chat belongs to tells about its answers. Here they would be one more note for each
+    // scheduled run. A question waits, and it can be answered here too.
+    prefs.enabled && wanted && (question || !read_only) && (!focused || (question && !open))
 }
 
 /// Where to go when the server no longer has the `current` profile. An empty list only means that it is not loaded.
@@ -849,11 +850,12 @@ mod tests {
     }
 
     #[test]
-    fn only_own_chats_call() {
+    fn chats_of_other_apps_only_ask() {
         let all = Notify::default();
         for kind in [Kind::Approval, Kind::Input, Kind::Done, Kind::Error] {
+            let question = matches!(kind, Kind::Approval | Kind::Input);
             assert!(calls(kind, &all, false, false, true));
-            assert!(!calls(kind, &all, true, false, true), "a chat of another app");
+            assert_eq!(calls(kind, &all, true, false, true), question, "a chat of another app");
             assert!(!calls(kind, &all, false, true, true), "the user looks at it");
             assert!(!calls(kind, &Notify { enabled: false, ..all.clone() }, false, false, false));
         }

@@ -169,7 +169,7 @@ pub fn text_view(state: &Entity<TextViewState>) -> TextView {
     TextView::new(state)
         .selectable(true)
         .on_link_click(|url, event, window, cx| {
-            if !event.is_secondary() {
+            if event.standard_click() || event.is_middle_click() {
                 open_link(url, window, cx);
             }
         })
