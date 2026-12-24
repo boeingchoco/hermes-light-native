@@ -33,6 +33,7 @@ impl Turn {
         match kind {
             "message.delta" => drop(self.chunk(p)),
             "message.interim" => self.seal(number(p, "segment", self.segment).unwrap_or(self.segment)),
+            "reasoning.delta" => self.had_reasoning = true,
             _ => {}
         }
         self.gap = false;
@@ -401,6 +402,8 @@ impl Transcript {
             prompt.raw["execution_generation"].as_u64().is_some_and(|g| g > self.info.execution_generation)
         });
         self.set_usage(&p["usage"]);
+        let body = field(p, "text").or_else(|| field(p, "content")).unwrap_or_default();
+        let answer = self.answer_row(p, body).map(|index| self.rows[index].id);
         if let Some(reason) = field(p, "reasoning") {
             if let Some(&index) = self.turn.reasoning.and_then(|id| self.positions.get(&id)) {
                 if let RowKind::Reasoning { text, .. } = &mut self.rows[index].kind
@@ -411,9 +414,11 @@ impl Transcript {
                     out.push(Change::Update { index });
                 }
             } else if !self.turn.had_reasoning {
-                let index =
-                    self.turn.text.and_then(|id| self.positions.get(&id).copied()).unwrap_or_else(|| self.turn_end());
-                self.insert(index, RowKind::Reasoning { text: reason.into(), streaming: false }, out);
+                let index = answer.map_or_else(|| self.turn_end(), |id| self.positions[&id]);
+                // A stored answer brings its reasoning along.
+                if index == 0 || !matches!(self.rows[index - 1].kind, RowKind::Reasoning { .. }) {
+                    self.insert(index, RowKind::Reasoning { text: reason.into(), streaming: false }, out);
+                }
             }
         }
         let persisted = &p["persisted_turn"];
@@ -436,11 +441,10 @@ impl Transcript {
             }
         }
         self.close_tools(stopped, out);
-        let body = field(p, "text").or_else(|| field(p, "content")).unwrap_or_default();
         let final_id = persisted["final_assistant_row_id"].as_i64();
         if failed {
             self.insert(self.turn_end(), text::error(body, p), out);
-        } else if let Some(index) = self.answer_row(p, body) {
+        } else if let Some(index) = answer.map(|id| self.positions[&id]) {
             let row = &mut self.rows[index];
             let rewritten =
                 p["response_transformed"] == true || p["response_previewed"] == true && self.turn.text.is_none();

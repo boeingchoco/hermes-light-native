@@ -852,7 +852,7 @@ fn steps_that_are_stored_already_are_not_drawn_again() {
 #[test]
 fn an_answer_that_is_stored_before_its_turn_ends_is_drawn_once() {
     let call = json!([{"id": "c1", "function": {"name": "cronjob_manage", "arguments": "{}"}}]);
-    let mut stored = vec![
+    let stored = vec![
         json!({"id": 1, "role": "user", "content": "매일 알려 줘"}),
         json!({"id": 2, "role": "assistant", "content": "", "tool_calls": call}),
         json!({"id": 3, "role": "tool", "tool_call_id": "c1", "content": "ok"}),
@@ -862,6 +862,7 @@ fn an_answer_that_is_stored_before_its_turn_ends_is_drawn_once() {
         e("message.start", json!({"turn_id": "t"})),
         e("tool.start", json!({"tool_id": "c1", "name": "cronjob_manage"})),
         e("tool.complete", json!({"tool_id": "c1", "result": "ok"})),
+        e("reasoning.delta", json!({"text": "다 됐다"})),
         e("message.delta", json!({"segment": 0, "offset": 0, "text": "예약"})),
         e("message.delta", json!({"segment": 0, "offset": 2, "text": "할게."})),
         e("approval.request", json!({"prompt_id": "p1", "approval_kind": "schedule", "choices": ["once", "deny"]})),
@@ -870,22 +871,25 @@ fn an_answer_that_is_stored_before_its_turn_ends_is_drawn_once() {
         e["seq"] = json!(seq);
     }
     let snapshot = json!({"running": true, "last_sequence": log.len()});
-    let mut end = e("message.complete", json!({"status": "complete", "text": "예약할게."}));
+    let mut end = e("message.complete", json!({"status": "complete", "text": "예약할게.", "reasoning": "다 됐다"}));
     end["seq"] = json!(log.len() + 1);
-    // From the start of the turn, and from the middle of the answer.
-    for from in [0, 4] {
+    // From the start of the turn, and from the middle of the answer. The server repeats the last reasoning of
+    // the turn at its end, also when it belongs to an earlier step.
+    for (from, thought) in [(0, 3), (0, 1), (5, 3)] {
+        let mut stored = stored.clone();
+        stored[thought]["reasoning"] = json!("다 됐다");
         let mut s = Shadow::default();
         s.load(stored.clone(), &snapshot, &log[from..]);
         assert_eq!(s.texts().len(), 1, "{:?}", s.texts());
         assert_eq!(s.transcript.prompts().len(), 1);
+        let count = s.rows.len();
         s.apply(&end);
-        assert_eq!(s.texts().len(), 1, "{:?}", s.texts());
+        assert_eq!(s.rows.len(), count, "{:?}", s.rows);
     }
 
     // The same words before the answer is stored are still news.
-    stored.pop();
     let mut s = Shadow::default();
-    s.load(stored, &snapshot, &log);
+    s.load(stored[..3].to_vec(), &snapshot, &log);
     assert_eq!(s.texts(), ["예약할게."]);
 }
 
