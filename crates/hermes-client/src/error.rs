@@ -76,7 +76,18 @@ impl Error {
         match self {
             Error::Offline | Error::ConnectionLost | Error::Timeout | Error::Network(_) | Error::Starting => true,
             Error::Http { status, .. } => *status >= 500 || *status == 429,
-            Error::Rpc { reason, .. } => reason == "runtime_draining",
+            _ => self.is_for_now(),
+        }
+    }
+
+    /// The server did nothing and can take the same request in a moment. A proxy speaks for it while it is
+    /// away.
+    pub(crate) fn is_for_now(&self) -> bool {
+        match self {
+            Error::Http { status, .. } => matches!(status, 502..=504),
+            Error::Rpc { reason, data, .. } => {
+                matches!(reason.as_str(), "runtime_draining" | "storage_unavailable") && data["cause"] != "disk_full"
+            }
             _ => false,
         }
     }
@@ -211,6 +222,24 @@ mod tests {
         assert_eq!(Error::http(502, &Value::Null).to_string(), "The gateway answered with HTTP 502.");
         assert!(Error::http(502, &Value::Null).is_transient());
         assert!(!Error::http(404, &json!({"detail":"Session not found"})).is_transient());
+    }
+
+    #[test]
+    fn some_refusals_are_only_for_now() {
+        let rpc = |data: Value| Error::rpc(&json!({"code":4001,"data":data}));
+        let http = |status| Error::http(status, &Value::Null);
+        for error in [
+            rpc(json!({"reason":"runtime_draining"})),
+            rpc(json!({"reason":"storage_unavailable"})),
+            http(503),
+            http(502),
+        ] {
+            assert!(error.is_for_now() && error.is_transient(), "{error:?}");
+        }
+        let full = rpc(json!({"reason":"storage_unavailable","cause":"disk_full"}));
+        for error in [full, rpc(json!({"reason":"session_busy"})), http(500), http(409), Error::ConnectionLost] {
+            assert!(!error.is_for_now(), "{error:?}");
+        }
     }
 
     #[test]

@@ -2,10 +2,12 @@
 mod gateway;
 
 use gateway::{Events, Gateway, Socket, cancel, cut_log, done, event, log, question, reason, snapshot};
-use hermes_client::api::{NewSession, Opened};
+use hermes_client::api::{NewSession, Opened, Submit};
 use hermes_client::model::SessionKey;
 use hermes_client::{Client, ConnState, Result};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::task::JoinHandle;
 
@@ -525,4 +527,44 @@ async fn the_end_of_the_login_is_reported_once() {
         ends += usize::from(state == ConnState::SignInRequired);
     }
     assert_eq!(ends, 1);
+}
+
+// ---- a server that cannot answer at the moment ----
+
+#[tokio::test]
+async fn an_edit_is_repeated_while_the_gateway_is_away() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let gateway = Gateway::with_rest({
+        let seen = seen.clone();
+        move |request, body| {
+            let edits = request.starts_with("PATCH ");
+            let mut seen = seen.lock();
+            seen.push((edits, body["request_id"].clone()));
+            match seen.iter().filter(|(patch, _)| *patch == edits).count() {
+                1 => (503, json!({"detail": "owner_unreachable"})),
+                _ if edits => (200, json!({"ok": true})),
+                _ => (200, json!({"exists": true, "runtime_revision": 1, "runtime_generation": 1})),
+            }
+        }
+    })
+    .await;
+    // Only the edit asks: the live socket is not answered.
+    let (client, _events) = gateway.client();
+    client.set_unread(&key("chat"), true).await.unwrap();
+    let edits: Vec<_> = seen.lock().iter().filter(|(edits, _)| *edits).map(|(_, id)| id.clone()).collect();
+    assert_eq!(edits.len(), 2);
+    assert!(edits[0].is_string() && edits[0] == edits[1], "{edits:?}");
+}
+
+#[tokio::test]
+async fn a_message_is_repeated_while_the_gateway_restarts() {
+    let mut gateway = Gateway::start().await;
+    let (client, _events, mut socket) = chat_open(&mut gateway).await;
+    let sent = tokio::spawn(async move { client.submit(&key("chat"), Submit::new("hello")).await });
+    let first = socket.request("prompt.submit").await;
+    socket.refuse(&first, "runtime_draining").await;
+    let second = socket.request("prompt.submit").await;
+    assert_eq!(first["params"], second["params"]);
+    socket.answer(&second, json!({"admission_id": "a-1", "status": "queued"})).await;
+    assert_eq!(done(sent).await.unwrap().admission_id, "a-1");
 }
