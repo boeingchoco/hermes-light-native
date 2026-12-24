@@ -108,7 +108,7 @@ impl Workspace {
             }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
-                    this.server.read(cx).client.reconnect_now();
+                    this.server.read(cx).client.nudge();
                 }
             }),
         ];
@@ -188,7 +188,7 @@ impl Workspace {
     }
 
     pub fn wake(&self, cx: &App) {
-        self.server.read(cx).client.reconnect_now();
+        self.server.read(cx).client.nudge();
     }
 
     // ---- events ----

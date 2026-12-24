@@ -6,9 +6,9 @@ use crate::error::{Error, Result};
 use crate::model::{Activity, ApprovalChoice, Prompt, PromptKind, Question, SessionKey, SessionSummary};
 use crate::rpc::{Command, with_profile};
 use crate::wire::{
-    INTERNAL, MESSAGING, applied, config_params, encode, integer, is_listed, is_request, list, merge, models, optional,
-    plain, profile, required, rows, session_path, sidebar, slash_catalog, slash_result, strings, submit_params,
-    summary, text, to_receipt, with_session,
+    INTERNAL, MESSAGING, applied, config_params, data_url, encode, integer, is_listed, is_request, list, merge, models,
+    optional, plain, profile, required, rows, session_path, sidebar, slash_catalog, slash_result, strings,
+    submit_params, summary, text, to_receipt, with_session,
 };
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
@@ -324,7 +324,7 @@ impl Client {
         }
         let profile = new.profile;
         // The request id makes a repeat harmless.
-        repeat(Duration::from_secs(60), |left| {
+        self.repeat(Duration::from_secs(60), |left| {
             let (profile, params) = (profile.clone(), params.clone());
             self.ask(left, |reply| Command::Create { profile, params, reply })
         })
@@ -489,7 +489,15 @@ impl Client {
 
     /// The bytes of a file on the server, such as the picture behind an `@image:` path.
     pub async fn file(&self, profile: &str, path: &str) -> Result<Vec<u8>> {
-        self.get_bytes(&format!("/api/fs/download?path={}&profile={}", encode(path), encode(profile))).await
+        let query = format!("path={}&profile={}", encode(path), encode(profile));
+        match self.get_bytes(&format!("/api/fs/download?{query}")).await {
+            // A server that only gives out files below one folder still gives out pasted pictures this way.
+            Err(Error::Http { status: 403, .. }) => {
+                let path = format!("/api/fs/read-data-url?{query}");
+                data_url(&self.rest(Method::GET, &path, None, Duration::from_secs(120)).await?)
+            }
+            done => done,
+        }
     }
 
     // ---- prompts ----
@@ -697,11 +705,12 @@ impl Client {
                 (Method::DELETE, session_path(key, "", &query), None)
             }
         };
-        repeat(USUAL * 2, |left| self.rest(method.clone(), &path, body.clone(), left.min(USUAL))).await
+        self.repeat(USUAL * 2, |left| self.rest(method.clone(), &path, body.clone(), left.min(USUAL))).await
     }
 
     async fn fences(&self, key: &SessionKey) -> Result<Fences> {
-        let now = self.get(&session_path(key, "/mutation-snapshot", &[])).await?;
+        let path = session_path(key, "/mutation-snapshot", &[]);
+        let now = self.repeat(USUAL, |left| self.rest(Method::GET, &path, None, left)).await?;
         if now["exists"] == false {
             return Err(Error::http(404, &json!({"detail": "not_found"})));
         }
@@ -711,7 +720,28 @@ impl Client {
     /// A call the server recognises by the id in its parameters: after a lost connection it is sent
     /// again as it is, instead of leaving open whether it happened.
     async fn persistent(&self, method: &str, params: Value, limit: Duration) -> Result<Value> {
-        repeat(limit, |left| self.call_within(method, params.clone(), left)).await
+        self.repeat(limit, |left| self.call_within(method, params.clone(), left)).await
+    }
+
+    /// Repeats a request while only its answer is lost, or while the server cannot take it at the moment.
+    async fn repeat<T, F: Future<Output = Result<T>>>(
+        &self,
+        limit: Duration,
+        mut send: impl FnMut(Duration) -> F,
+    ) -> Result<T> {
+        let end = Instant::now() + limit;
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            let error = match send(end.saturating_duration_since(Instant::now())).await {
+                Err(error) => error,
+                done => return done,
+            };
+            match pause_after(&error, tries) {
+                Some(pause) if Instant::now() + pause < end => self.pause(pause).await,
+                _ => return Err(error),
+            }
+        }
     }
 
     // ---- settings and commands ----
@@ -770,16 +800,16 @@ enum Edit {
     },
 }
 
-/// Repeats a request while only its answer is lost.
-async fn repeat<T, F: Future<Output = Result<T>>>(limit: Duration, mut send: impl FnMut(Duration) -> F) -> Result<T> {
-    let end = Instant::now() + limit;
-    let mut tries = 0;
-    loop {
-        tries += 1;
-        match send(end.saturating_duration_since(Instant::now())).await {
-            // REST has no reconnect to wait for, so its errors would repeat at once: few tries.
-            Err(Error::ConnectionLost | Error::Network(_) | Error::Timeout) if tries < 5 && Instant::now() < end => {}
-            other => return other,
+/// How long to wait before a request is sent again that failed `tries` times. `None` gives up.
+fn pause_after(error: &Error, tries: u32) -> Option<Duration> {
+    match error {
+        _ if tries >= 5 => None,
+        // The next try waits for the connection by itself.
+        Error::ConnectionLost => Some(Duration::ZERO),
+        // REST has nothing to wait for, so without a pause all tries would be over at once.
+        error => {
+            let again = matches!(error, Error::Network(_) | Error::Timeout) || error.is_for_now();
+            again.then(|| Duration::from_millis(150 << tries))
         }
     }
 }
@@ -917,6 +947,20 @@ mod tests {
         let answers = answers.map(|picks| picks.iter().map(|pick| pick.to_string()).collect()).to_vec();
         let given = Value::Object(given_answers(&questions, answers));
         assert_eq!(given, json!({"q0": "Rust", "q1": "[\"밝게\",\"시스템\"]"}));
+    }
+
+    #[test]
+    fn a_request_is_repeated_when_that_can_help() {
+        let pauses = |error: Error| (1..=6).map(|tries| pause_after(&error, tries)).collect::<Vec<_>>();
+        let growing = [Some(300), Some(600), Some(1200), Some(2400), None, None];
+        let growing = growing.map(|pause| pause.map(Duration::from_millis));
+        assert_eq!(pauses(Error::Network("refused".into())), growing);
+        assert_eq!(pauses(Error::http(503, &json!({"detail": "owner_unreachable"}))), growing);
+        assert_eq!(
+            pauses(Error::ConnectionLost)[..5],
+            [Some(Duration::ZERO); 4].into_iter().chain([None]).collect::<Vec<_>>()
+        );
+        assert_eq!(pauses(Error::http(409, &json!({"detail": "revision_conflict"}))), [None; 6]);
     }
 
     /// The UI spawns these on other executors.

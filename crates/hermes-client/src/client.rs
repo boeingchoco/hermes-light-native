@@ -179,10 +179,17 @@ impl Client {
         self.0.shared.error()
     }
 
-    /// Dials at once when offline. On a live socket it asks for a sign of life within seconds, so call
-    /// it on window focus, after sleep and on network changes too.
+    /// Dials at once when offline, whatever the reason. Only for a wish of the user: a gateway that starts
+    /// takes longer when it is dialled often.
     pub fn reconnect_now(&self) {
         self.tell(Command::Reconnect);
+    }
+
+    /// For window focus, wake-up and network changes. A live socket has to give a sign of life within
+    /// seconds, and an ordinary wait for the next try ends. The long wait while Hermes starts there goes on,
+    /// and so does a stop until the user signs in.
+    pub fn nudge(&self) {
+        self.tell(Command::Nudge);
     }
 
     /// Raw JSON-RPC. Waits for the connection up to 30 s in all, then fails with [`Error::Offline`].

@@ -8,7 +8,7 @@
 use crate::api::Opened;
 use crate::auth::{Keeper, Task};
 use crate::client::{ClientEvent, ConnState, Shared};
-use crate::cursor::{Beat, Cursor, Heartbeat, STABLE, Verdict, retry_wait, running_turn};
+use crate::cursor::{Beat, Cursor, Heartbeat, LOG_REACH, STABLE, Verdict, retry_wait, running_turn, shorter_reach};
 use crate::error::{Error, Result};
 use crate::http::Socket;
 use crate::model::SessionKey;
@@ -26,8 +26,6 @@ use tokio_tungstenite::tungstenite::{self, Message};
 
 /// Server requests the UI can show. The agent waits for an answer, so all others are declined at once.
 const SHOWN: [&str; 3] = ["clarify", "sudo", "secret"];
-/// The server keeps 512 events per chat and refuses to answer when more were missed.
-const LOG_REACH: u64 = 500;
 const MAX_WATERMARKS: usize = 256;
 
 pub(crate) type Reply<T> = oneshot::Sender<Result<T>>;
@@ -65,7 +63,10 @@ pub(crate) enum Command {
     Watch {
         profiles: Vec<String>,
     },
+    /// The user wants a connection now.
     Reconnect,
+    /// A good moment to look after the connection.
+    Nudge,
     /// The REST side found out that the login is over.
     SignedOut,
 }
@@ -75,11 +76,12 @@ enum Waiter {
     Caller(Reply<Value>),
     Create {
         profile: String,
+        request_id: Value,
         reply: Reply<Opened>,
     },
     Hello,
     Resume {
-        id: String,
+        key: SessionKey,
         round: u64,
     },
     /// `reach` is how far back a rebuild asked; `None` continues from the cursor.
@@ -103,9 +105,25 @@ struct Pending {
 
 struct Session {
     key: SessionKey,
+    /// Empty until the server answered on this connection.
     subscription: String,
+    /// Where the UI is.
     cursor: Cursor,
+    /// Somebody was given this chat and has not closed it.
+    known: bool,
     sync: Option<Sync>,
+}
+
+impl Session {
+    fn new(key: SessionKey) -> Session {
+        Session { key, subscription: String::new(), cursor: Cursor::default(), known: false, sync: None }
+    }
+
+    /// Nobody was given this chat, and whoever wanted something from it gave up.
+    fn is_abandoned(&self) -> bool {
+        let given_up = |sync: &Sync| sync.openers.iter().all(Reply::is_closed) && sync.waiting.iter().all(is_abandoned);
+        !self.known && self.sync.as_ref().is_none_or(given_up)
+    }
 }
 
 #[derive(Default)]
@@ -115,6 +133,8 @@ struct Sync {
     /// The cursor is useless: the UI gets a snapshot instead of the missing events.
     rebuild: bool,
     snapshot: Value,
+    /// Where the UI will be after it took the snapshot. `None` while it only needs the missing events.
+    fresh: Option<Cursor>,
     openers: Vec<Reply<Opened>>,
     /// Live events and server requests in the order they came.
     held: Vec<Value>,
@@ -265,7 +285,7 @@ pub(crate) struct Driver {
     /// Commands that wait for the socket.
     queue: Vec<Command>,
     sessions: HashMap<String, Session>,
-    /// Server requests the UI knows about, with the chat they belong to.
+    /// Open server requests the UI knows about, with the chat they belong to.
     shown: HashMap<String, String>,
     /// Answers to server requests that the server has not confirmed yet, with their chats.
     answers: HashMap<String, (String, Reply<()>)>,
@@ -372,12 +392,11 @@ impl Driver {
             }
         }
         for session in self.sessions.values_mut() {
+            session.subscription.clear();
             let sync = session.sync.get_or_insert_default();
             sync.held.clear();
             sync.round = 0;
         }
-        // Nobody knows whether they arrived. If not, the server asks again after the reconnect.
-        self.shown.retain(|request, _| !self.answers.contains_key(request));
         log::info!("disconnected: {}", error.reason());
         self.shared.set_error(error.clone());
         if error.is_final() {
@@ -433,9 +452,15 @@ impl Driver {
         let beat = up.heartbeat.tick(now);
         let late: Vec<u64> =
             up.pending.iter().filter(|(_, p)| p.until.is_some_and(|until| now >= until)).map(|(id, _)| *id).collect();
-        let late: Vec<Pending> = late.iter().filter_map(|id| up.pending.remove(id)).collect();
-        for pending in late {
-            self.answered(pending.waiter, Err(Error::Timeout));
+        for id in late {
+            let Link::Up(up) = &mut self.link else { return };
+            let Some(Pending { waiter, .. }) = up.pending.remove(&id) else { continue };
+            // The server may subscribe this connection yet. Its answer tells what there is to end then.
+            if let Waiter::Resume { key, round } = &waiter {
+                let waiter = Waiter::Resume { key: key.clone(), round: *round };
+                up.pending.insert(id, Pending { waiter, until: None });
+            }
+            self.answered(waiter, Err(Error::Timeout));
         }
         self.beat(beat);
     }
@@ -516,6 +541,9 @@ impl Driver {
         match command {
             Command::Close { id } => return self.close(&id),
             Command::Reconnect => return self.reconnect(),
+            Command::Nudge => return self.nudge(),
+            // Every request that is refused says so.
+            Command::SignedOut if matches!(self.stopped(), Some(Error::SignInRequired)) => return,
             Command::SignedOut => return self.down(Error::SignInRequired),
             Command::Open { key, reply } => return self.open(key, reply),
             Command::Watch { profiles } => {
@@ -556,11 +584,16 @@ impl Driver {
             command if is_abandoned(&command) => {}
             Command::Call { method, params, reply } => self.request(&method, params, Waiter::Caller(reply), None),
             Command::Create { profile, params, reply } => {
-                self.request("session.create", params, Waiter::Create { profile, reply }, None);
+                let request_id = params["request_id"].clone();
+                self.request("session.create", params, Waiter::Create { profile, request_id, reply }, None);
             }
             Command::Answer { id, result, reply } => {
+                let Some(chat) = self.shown.get(&id).cloned() else {
+                    // Settled while the answer waited. The server would say nothing to it.
+                    return drop(reply.send(Ok(())));
+                };
                 self.send(json!({"jsonrpc": "2.0", "id": id, "result": result}));
-                let chat = self.shown.get(&id).cloned().unwrap_or_default();
+                self.answers.retain(|_, (_, reply)| !reply.is_closed());
                 self.answers.insert(id, (chat, reply));
             }
             _ => {}
@@ -587,6 +620,15 @@ impl Driver {
                 self.dial();
             }
             _ => {}
+        }
+    }
+
+    /// Nobody asked for a new try, so the long wait for a starting gateway goes on, and so does a stop that
+    /// only the user can end.
+    fn nudge(&mut self) {
+        let waits = matches!(self.link, Link::Down { .. }) && matches!(self.shared.error(), Some(Error::Starting));
+        if !waits && self.stopped().is_none() {
+            self.reconnect();
         }
     }
 
@@ -644,11 +686,12 @@ impl Driver {
     fn answered(&mut self, waiter: Waiter, result: Result<Value>) {
         match waiter {
             Waiter::Caller(reply) => drop(reply.send(result)),
-            Waiter::Create { profile, reply } => {
-                drop(reply.send(result.map(|snapshot| self.created(profile, snapshot))))
-            }
+            Waiter::Create { profile, request_id, reply } => match result {
+                Ok(snapshot) if reply.is_closed() => self.leave_created(profile, &request_id, &snapshot),
+                result => drop(reply.send(result.map(|snapshot| self.created(profile, snapshot)))),
+            },
             Waiter::Hello => self.greeted(result),
-            Waiter::Resume { id, round } => self.resumed(&id, round, result),
+            Waiter::Resume { key, round } => self.resumed(&key, round, result),
             Waiter::Log { id, round, reach } => self.log_read(&id, round, reach, result),
             Waiter::Retry { id, round } if self.is_current(&id, round) => self.sync(&id, false),
             Waiter::Retry { .. } | Waiter::Nobody => {}
@@ -730,11 +773,14 @@ impl Driver {
         };
         let (id, method) = (id.to_owned(), method.to_owned());
         let session = request["params"]["session_id"].as_str().unwrap_or_default().to_owned();
-        if self.shown.insert(id.clone(), session).is_none() {
-            if let Some((_, reply)) = self.answers.remove(&id) {
-                let _ = reply.send(Err(Error::ConnectionLost));
-            }
+        let is_new = self.shown.insert(id.clone(), session).is_none();
+        // It is still open, so the answer that was given never arrived.
+        let lost = self.answers.remove(&id);
+        if is_new || lost.is_some() {
             self.shared.emit(ClientEvent::ServerRequest { id, method, params: request["params"].take() });
+        }
+        if let Some((_, reply)) = lost {
+            let _ = reply.send(Err(Error::ConnectionLost));
         }
     }
 
@@ -745,10 +791,22 @@ impl Driver {
         let key = SessionKey { profile, id: id.clone() };
         let cursor = position(&snapshot);
         let opened = Opened { key: key.clone(), replay: Vec::new(), last_seq: cursor.seq, snapshot };
-        let subscription = subscription(&opened.snapshot);
         self.shared.raise_generation(&id, opened.snapshot["execution_generation"].as_i64());
-        self.sessions.insert(id, Session { key, subscription, cursor, sync: None });
+        self.shown.extend(request_ids(&opened.snapshot["open_requests"]).map(|request| (request, id.clone())));
+        // A repeated request is answered with the same chat. When it is open already, its events went on.
+        let session = self.sessions.entry(id).or_insert_with(|| Session { cursor, ..Session::new(key) });
+        session.subscription = subscription(&opened.snapshot);
+        session.known = true;
         opened
+    }
+
+    /// The caller of a `session.create` gave up.
+    fn leave_created(&mut self, profile: String, request_id: &Value, snapshot: &Value) {
+        let same = |p: &Pending| matches!(&p.waiter, Waiter::Create { request_id: id, .. } if id == request_id);
+        // The next try gets the same chat and the same subscription.
+        if !matches!(&self.link, Link::Up(up) if up.pending.values().any(same)) {
+            self.leave(&SessionKey { profile, id: String::new() }, snapshot);
+        }
     }
 
     fn open(&mut self, key: SessionKey, reply: Reply<Opened>) {
@@ -756,17 +814,10 @@ impl Driver {
             return drop(reply.send(Err(error)));
         }
         let id = key.id.clone();
-        let session = self.sessions.entry(id.clone()).or_insert_with(|| Session {
-            key: key.clone(),
-            subscription: String::new(),
-            cursor: Cursor::default(),
-            sync: None,
-        });
+        let session = self.sessions.entry(id.clone()).or_insert_with(|| Session::new(key.clone()));
         session.key = key;
-        let sync = session.sync.get_or_insert_default();
-        sync.openers.push(reply);
-        sync.rebuild = true;
-        self.sync(&id, true);
+        session.sync.get_or_insert_default().openers.push(reply);
+        self.sync(&id, false);
     }
 
     fn close(&mut self, id: &str) {
@@ -785,6 +836,16 @@ impl Driver {
         }
     }
 
+    /// Ends the subscription that came with `snapshot`, unless the chat is open. The server knows only one
+    /// for each chat and connection.
+    fn leave(&mut self, key: &SessionKey, snapshot: &Value) {
+        let id = snapshot["session_id"].as_str().unwrap_or(&key.id);
+        if !self.sessions.contains_key(&key.id) && !self.sessions.contains_key(id) {
+            let params = json!({"session_id": id, "subscription_id": subscription(snapshot)});
+            self.request("session.detach", with_profile(params, key), Waiter::Nobody, None);
+        }
+    }
+
     /// Starts (or restarts) making the stream of a chat continuous. Offline it only marks the chat:
     /// the handshake does the rest.
     fn sync(&mut self, id: &str, rebuild: bool) {
@@ -800,7 +861,7 @@ impl Driver {
         if ready {
             let params = json!({"session_id": id, "omit_messages": true, "defer_history": true});
             let params = with_profile(params, &session.key);
-            let waiter = Waiter::Resume { id: id.to_owned(), round };
+            let waiter = Waiter::Resume { key: session.key.clone(), round };
             self.request("session.resume", params, waiter, Some(Duration::from_secs(30)));
         }
     }
@@ -810,14 +871,16 @@ impl Driver {
         sync.is_some_and(|sync| sync.round == round)
     }
 
-    fn resumed(&mut self, id: &str, round: u64, result: Result<Value>) {
+    fn resumed(&mut self, key: &SessionKey, round: u64, result: Result<Value>) {
+        let id = key.id.as_str();
+        // Before it can take the place of a chat that is open under the new id.
+        if self.is_current(id, round) && self.sessions[id].is_abandoned() {
+            self.close(id);
+        }
         if !self.is_current(id, round) {
             // Closed before the server answered: only now there is a subscription to end.
-            if let Ok(snapshot) = result
-                && !self.sessions.contains_key(id)
-            {
-                let params = json!({"session_id": id, "subscription_id": subscription(&snapshot)});
-                self.request("session.detach", params, Waiter::Nobody, None);
+            if let Ok(snapshot) = result {
+                self.leave(key, &snapshot);
             }
             return;
         }
@@ -838,30 +901,29 @@ impl Driver {
         *held_by = subscription(&snapshot);
         let server = position(&snapshot);
         let running = snapshot["running"] == true;
+        let behind = server.seq > cursor.seq;
+        // The snapshot is newer than what an ended log sent before it.
+        sync.held.retain(|event| event["replay_epoch"].as_str().is_none_or(|epoch| epoch == server.epoch));
         sync.snapshot = snapshot;
-        if sync.rebuild || cursor.epoch != server.epoch {
-            sync.rebuild = true;
-            *cursor = server;
+        sync.rebuild |= cursor.epoch != server.epoch;
+        sync.openers.retain(|opener| !opener.is_closed());
+        sync.fresh = (sync.rebuild || !sync.openers.is_empty()).then_some(server);
+        match &sync.fresh {
             // The snapshot has no text of the running turn; only the log does.
-            if running && cursor.seq > 0 {
-                self.read_log(&tip, round, Some(LOG_REACH));
-            } else {
-                self.settle(&tip, Vec::new());
-            }
-        } else if server.seq > cursor.seq {
-            self.read_log(&tip, round, None);
-        } else {
-            self.settle(&tip, Vec::new());
+            Some(fresh) if running && fresh.seq > 0 => self.read_log(&tip, round, Some(LOG_REACH)),
+            None if behind => self.read_log(&tip, round, None),
+            _ => self.settle(&tip, Vec::new()),
         }
     }
 
     fn read_log(&mut self, id: &str, round: u64, reach: Option<u64>) {
-        let Some(session) = self.sessions.get(id) else {
+        let Some(Session { key, cursor, sync: Some(sync), .. }) = self.sessions.get(id) else {
             return;
         };
-        let last_seen = session.cursor.seq.saturating_sub(reach.unwrap_or(0));
-        let params = json!({"session_id": id, "last_seen": last_seen, "replay_epoch": session.cursor.epoch});
-        let params = with_profile(params, &session.key);
+        let from = sync.fresh.as_ref().unwrap_or(cursor);
+        let last_seen = from.seq.saturating_sub(reach.unwrap_or(0));
+        let params = json!({"session_id": id, "last_seen": last_seen, "replay_epoch": from.epoch});
+        let params = with_profile(params, key);
         let waiter = Waiter::Log { id: id.to_owned(), round, reach };
         self.request("session.events.since", params, waiter, Some(Duration::from_secs(30)));
     }
@@ -879,6 +941,13 @@ impl Driver {
             }
             Err(error) => return self.sync_failed(id, round, error),
         };
+        self.decline_unknown(&mut log);
+        if let Some(sync) = self.sessions.get_mut(id).and_then(|session| session.sync.as_mut())
+            && log["open_requests"].is_array()
+        {
+            // Since the snapshot some may have been settled, here or on another device.
+            sync.snapshot["open_requests"] = log["open_requests"].take();
+        }
         let lost = log["snapshot_required"] == true;
         let replay = match reach {
             None if lost => return self.sync(id, true),
@@ -886,16 +955,24 @@ impl Driver {
                 self.caught_up(id, &mut log);
                 Vec::new()
             }
-            // The server keeps less than asked for: take what there is.
-            Some(reach) if lost && reach > 30 => return self.read_log(id, round, Some(reach / 4)),
-            Some(_) => {
-                let Some(Session { cursor, sync: Some(sync), .. }) = self.sessions.get_mut(id) else {
+            Some(reach) => {
+                let sync = self.sessions.get_mut(id).and_then(|session| session.sync.as_mut());
+                let Some(Sync { fresh: Some(fresh), snapshot, .. }) = sync else {
                     return;
                 };
-                let (mut all, snapshot_seq) = (Cursor::default(), cursor.seq);
-                let events = all.catch_up(events(&mut log), latest(&log));
-                cursor.seq = cursor.seq.max(all.seq);
-                running_turn(events, sync.snapshot["execution_generation"].as_i64(), snapshot_seq)
+                if !lost {
+                    let (mut all, snapshot_seq) = (Cursor::default(), fresh.seq);
+                    let events = all.catch_up(events(&mut log), latest(&log));
+                    fresh.seq = fresh.seq.max(all.seq);
+                    running_turn(events, snapshot["execution_generation"].as_i64(), snapshot_seq)
+                } else if log["replay_epoch"] != fresh.epoch.as_str() {
+                    return self.sync(id, false);
+                } else if let Some(shorter) = shorter_reach(reach, fresh.seq, latest(&log)) {
+                    return self.read_log(id, round, Some(shorter));
+                } else {
+                    // Too little is left. What came after the snapshot was held, so that is where to go on.
+                    Vec::new()
+                }
             }
         };
         self.settle(id, replay);
@@ -919,26 +996,40 @@ impl Driver {
         let Some(session) = self.sessions.get_mut(id) else {
             return;
         };
+        if session.is_abandoned() {
+            return self.close(id);
+        }
         let Some(mut sync) = session.sync.take() else {
             return;
         };
-        let mut requests = Vec::new();
-        if let Some(open) = sync.snapshot["open_requests"].as_array() {
-            requests.clone_from(open);
+        sync.openers.retain(|opener| !opener.is_closed());
+        if sync.fresh.is_some() && !sync.rebuild && sync.openers.is_empty() {
+            // Those who wanted the snapshot gave up. The UI has the chat and goes on where it is.
+            session.sync = Some(sync);
+            return self.sync(id, false);
         }
-        if sync.rebuild {
+        let cancels = sync.held.iter().filter(|item| item["type"] == "request.cancel");
+        let cancelled: Vec<Value> = cancels.map(|event| event["payload"]["id"].clone()).collect();
+        let mut requests = match sync.snapshot["open_requests"].take() {
+            Value::Array(open) => open,
+            _ => Vec::new(),
+        };
+        requests.retain(|request| !cancelled.contains(&request["id"]));
+        if let Some(fresh) = sync.fresh {
+            session.cursor = fresh;
             // The UI finds these in the snapshot. A request that is not among them was answered.
             let is_open = |id: &String| requests.iter().any(|request| request["id"] == id.as_str());
             for (request, (_, reply)) in self.answers.extract_if(|_, (chat, _)| chat == id) {
                 let _ = reply.send(if is_open(&request) { Err(Error::ConnectionLost) } else { Ok(()) });
             }
             self.shown.retain(|_, chat| chat != id);
-            let ids = requests.iter().filter_map(|request| request["id"].as_str());
-            self.shown.extend(ids.map(|request| (request.to_owned(), id.to_owned())));
+            sync.snapshot["open_requests"] = requests.into();
+            let ids = request_ids(&sync.snapshot["open_requests"]);
+            self.shown.extend(ids.map(|request| (request, id.to_owned())));
             let (key, last_seq) = (session.key.clone(), session.cursor.seq);
             let opened = Opened { key, snapshot: sync.snapshot, replay, last_seq };
-            sync.openers.retain(|opener| !opener.is_closed());
-            if sync.openers.is_empty() {
+            let was_known = std::mem::replace(&mut session.known, true);
+            if sync.openers.is_empty() && was_known {
                 let Opened { key, snapshot, replay, .. } = opened;
                 self.shared.emit(ClientEvent::Resync { key, snapshot, replay });
             } else {
@@ -947,8 +1038,6 @@ impl Driver {
         } else {
             requests.into_iter().for_each(|request| self.show(request));
         }
-        let cancels = sync.held.iter().filter(|item| item["type"] == "request.cancel");
-        let cancelled: Vec<Value> = cancels.map(|event| event["payload"]["id"].clone()).collect();
         for item in sync.held {
             if item["method"].is_string() {
                 if !cancelled.contains(&item["id"]) {
@@ -961,7 +1050,7 @@ impl Driver {
                 && session.sync.is_none()
                 && item["replay_epoch"] == session.cursor.epoch.as_str()
             {
-                session.cursor.seq = session.cursor.seq.max(seq - 1);
+                session.cursor.seq = session.cursor.seq.max(seq.saturating_sub(1));
             }
             self.event(item);
         }
@@ -969,12 +1058,14 @@ impl Driver {
     }
 
     fn sync_failed(&mut self, id: &str, round: u64, error: Error) {
-        let Some(Session { key, subscription, sync: Some(sync), .. }) = self.sessions.get_mut(id) else {
+        let Some(Session { key, known, sync: Some(sync), .. }) = self.sessions.get_mut(id) else {
             return;
         };
+        // A view that asked to load again gave up its place for that. The next try has to give it a snapshot.
+        sync.rebuild |= sync.openers.iter().any(|opener| !opener.is_closed());
         sync.openers.drain(..).for_each(|opener| drop(opener.send(Err(error.clone()))));
-        let was_open = !subscription.is_empty();
-        if was_open && !matches!(error.reason(), "not_found" | "profile_mismatch" | "permission_denied") {
+        let was_known = *known;
+        if was_known && !matches!(error.reason(), "not_found" | "profile_mismatch" | "permission_denied") {
             self.counter += 1;
             let retry = Pending {
                 waiter: Waiter::Retry { id: id.to_owned(), round },
@@ -986,35 +1077,55 @@ impl Driver {
             return;
         }
         let (key, waiting) = (key.clone(), std::mem::take(&mut sync.waiting));
-        self.sessions.remove(id);
-        self.shared.forget(id);
-        if was_open {
+        self.close(id);
+        if was_known {
             let event = json!({"type": "session.gone", "session_id": id, "payload": {"reason": error.reason()}});
             self.shared.emit(ClientEvent::Session { key, event });
         }
-        // The server gives each of them the reason.
-        waiting.into_iter().for_each(|command| self.command(command));
+        for command in waiting {
+            match command {
+                Command::Answer { .. } => refuse(command, &error),
+                // The server gives each of them the reason.
+                _ => self.command(command),
+            }
+        }
     }
 
+    /// The chat goes on as `tip`, and with it everything that waits for it.
     fn rename(&mut self, id: &str, tip: &str) {
         let Some(mut session) = self.sessions.remove(id) else {
             return;
         };
         let sync = session.sync.get_or_insert_default();
         sync.rebuild = true;
-        if let Some(Session { sync: Some(other), .. }) = self.sessions.remove(tip) {
+        if let Some(other) = self.sessions.remove(tip) {
+            session.known |= other.known;
+            let other = other.sync.unwrap_or_default();
             sync.openers.extend(other.openers);
             sync.held.extend(other.held);
             sync.waiting.extend(other.waiting);
         }
+        for item in &mut sync.held {
+            let named = if item["method"].is_string() { &mut item["params"] } else { item };
+            named["session_id"] = tip.into();
+        }
+        sync.held.sort_by_key(|item| item["seq"].as_u64());
+        for command in &mut sync.waiting {
+            if let Command::Call { params, .. } = command {
+                params["session_id"] = tip.into();
+            }
+        }
+        let chats = self.shown.values_mut().chain(self.answers.values_mut().map(|(chat, _)| chat));
+        chats.filter(|chat| *chat == id).for_each(|chat| *chat = tip.to_owned());
         self.shared.forget(id);
         self.shared.emit(ClientEvent::Renamed { key: session.key.clone(), id: tip.to_owned() });
         session.key.id = tip.to_owned();
         self.sessions.insert(tip.to_owned(), session);
     }
 
-    fn decline_unknown(&mut self, snapshot: &mut Value) {
-        let Some(open) = snapshot["open_requests"].as_array_mut() else {
+    /// `answer` is a snapshot or a log.
+    fn decline_unknown(&mut self, answer: &mut Value) {
+        let Some(open) = answer["open_requests"].as_array_mut() else {
             return;
         };
         let is_unknown =
@@ -1054,6 +1165,10 @@ fn position(snapshot: &Value) -> Cursor {
 
 fn subscription(snapshot: &Value) -> String {
     snapshot["subscription_id"].as_str().unwrap_or_default().to_owned()
+}
+
+fn request_ids(open: &Value) -> impl Iterator<Item = String> {
+    open.as_array().into_iter().flatten().filter_map(|request| request["id"].as_str().map(str::to_owned))
 }
 
 fn events(log: &mut Value) -> Vec<Value> {
