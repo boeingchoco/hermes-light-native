@@ -154,6 +154,10 @@ impl Sidebar {
         self.server.read(cx).client.clone()
     }
 
+    pub fn composing(&self, cx: &App) -> bool {
+        self.search.read(cx).is_composing()
+    }
+
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |search, cx| search.focus(window, cx));
     }

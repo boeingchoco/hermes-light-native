@@ -1,5 +1,9 @@
 //! The workspace owns the workers and all callbacks. Dropping a row cancels
 //! its receiver so the next owner cannot inherit an event or a late reply.
+mod bridge;
+mod policy;
+mod surfaces;
+pub(crate) use bridge::{Action, Kind};
 mod draw;
 mod install;
 mod source;
@@ -24,6 +28,10 @@ use std::{collections::HashMap, path::PathBuf, rc::Rc};
 use tokio::sync::mpsc;
 
 struct Row {
+    generation: u64,
+    calls: HashMap<u32, Task<()>>,
+    rate: policy::Rate,
+    listens: Vec<String>,
     item: Item,
     stopped: bool,
     duplicate: bool,
@@ -39,6 +47,10 @@ impl Row {
     fn new(item: Item, duplicate: bool) -> Self {
         Self {
             item,
+            calls: HashMap::new(),
+            rate: policy::Rate::default(),
+            listens: Vec::new(),
+            generation: 0,
             duplicate,
             stopped: false,
             worker: None,
@@ -51,6 +63,8 @@ impl Row {
     }
     fn stop(&mut self) {
         self.stopped = true;
+        self.calls.clear();
+        self.listens.clear();
         self.worker = None;
         self.root = None;
         self.fields.clear();
@@ -68,6 +82,10 @@ impl Row {
 }
 
 pub struct Screens {
+    next: u64,
+    route: Option<surfaces::Open>,
+    sheet: Option<surfaces::Open>,
+    palette: Option<(Entity<InputState>, Subscription)>,
     rows: Vec<Row>,
     server: Entity<Server>,
     profile: String,
@@ -109,6 +127,10 @@ impl Screens {
             }),
         ];
         let mut this = Self {
+            next: 0,
+            route: None,
+            sheet: None,
+            palette: None,
             rows: Vec::new(),
             gateway: gateway(server.read(cx)),
             server,
@@ -126,6 +148,9 @@ impl Screens {
     }
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.rows.clear();
+        self.route = None;
+        self.sheet = None;
+        self.palette = None;
         self.failed = false;
         let app = Env::get(cx).dir.clone();
         let scan = Env::get(cx).rt.spawn_blocking(move || {
@@ -159,6 +184,8 @@ impl Screens {
         if row.duplicate || !item.on {
             return;
         }
+        self.next += 1;
+        row.generation = self.next;
         row.stopped = false;
         row.missing.clear();
         let store = item.store(&self.server.read(cx).id, &self.profile);
@@ -202,6 +229,7 @@ impl Screens {
         if row.stopped {
             return;
         }
+        row.listens = frame.listens;
         if row.missing != frame.missing {
             row.missing = frame.missing;
             cx.notify()
@@ -209,7 +237,12 @@ impl Screens {
         if let Some(root) = frame.tree {
             row.fields.retain(|id, _| draw::contains(&root, *id));
             row.root = Some(Rc::new(root));
+            self.update_selection(i);
             cx.notify();
+        }
+        let mut click = frame.click;
+        for call in frame.calls {
+            self.handle(i, call, &mut click, cx)
         }
     }
     fn choose(&mut self, i: usize, on: bool, cx: &mut Context<Self>) {

@@ -1,3 +1,4 @@
+import {bridge} from './bridge'
 import {inspect} from "./inspect"
 import {browser,resolveStyle,nextTimer} from './compat'
 import * as status from './status'
@@ -43,7 +44,7 @@ function tree(n,d=0){
  if(d>32||handles.size>=2048)throw Error('tree budget')
  handles.set(n.id,n)
  const p=n.props, out={id:n.id,tag:n.tag,children:[]}
- for(const k of ["area","name","order","checked","text",'value','className','placeholder','type','disabled','title','aria-label','aria-pressed','style','selected'])
+ for(const k of ["defaults","keywords","path","area","name","order","checked","text",'value','className','placeholder','type','disabled','title','aria-label','aria-pressed','style','selected'])
   if(p[k]!=null)out[k]=p[k]
  out.style=resolveStyle(p)
  if(p.onClick)out.click=true
@@ -71,7 +72,8 @@ const entries=new Map(), disposers=[],dict={},state={
 }
 let ready=false,storage,changed=false,locale='en'
 const queryClient=new QueryClient({defaultOptions:{queries:{retry:false},mutations:{retry:false}}})
-const host=guarded({state},'host')
+const api=bridge(missing)
+const host=guarded({state,...api.host},'host')
 function save(key,value){
  const next={...storage,[key]:value}
  const json=JSON.stringify(next)
@@ -84,15 +86,15 @@ function register(c) {
  if(typeof c.id!=='string' || typeof c.area!=='string') return deny('register')
  const key=c.area+':'+c.id
  entries.set(key,c)
- if(ready) paint()
+ if(ready) paintNeeded=true
  return () => {
    if(entries.get(key)===c) entries.delete(key)
-   if(ready) paint()
+   if(ready) paintNeeded=true
  }
 }
 function context(id){
  return guarded({
-   source:'plugin:'+id,register,
+   source:'plugin:'+id,register,...api.ctx,
    registerMany:cs=>{const off=cs.map(register);return ()=>off.forEach(f=>f())},
    registerSettingsPage:p=>{
      const del=[p,...p.children||[]].map(c=>register({...c,area:'settings.plugins'}))
@@ -100,25 +102,77 @@ function context(id){
    },
    onDispose:f=>disposers.push(f),
    storage:{get:(k,d)=>Object.hasOwn(storage,k)?storage[k]:d,set:save,remove:k=>save(k,undefined)},
-   i18n:{register:v=>Object.assign(dict,v),t:translate},
-   os:guarded({},'ctx.os')
+   i18n:{register:v=>Object.assign(dict,v),t:translate,onLocaleChange:f=>{localeListeners.add(f);return ()=>localeListeners.delete(f)}},
+   os:guarded(api.os,'ctx.os')
  },'ctx')
 }
+let route=null,sheet=null,workspace=null,paintNeeded=false
+const paneAtoms=new Map(),localeListeners=new Set()
+function paneVisibility(id) {
+ if(!paneAtoms.has(id)) paneAtoms.set(id,atom(false))
+ return paneAtoms.get(id)
+}
+function close(area){
+ if(area==='routes') route=null
+ else {
+   const old=workspace
+   if(sheet) paneVisibility(sheet).set(false)
+   sheet=workspace=null
+   old?.onClose?.()
+ }
+ paintNeeded=true
+}
+function navigate(path) {
+ if(![...entries.values()].some(c=>c.area==='routes'&&c.data?.path===path))return deny('navigate')
+ route=path
+ paintNeeded=true
+}
+function revealPane(id) {
+ const pane=[...entries.values()].find(c=>c.area==='panes'&&(c.id===id||c.data?.id===id))
+ if(!pane)return deny('revealPane')
+ close('panes')
+ sheet=pane.id
+ paneVisibility(id).set(true)
+ paintNeeded=true
+}
+function openWorkspace(id,options) {
+ close('panes')
+ const own=workspace={...options,id}
+ paintNeeded=true
+ return ()=>{if(workspace===own)close('panes')}
+}
+Object.assign(host,{navigate,revealPane,paneVisibility,openWorkspace})
 function paint() {
+ paintNeeded=false
  const items=[]
  const sorted=[...entries].sort(([,a],[,b])=>(a.order??0)-(b.order??0))
  for(const [key,c] of sorted) {
-   if(!['settings.plugins','statusBar.right','statusBar.left','titleBar.center','titleBar.left','titleBar.right'].includes(c.area)){
-     missing(c.area)
+   if(c.enabled===false || (c.when&&!c.when())) continue
+   const data=c.data??{},area=c.area
+   let view=null,onClick=data.run??data.onSelect,selected=false
+   if(area==='routes'){
+     selected=route!==null && route===data.path
+     onClick=()=>navigate(data.path)
+   }else if(area==='panes'){
+     selected=sheet===c.id
+     onClick=()=>revealPane(c.id)
+   }else if(area==='sidebar.nav'){
+     onClick??=()=>navigate(data.path)
+   }else if(!['palette','keybinds','settings.plugins','statusBar.right','statusBar.left','titleBar.center','titleBar.left','titleBar.right'].includes(area)){
+     missing(area)
      continue
    }
-   const data=c.data
-   const view=c.render?h(c.render):data?.label?h('button',{onClick:data.onSelect},data.label):null
-   if(view) items.push(h('surface',{key,area:c.area,name:c.id,title:c.title??data?.title??c.id,order:c.order},view))
+   const title=c.title??data.title??data.label??c.id
+   if(c.render && (selected||!['routes','panes'].includes(area))) view=h(c.render)
+   else if(data.label && /^(statusBar|titleBar)\./.test(area)) view=h('button',{onClick},data.label)
+   items.push(h('surface',{key,area,name:c.id,title,order:c.order,selected,onClick:view?undefined:onClick,
+     defaults:data.defaults,keywords:data.keywords,path:data.path},view))
+ }
+ if(workspace){
+   items.push(h('surface',{key:'workspace:'+workspace.id,area:'workspace',selected:true,title:workspace.title??workspace.id},h(workspace.render)))
  }
  mount(h(QueryClientProvider,{client:queryClient},...items))
 }
-
 function start(plugin,config) {
  const {id,language,values,gateway,profile}=JSON.parse(config)
  if(plugin.id!==id) throw Error('wrong id')
@@ -132,7 +186,10 @@ function start(plugin,config) {
  paint()
 }
 function step(event) {
- const {kind,id,value}=JSON.parse(event)
+ const {kind,id,value,ok}=JSON.parse(event)
+ if(kind==='reply') api.reply({id,ok,value})
+ if(kind==='signal') api.signal(value)
+ if(kind==='close') close(value)
  if(kind==='stop') {
    ready=false
    mount(null)
@@ -141,23 +198,25 @@ function step(event) {
    return
  }
  if(kind==='gateway') state.gateway.set(value)
- if(kind==='language'){locale=value;paint()}
+ if(kind==='language'){locale=value;for(const f of localeListeners) f();paintNeeded=true}
  const n=handles.get(id)
  if(n && !n.props.disabled) {
    const target={value,checked:!!value}
    const e={target,currentTarget:target,preventDefault:noop,stopPropagation:noop}
    renderer.flushSyncFromReconciler(()=>{
-     if(kind==='click') n.props.onClick?.(e)
+     if(kind==='click') api.click(()=>n.props.onClick?.(e))
+     if(kind==='activate') n.props.onClick?.(e)
      if(kind==='change') n.props.onChange?.(n.tag==='SearchField'?value:e)
    })
  }
  tick()
 }
 function frame() {
+ if(paintNeeded) paint()
  renderer.flushSyncWork()
  renderer.flushPassiveEffects()
  if(error) throw Error(error)
- const result = {missing:[...missingNames]}
+ const result = {missing:[...missingNames],...api.collect()}
  if(dirty) {
    dirty=false
    handles.clear()
@@ -183,7 +242,10 @@ function createBudgetedLoop(fn,{fps=10,idleWhen=no}={}){
  wake()
  return {wake,dispose:()=>clearTimeout(token)}
 }
-const sdk={host,atom,computed,useValue,useQuery,useMutation,useQueryClient,queryClient,icons,createBudgetedLoop,
+const sdk={host,
+ ROUTES_AREA:'routes',SIDEBAR_NAV_AREA:'sidebar.nav',PALETTE_AREA:'palette',KEYBINDS_AREA:'keybinds',PANES_AREA:'panes',
+ writeClipboardText:api.os.writeClipboard,openExternalLink:api.os.openExternal,
+ atom,computed,useValue,useQuery,useMutation,useQueryClient,queryClient,icons,createBudgetedLoop,
  cn:(...a)=>a.filter(Boolean).join(' '),haptic:()=>missing('haptic'),Tip:p=>p.children,
  Button:'button',RowButton:'button',SearchField:'SearchField',Input:'input',GlyphSpinner:()=>'…',
  ListRow:p=>h('section',{},h('h2',{},p.title),h('p',{},p.description),p.action),

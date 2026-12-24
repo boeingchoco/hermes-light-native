@@ -120,6 +120,7 @@ impl Workspace {
         let active = cx.new(|cx| Chat::new(server.clone(), profile, key.clone(), false, window, cx));
         sidebar.update(cx, |sidebar, cx| sidebar.set_active(key, cx));
         let subscriptions = vec![
+            cx.subscribe_in(&screens, window, Self::on_plugin),
             cx.observe(&screens, |_, _, cx| cx.notify()),
             cx.subscribe_in(&sidebar, window, Self::on_sidebar),
             cx.observe_in(&server, window, |this, _, window, cx| {
@@ -330,6 +331,15 @@ impl Workspace {
     fn deliver(&mut self, pending: &mut Vec<(SessionKey, Vec<Value>)>, window: &mut Window, cx: &mut Context<Self>) {
         for (key, events) in pending.drain(..) {
             let Some(chat) = self.chat(&key, cx) else { continue };
+            if chat == self.active {
+                self.screens.update(cx, |s, _| {
+                    for event in &events {
+                        if let Some(kind) = event["type"].as_str() {
+                            s.signal(kind)
+                        }
+                    }
+                });
+            }
             for event in &events {
                 self.notify_for(&key, &chat, event, window, cx);
             }
@@ -347,6 +357,7 @@ impl Workspace {
         match event {
             ClientEvent::State(state) => self.on_state(state, window, cx),
             ClientEvent::SessionsChanged(payload) => {
+                self.screens.update(cx, |s, _| s.signal("sessions.changed"));
                 self.sidebar.update(cx, |sidebar, cx| sidebar.on_changed(&payload, cx));
             }
             // At once: the events of the new id come right behind.
@@ -373,6 +384,7 @@ impl Workspace {
                     Some("skills.changed" | "commands.changed" | "model_catalog.changed")
                 ) =>
             {
+                self.screens.update(cx, |s, _| s.signal(params["type"].as_str().unwrap_or_default()));
                 let profile = self.sidebar.read(cx).profile.clone();
                 self.server.update(cx, |server, cx| server.load_profile(&profile, false, cx));
             }
@@ -433,6 +445,7 @@ impl Workspace {
             self.plugins.update(cx, |plugins, cx| plugins.show(false, cx));
             self.sidebar.update(cx, |sidebar, _| sidebar.plugins = false);
         }
+        self.screens.update(cx, |s, _| s.back());
         self.chats.retain(|c| *c != chat);
         self.chats.push(chat.clone());
         let before = std::mem::replace(&mut self.active, chat.clone());
@@ -710,6 +723,44 @@ impl Workspace {
         }
     }
 
+    fn on_plugin(
+        &mut self,
+        screens: &Entity<Screens>,
+        action: &crate::plugin_screens::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::plugin_screens::Kind;
+        let (i, generation, id) = (action.row, action.generation, action.id);
+        if !screens.read(cx).alive(i, generation) {
+            return;
+        }
+        match &action.kind {
+            Kind::Notify(text) => {
+                window.push_notification(Notification::info(format!("{} · {}", action.name, text)), cx);
+            }
+            Kind::External(address) => {
+                let screens = screens.downgrade();
+                let url = address.clone();
+                crate::dialogs::plugin_question(
+                    ta("screen.open_link", &action.name),
+                    url.clone(),
+                    t("screen.open"),
+                    window,
+                    cx,
+                    move |yes, _, cx| {
+                        let _ = screens.update(cx, |s, cx| {
+                            if yes && s.alive(i, generation) {
+                                cx.open_url(&url)
+                            }
+                            s.respond(i, generation, id, Some(json!(yes)));
+                        });
+                    },
+                );
+            }
+        }
+    }
+
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let (store, current, server) = (self.store.clone(), self.connection.id.clone(), self.server.clone());
@@ -945,6 +996,14 @@ impl Render for Workspace {
         v_flex()
             .size_full()
             .key_context("Workspace")
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if window.has_active_dialog(cx) {
+                    return;
+                }
+                let composing = this.active.read(cx).composer.read(cx).input.read(cx).is_composing()
+                    || this.sidebar.read(cx).composing(cx);
+                this.screens.update(cx, |s, cx| s.shortcut(e, composing, window, cx));
+            }))
             .track_focus(&self.focus)
             .bg(tk.canvas)
             .text_color(tk.text)
@@ -976,7 +1035,14 @@ impl Render for Workspace {
                     .min_h_0()
                     .items_start()
                     .when(open, |d| {
-                        d.child(div().flex_none().w(px(width)).h_full().bg(tk.sidebar).child(self.sidebar.clone()))
+                        d.child(
+                            v_flex()
+                                .flex_none()
+                                .w(px(width)).bg(tk.sidebar)
+                                .h_full()
+                                .children(self.screens.update(cx, |s, cx| s.nav(cx)))
+                                .child(div().min_h_0().flex_1().child(self.sidebar.clone())),
+                        )
                     })
                     .child(
                         div()
@@ -988,11 +1054,13 @@ impl Render for Workspace {
                             .border_t_1()
                             .border_color(tk.line)
                             .bg(tk.chat)
-                            .map(|d| match &self.page {
-                                Some(page) => d.child(page.clone()),
-                                None => d.child(self.active.clone()),
-                            }),
-                    ),
+                            .child(
+                                self.screens
+                                    .update(cx, |s, cx| s.center(window, cx))
+                                    .unwrap_or_else(|| self.page.as_ref().map(|page|page.clone().into_any_element()).unwrap_or_else(||self.active.clone().into_any_element())),
+                            ),
+                    )
+                    .children(self.screens.update(cx, |s, cx| s.side(window, cx))),
             )
             .children(self.screens.update(cx, |s, cx| s.strip("statusBar.", window, cx)))
     }

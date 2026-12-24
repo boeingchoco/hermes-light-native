@@ -8,7 +8,7 @@ use serde_json::Value;
 pub(super) fn prop<'a>(n: &'a Node, key: &str) -> &'a str {
     n.props.get(key).and_then(Value::as_str).unwrap_or_default()
 }
-fn flag(n: &Node, key: &str) -> bool {
+pub(super) fn flag(n: &Node, key: &str) -> bool {
     n.props.get(key).is_some_and(|v| v == true)
 }
 pub(super) fn contains(n: &Node, id: u32) -> bool {
@@ -53,7 +53,7 @@ fn horizontal(n: &Node) -> bool {
         || has("hermes-radio-row")
         || has("hermes-radio-volume")
         || n.props.get("style").is_some_and(|v| v["display"] == "flex")
-        || has("hermes-radio-bar") && !n.children.iter().any(|c| c.tag == "popover")
+        || has("hermes-radio-bar")
 }
 fn style(n: &Node, tk: &Tokens) -> Div {
     let class = prop(n, "className");
@@ -122,7 +122,7 @@ impl Screens {
                 .id(prefix)
                 .flex_none()
                 .items_start()
-                .max_h(rems(21.))
+                .max_h(rems(6.))
                 .overflow_y_scroll()
                 .flex_wrap()
                 .bg(tk.panel)
@@ -211,17 +211,7 @@ impl Screens {
             return button.on_click(cx.listener(click)).into_any_element();
         }
         if tag == "popover" {
-            let mut panel =
-                v_flex().w(px(355.)).p_2().gap_2().rounded_md().bg(tk.menu).border_1().border_color(tk.line).child(
-                    h_flex()
-                        .justify_between()
-                        .child(self.rows[i].item.name.clone())
-                        .child(quiet_button(key, cx).label(t("common.close")).on_click(cx.listener(click))),
-                );
-            if self.rows[i].item.name == "radio" {
-                panel = panel.child(div().text_color(tk.warn).child(t("screen.silent")))
-            }
-            return panel.children(n.children.iter().map(|child| self.draw(i, child, window, cx))).into_any_element();
+            return div().into_any_element();
         }
         if tag == "unavailable" || matches!(tag, "audio" | "video" | "canvas" | "iframe" | "svg" | "img") {
             return div()

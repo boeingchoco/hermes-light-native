@@ -514,6 +514,11 @@ impl Keeper {
         give_up(error)
     }
 
+    pub(crate) async fn send_once(self: &Arc<Self>, build: impl FnOnce(&Http) -> RequestBuilder) -> Result<Response> {
+        let credential = self.current(None).await?;
+        http::send(authorize(build(&self.http), &credential)).await
+    }
+
     /// Sends an authorised request, once more with a renewed token after a 401.
     pub async fn send(self: &Arc<Self>, build: impl Fn(&Http) -> RequestBuilder) -> Result<Response> {
         let mut refused = None;

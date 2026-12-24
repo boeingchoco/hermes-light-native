@@ -34,6 +34,10 @@ pub fn hash(bytes: &[u8]) -> String {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Event {
     Tick,
+    Signal { value: String },
+    Activate { id: u32 },
+    Close { value: String },
+    Reply { id: u32, ok: bool, value: Value },
     Gateway { value: String },
     Language { value: String },
     Click { id: u32 },
@@ -48,6 +52,13 @@ pub struct Declaration {
     pub capabilities: Option<Vec<String>>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct Call {
+    pub id: u32,
+    pub op: String,
+    pub args: Value,
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(default)]
 pub struct Frame {
@@ -55,6 +66,10 @@ pub struct Frame {
     pub storage: Option<Value>,
     pub declaration: Option<Declaration>,
     pub missing: Vec<String>,
+    pub calls: Vec<Call>,
+    pub listens: Vec<String>,
+    #[serde(skip)]
+    pub click: Option<Instant>,
     next: Option<u32>,
 }
 
@@ -80,6 +95,9 @@ impl Frame {
     fn parse(data: &[u8]) -> io::Result<Self> {
         let result: Self = serde_json::from_slice(data)?;
         if result.tree.as_ref().is_some_and(|n| !n.valid(&mut HashSet::new(), 0))
+            || result.calls.len() > 16
+            || result.calls.iter().any(|call| call.op.len() > 96)
+            || result.listens.len() > 16
             || result.missing.len() > 64
             || result.missing.iter().any(|v| v.len() > 128)
         {

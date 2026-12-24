@@ -134,3 +134,48 @@ fn missing_exports_do_not_kill_supported_siblings() {
     let f = Frame::parse(e.step("{}").unwrap().as_bytes()).unwrap();
     assert!(f.missing.contains(&"OtherBadge".into()) && f.missing.contains(&"doSomething".into()));
 }
+
+#[test]
+fn calls_reenter_only_by_their_own_reply_and_events_are_opt_in() {
+    let e = Engine::new(
+        r#"
+       import {host,atom,useValue} from '@hermes/plugin-sdk'
+       import React from 'react'
+       const status=atom('start')
+       export default {id:'test',register(c){
+         c.onEvent('message.complete',e=>status.set(e.type))
+         c.onEvent('*',()=>status.set('private'))
+         c.register({area:'statusBar.left',id:'status',render:()=>React.createElement('span',{},useValue(status))})
+         c.rest('/own').then(r=>status.set(r.word))
+         c.os.writeClipboard('no').catch(()=>{})
+         c.os.openExternal('https://example.org').catch(()=>{})
+       }}"#,
+        r#"{"id":"test"}"#,
+    )
+    .unwrap();
+    let frame = Frame::parse(e.step("{}").unwrap().as_bytes()).unwrap();
+    assert_eq!(frame.calls.len(), 1);
+    assert_eq!(frame.calls[0].op, "rest");
+    assert!(frame.missing.iter().any(|v| v.contains('*')));
+    let reply = json!({"kind":"reply","id":frame.calls[0].id,"ok":true,"value":{"word":"returned"}});
+    assert!(e.step(&reply.to_string()).unwrap().contains("returned"));
+    assert!(e.step(r#"{"kind":"signal","value":"message.complete"}"#).unwrap().contains("message.complete"));
+}
+
+#[test]
+fn routing_keeps_handlers_and_closes_the_workspace() {
+    let e = Engine::new(include_str!("../fixtures/board.js"), r#"{"id":"board"}"#).unwrap();
+    let mut tree = Frame::parse(e.step("{}").unwrap().as_bytes()).unwrap().tree.unwrap();
+    for (tag, label, next) in [
+        ("surface", "Show board", "Fixture board"),
+        ("button", "Show details", "Fixture pane"),
+        ("button", "Summary", "Workspace content"),
+    ] {
+        let id = find(&tree, tag, label).unwrap().id;
+        let reply = e.step(&json!({"kind":"click","id":id}).to_string()).unwrap();
+        assert!(reply.contains(next), "{label}");
+        tree = Frame::parse(reply.as_bytes()).unwrap().tree.unwrap();
+    }
+    let closed = e.step(r#"{"kind":"close","value":"panes"}"#).unwrap();
+    assert!(closed.contains("Closed") && !closed.contains("Workspace content"));
+}

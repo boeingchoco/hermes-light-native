@@ -189,3 +189,56 @@ fn frame(
             .child(field),
     )
 }
+
+/// A request from a plugin must also get an answer when the user cancels.
+pub fn plugin_question(
+    title: String,
+    body: String,
+    ok: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    answer: impl Fn(bool, &mut Window, &mut App) + 'static,
+) {
+    let answer = Rc::new(answer);
+    let replied = Rc::new(Cell::new(false));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let finish = {
+            let replied = replied.clone();
+            let answer = answer.clone();
+            move |yes: bool, w: &mut Window, cx: &mut App| {
+                if !replied.replace(true) {
+                    answer(yes, w, cx)
+                }
+            }
+        };
+        let close = finish.clone();
+        let confirm = finish.clone();
+        let cancel = finish.clone();
+        dialog
+            .title(ui::heading(title.clone()))
+            .w(px(480.))
+            .child(
+                div()
+                    .id("plugin-question")
+                    .max_h(rems(18.))
+                    .overflow_y_scroll()
+                    .text_size(rems(0.875))
+                    .child(body.clone()),
+            )
+            .on_close(move |_, w, cx| close(false, w, cx))
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(quiet_button("deny-plugin", cx).label(t("common.cancel")).on_click(move |_, w, cx| {
+                        cancel(false, w, cx);
+                        w.close_dialog(cx)
+                    }))
+                    .child(main_button("accept-plugin", ok, false).on_click(move |_, w, cx| {
+                        confirm(true, w, cx);
+                        w.close_dialog(cx)
+                    })),
+            )
+    });
+}

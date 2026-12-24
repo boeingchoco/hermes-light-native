@@ -2430,5 +2430,21 @@
  "screen.install": [
   "Install screen",
   "화면 설치"
+ ],
+ "screen.commands": [
+  "Plugin commands · Ctrl Shift J",
+  "플러그인 명령 · Ctrl Shift J"
+ ],
+ "screen.search": [
+  "Find a command",
+  "명령 찾기"
+ ],
+ "screen.open_link": [
+  "Open a link from {A}?",
+  "{A}에서 보낸 링크를 열까요?"
+ ],
+ "screen.open": [
+  "Open in browser",
+  "브라우저에서 열기"
  ]
 }

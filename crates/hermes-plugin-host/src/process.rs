@@ -27,7 +27,7 @@ impl Drop for Running {
 }
 
 enum Message {
-    Input(Vec<u8>),
+    Input(Vec<u8>, Option<Instant>),
     Reply(Box<Frame>),
     Exit,
     Close,
@@ -94,6 +94,7 @@ impl Worker {
             let mut deadline = Some(Instant::now() + Duration::from_secs(3));
             let mut timer = None;
             let mut closing = false;
+            let mut click = None;
             loop {
                 let wake = deadline.or(timer);
                 let message = match wake {
@@ -107,19 +108,20 @@ impl Worker {
                         }
                         closing = true;
                         pending.clear();
-                        pending.push_back(serde_json::to_vec(&Event::Stop).unwrap());
+                        pending.push_back((serde_json::to_vec(&Event::Stop).unwrap(), None));
                         deadline = None;
                     }
-                    Ok(Message::Input(data)) if !closing && pending.len() < 16 => pending.push_back(data),
-                    Ok(Message::Reply(frame)) if deadline.is_some() && !closing => {
+                    Ok(Message::Input(data, at)) if !closing && pending.len() < 16 => pending.push_back((data, at)),
+                    Ok(Message::Reply(mut frame)) if deadline.is_some() && !closing => {
                         deadline = None;
                         timer = frame.next.map(|ms| Instant::now() + Duration::from_millis(ms.max(16) as u64));
+                        frame.click = click.take();
                         if !deliver(*frame) {
                             break;
                         }
                     }
                     Err(RecvTimeoutError::Timeout) if deadline.is_none() => {
-                        pending.push_back(serde_json::to_vec(&Event::Tick).unwrap())
+                        pending.push_back((serde_json::to_vec(&Event::Tick).unwrap(), None))
                     }
                     _ => break,
                 }
@@ -127,8 +129,9 @@ impl Worker {
                     break;
                 }
                 if deadline.is_none()
-                    && let Some(data) = pending.pop_front()
+                    && let Some((data, at)) = pending.pop_front()
                 {
+                    click = at;
                     if requests.try_send(data).is_err() {
                         break;
                     }
@@ -144,6 +147,7 @@ impl Worker {
         if bytes.len() > LIMIT {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        self.0.try_send(Message::Input(bytes)).map_err(|_| io::ErrorKind::WouldBlock.into())
+        let at = matches!(event, Event::Click { .. }).then(Instant::now);
+        self.0.try_send(Message::Input(bytes, at)).map_err(|_| io::ErrorKind::WouldBlock.into())
     }
 }

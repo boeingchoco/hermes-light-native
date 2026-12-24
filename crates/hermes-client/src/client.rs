@@ -126,9 +126,9 @@ impl Shared {
 pub struct Client(pub(crate) Arc<Inner>);
 
 pub(crate) struct Inner {
-    rt: Handle,
+    pub(crate) rt: Handle,
     commands: mpsc::UnboundedSender<Command>,
-    keeper: Result<Arc<Keeper>>,
+    pub(crate) keeper: Result<Arc<Keeper>>,
     pub shared: Arc<Shared>,
     /// The last sidebar query and the `ETag` of its answer.
     pub sidebar: Mutex<Option<(String, String)>>,
