@@ -635,7 +635,7 @@ fn as_png(file: LocalFile, svg: &SvgRenderer) -> LocalFile {
             let stem = file.name.rsplit_once('.').map_or(file.name.as_str(), |(stem, _)| stem);
             LocalFile { name: format!("{stem}.png"), mime: "image/png", bytes: Arc::new(png.into_inner()) }
         }
-        _ => LocalFile { mime: "application/octet-stream", ..file },
+        _ => file,
     }
 }
 
