@@ -387,6 +387,10 @@
   "Hermes did not restart. Look at the server.",
   "Hermes가 재시작되지 않았어요. 서버를 확인하세요."
  ],
+ "plug.restart_silent": [
+  "Hermes does not answer after the restart. Look at the server.",
+  "재시작한 뒤에 Hermes가 응답하지 않아요. 서버를 확인하세요."
+ ],
  "plug.restart_title": [
   "Restart Hermes on the server?",
   "서버의 Hermes를 재시작할까요?"

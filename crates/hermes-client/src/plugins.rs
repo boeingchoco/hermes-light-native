@@ -427,8 +427,9 @@ impl Client {
         Ok(crate::wire::strings(&status["gateway_shared_with"]))
     }
 
-    /// Stops the running turns, starts the gateway anew and waits until it is back. Only for a wish of the
-    /// user, and never sent twice.
+    /// Stops the running turns, starts the gateway anew and waits until it is back. Fails with the reason
+    /// `restart_failed`, or `restart_silent` when nothing answers in the end. Only for a wish of the user, and
+    /// never sent twice.
     pub async fn restart_gateway(&self, profile: &str) -> Result<()> {
         self.rest(Method::POST, &wire::with_profile("/api/gateway/restart", profile, &[]), None, USUAL).await?;
         let status = wire::with_profile("/api/actions/gateway-restart/status", profile, &[("lines", "1")]);

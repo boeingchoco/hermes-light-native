@@ -121,7 +121,7 @@ pub(super) fn restarted(answer: Result<Value>) -> ControlFlow<Result<()>, Result
         // It still runs, or a new process answers that does not know of the restart. An earlier answer proves
         // nothing: it can come from the old process, before it went away.
         Ok(None) => ControlFlow::Continue(Ok(())),
-        Err(error) => ControlFlow::Continue(Err(error)),
+        Err(_) => ControlFlow::Continue(Err(error("restart_silent", "The gateway does not answer after its restart."))),
     }
 }
 
@@ -568,7 +568,8 @@ mod tests {
         };
         let away = || Err(Error::Offline);
         let answer = |running: bool, code: Value| Ok(json!({"running": running, "exit_code": code}));
-        assert!(look(vec![answer(true, Value::Null), away(), away()]).is_err());
+        let silent = look(vec![answer(true, Value::Null), away(), away()]);
+        assert_eq!(silent.unwrap_err().reason(), "restart_silent");
         assert!(look(vec![away(), answer(false, Value::Null)]).is_ok());
         assert!(look(vec![away(), answer(false, json!(0)), away()]).is_ok());
         assert_eq!(

@@ -877,13 +877,15 @@ pub fn said(error: &Error) -> String {
         "connection_lost" | "timeout" => t("plug.uncertain").into(),
         "source_moved" => t("plug.source_moved").into(),
         "restart_failed" => t("plug.restart_failed").into(),
+        "restart_silent" => t("plug.restart_silent").into(),
         _ => explain(error),
     }
 }
 
 fn fail(error: &Error, title: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    let stays = is_uncertain(error) || matches!(error.reason(), "restart_failed" | "restart_silent");
     let note = Notification::error(brief(&said(error))).title(title);
-    window.push_notification(note.autohide(!is_uncertain(error)), cx);
+    window.push_notification(note.autohide(!stays), cx);
 }
 
 /// The first paragraph. The report of a scan would fill the window.
