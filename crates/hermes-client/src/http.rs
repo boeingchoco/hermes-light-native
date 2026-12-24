@@ -2,7 +2,7 @@
 //! share the certificate store, the system proxy and the extra headers.
 
 use crate::endpoint::Endpoint;
-use crate::error::{Error, Result};
+use crate::error::{BadAddress, Error, Result};
 use reqwest::header::{CONNECTION, HeaderMap, HeaderName, HeaderValue, SEC_WEBSOCKET_ACCEPT, SEC_WEBSOCKET_KEY};
 use reqwest::header::{SEC_WEBSOCKET_VERSION, UPGRADE};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -80,7 +80,7 @@ impl Http {
 fn builder(endpoint: &Endpoint) -> Result<reqwest::ClientBuilder> {
     let mut headers = HeaderMap::new();
     for (name, value) in &endpoint.headers {
-        let bad = || Error::Address(format!("The header \"{name}\" cannot be used."));
+        let bad = || Error::Address(BadAddress::Header(name.clone()));
         let mut value = HeaderValue::from_str(value).map_err(|_| bad())?;
         value.set_sensitive(true);
         headers.insert(HeaderName::from_bytes(name.as_bytes()).map_err(|_| bad())?, value);

@@ -4,7 +4,7 @@
 //! tokens: no web view, no cookies, no stored password.
 
 use crate::endpoint::Endpoint;
-use crate::error::{Error, Result};
+use crate::error::{BadAddress, Error, Result};
 use crate::http::{self, Http};
 use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
@@ -102,7 +102,7 @@ pub async fn probe(rt: &Handle, ep: &Endpoint) -> Result<Probe> {
         let (status, body) = http.exchange(Method::GET, "/api/status", None).await?;
         let Some(auth_required) = body["auth_required"].as_bool() else {
             return Err(if status.is_success() || status == StatusCode::NOT_FOUND {
-                Error::Address("There is no Hermes gateway at this address.".into())
+                Error::Address(BadAddress::NoGateway)
             } else {
                 Error::http(status.as_u16(), &body)
             });

@@ -7,9 +7,8 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 #[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The typed address or a header cannot be used.
     #[error("{0}")]
-    Address(String),
+    Address(BadAddress),
     #[error("The gateway is not connected.")]
     Offline,
     /// The request left, the answer never came. It may have taken effect.
@@ -46,6 +45,24 @@ pub enum Error {
     Protocol(String),
     #[error("Saved connections: {0}")]
     Storage(String),
+}
+
+/// Why the typed address or a header cannot be used.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BadAddress {
+    #[error("Enter the address of the gateway.")]
+    Empty,
+    #[error("This is not a valid address.")]
+    Invalid,
+    #[error("The address must start with http:// or https://.")]
+    Scheme,
+    #[error("The address must not contain a user name or password.")]
+    SignIn,
+    #[error("There is no Hermes gateway at this address.")]
+    NoGateway,
+    #[error("The header \"{0}\" cannot be used.")]
+    Header(String),
 }
 
 impl Error {

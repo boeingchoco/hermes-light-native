@@ -1,6 +1,6 @@
 //! The address of a gateway and the extra headers a proxy in front of it wants.
 
-use crate::error::{Error, Result};
+use crate::error::{BadAddress, Error, Result};
 use std::fmt;
 use url::Url;
 
@@ -26,20 +26,19 @@ impl fmt::Debug for Endpoint {
 
 impl Endpoint {
     pub fn parse(typed: &str) -> Result<Endpoint> {
-        let bad = |text: &str| Error::Address(text.to_owned());
         let typed = typed.trim();
         if typed.is_empty() {
-            return Err(bad("Enter the address of the gateway."));
+            return Err(Error::Address(BadAddress::Empty));
         }
         let full = if typed.contains("://") { typed.to_owned() } else { format!("http://{typed}") };
-        let url = Url::parse(&full).map_err(|_| bad("This is not a valid address."))?;
+        let url = Url::parse(&full).map_err(|_| Error::Address(BadAddress::Invalid))?;
         if !matches!(url.scheme(), "http" | "https") {
-            return Err(bad("The address must start with http:// or https://."));
+            return Err(Error::Address(BadAddress::Scheme));
         }
         if !url.username().is_empty() || url.password().is_some() {
-            return Err(bad("The address must not contain a user name or password."));
+            return Err(Error::Address(BadAddress::SignIn));
         }
-        let host = url.host_str().ok_or_else(|| bad("The address has no host name."))?;
+        let host = url.host_str().ok_or_else(|| Error::Address(BadAddress::Invalid))?;
         let port = url.port().map(|port| format!(":{port}")).unwrap_or_default();
         let path = url.path().trim_end_matches('/');
         Ok(Endpoint {
@@ -84,11 +83,11 @@ impl Endpoint {
 pub fn header(name: &str, value: &str) -> Result<(String, String)> {
     let name = name.trim();
     let value: String = value.trim().chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
-    if is_reserved(name) || reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err() {
-        return Err(Error::Address(format!("The header name \"{name}\" cannot be used.")));
-    }
-    if reqwest::header::HeaderValue::from_str(&value).is_err() {
-        return Err(Error::Address(format!("The value of the header \"{name}\" cannot be used.")));
+    if is_reserved(name)
+        || reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_err()
+        || reqwest::header::HeaderValue::from_str(&value).is_err()
+    {
+        return Err(Error::Address(BadAddress::Header(name.to_owned())));
     }
     Ok((name.to_owned(), value))
 }

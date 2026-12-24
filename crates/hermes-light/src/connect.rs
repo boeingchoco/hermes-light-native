@@ -16,7 +16,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use hermes_client::auth::{self, Credential, Probe, Provider};
 use hermes_client::endpoint::{self, Endpoint};
-use hermes_client::error::Error;
+use hermes_client::error::{BadAddress, Error};
 use hermes_client::store::{self, Connection, Store};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
@@ -216,6 +216,15 @@ impl Connect {
             Error::BadCredentials => t("connect.bad_login").into(),
             Error::Incompatible(_) => t("connect.too_old").into(),
             Error::Network(_) | Error::Offline => t("connect.probe_error").into(),
+            Error::Address(bad) => match bad {
+                BadAddress::Empty => t("connect.address_empty").into(),
+                BadAddress::Scheme => t("connect.address_scheme").into(),
+                BadAddress::SignIn => t("connect.address_sign_in").into(),
+                BadAddress::NoGateway => t("connect.address_no_gateway").into(),
+                // The line in the field, not the name: a line without a colon has none.
+                BadAddress::Header(line) => ta("connect.bad_header", line),
+                _ => t("connect.address_invalid").into(),
+            },
             other => explain(other),
         }
     }
@@ -232,7 +241,7 @@ impl Connect {
     /// The address with everything that was typed below it.
     fn endpoint(&self, cx: &App) -> Result<Endpoint, Error> {
         let headers = read_headers(&self.headers.read(cx).value());
-        let headers = headers.map_err(|line| Error::Address(ta("connect.bad_header", line)))?;
+        let headers = headers.map_err(|line| Error::Address(BadAddress::Header(line.to_string())))?;
         Ok(Endpoint { headers, accept_invalid_certs: self.insecure, ..self.address(cx)? })
     }
 
@@ -249,7 +258,7 @@ impl Connect {
                     Err(error) => {
                         // The line it is about may be folded away.
                         self.advanced |= !self.headers.read(cx).value().is_empty();
-                        self.error = Some(error.to_string());
+                        self.error = Some(self.words(&error));
                         cx.notify();
                         return;
                     }
