@@ -1,0 +1,307 @@
+//! The look of the app: which theme and mode it has, and the colours that follow from them.
+//!
+//! A theme is chosen per connection and profile, as in the desktop app. Views read [`Tokens`]; everything that changes
+//! the look ends in [`paint`].
+
+mod accent;
+mod code;
+mod color;
+mod command;
+mod model;
+mod registry;
+mod saved;
+mod skin;
+mod sync;
+mod tokens;
+mod vscode;
+
+#[cfg(test)]
+mod tests;
+
+pub use accent::SWATCHES;
+pub use color::Rgb;
+pub use command::command;
+pub use model::Theme;
+pub use saved::Saved;
+pub use tokens::Tokens;
+pub use vscode::{from_package, from_text};
+
+use crate::prefs::Env;
+use gpui_kit::component::{self, ThemeMode};
+use gpui_kit::{App, Global, WindowAppearance, px};
+use registry::Themes;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, HashMap};
+
+pub const FONT: &str = "Pretendard";
+/// Latin only. Korean titles use [`FONT`].
+pub const FONT_DISPLAY: &str = "Oswald";
+pub const FONT_MONO: &str = "JetBrains Mono";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// A profile of a saved connection. The look belongs to it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub connection: String,
+    pub profile: String,
+}
+
+#[derive(Default)]
+struct State {
+    /// What is on the screen. Nothing before there is a connection.
+    place: Option<Place>,
+    /// By source.
+    contributed: BTreeMap<String, Vec<Theme>>,
+    /// Shown for a moment, in place of the chosen one.
+    preview: Option<Theme>,
+    /// What the servers said about their skins since the start, by connection and profile.
+    heard: HashMap<String, sync::Heard>,
+}
+
+impl Global for State {}
+
+/// Before the first window: its first frame has the colours of the profile that comes on the screen.
+pub fn start(place: Option<Place>, cx: &mut App) {
+    // The plugins that brought them are read later.
+    let contributed = Env::get(cx).prefs.themes.contributed.clone();
+    cx.set_global(State { place, contributed, ..State::default() });
+    paint(cx);
+}
+
+/// Another profile comes on the screen, or the connect screen, which has no profile.
+pub fn go(place: Option<Place>, cx: &mut App) {
+    let state = cx.global_mut::<State>();
+    if state.place != place {
+        state.place = place;
+        state.preview = None;
+        paint(cx);
+    }
+}
+
+fn themes(cx: &App) -> Themes<'_> {
+    let state = cx.global::<State>();
+    Themes::new(&Env::get(cx).prefs.themes, &state.contributed, state.place.as_ref())
+}
+
+/// Every theme that can be chosen, in the order of the desktop app.
+pub fn all(cx: &App) -> Vec<Theme> {
+    themes(cx).list().into_iter().cloned().collect()
+}
+
+/// The chosen theme, also during a preview.
+pub fn current(cx: &App) -> Theme {
+    themes(cx).chosen().clone()
+}
+
+/// The current theme with the accent it has by itself.
+pub fn plain(cx: &App) -> Theme {
+    themes(cx).plain().clone()
+}
+
+pub fn mode(cx: &App) -> Appearance {
+    Env::get(cx).prefs.mode(cx.global::<State>().place.as_ref())
+}
+
+/// Whether the current mode asks for dark colours. A theme can still be a light one.
+pub fn wants_dark(cx: &App) -> bool {
+    match mode(cx) {
+        Appearance::Light => false,
+        Appearance::Dark => true,
+        Appearance::System => {
+            matches!(cx.window_appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark)
+        }
+    }
+}
+
+pub fn is_installed(name: &str, cx: &App) -> bool {
+    Env::get(cx).prefs.themes.installed.iter().any(|theme| theme.name == name)
+}
+
+pub fn pick(name: &str, cx: &mut App) {
+    let place = cx.global::<State>().place.clone();
+    let contributed = cx.global::<State>().contributed.clone();
+    cx.global_mut::<State>().preview = None;
+    Env::edit(cx, |prefs| {
+        prefs.themes.pick(place.as_ref(), name);
+        prefs.themes.keep_contributed(&contributed);
+        prefs.themes.drop_unused_accents();
+    });
+    paint(cx);
+}
+
+pub fn set_mode(mode: Appearance, cx: &mut App) {
+    let place = cx.global::<State>().place.clone();
+    cx.global_mut::<State>().preview = None;
+    Env::edit(cx, |prefs| prefs.set_mode(place.as_ref(), mode));
+    paint(cx);
+}
+
+/// From dark to light and back.
+pub fn toggle_mode(cx: &mut App) {
+    set_mode(if wants_dark(cx) { Appearance::Light } else { Appearance::Dark }, cx);
+}
+
+/// Another accent for the current theme. `None` is the one it has by itself.
+pub fn set_accent(accent: Option<Rgb>, cx: &mut App) {
+    let plain = plain(cx);
+    let theme = accent.map_or_else(|| plain.clone(), |accent| plain.with_accent(accent));
+    if theme.accent_of.is_some() {
+        Env::edit(cx, |prefs| prefs.themes.install(theme.clone()));
+    }
+    pick(&theme.name, cx);
+}
+
+/// Saves a theme of the user and changes to it. `false` when a built-in one has its name.
+pub fn install(theme: Theme, cx: &mut App) -> bool {
+    if registry::built_in(&theme.name).is_some() {
+        return false;
+    }
+    let name = theme.name.clone();
+    Env::edit(cx, |prefs| prefs.themes.install(theme));
+    pick(&name, cx);
+    true
+}
+
+/// Who had it gets the default, or what the server has for the profile.
+pub fn remove(name: &str, cx: &mut App) {
+    cx.global_mut::<State>().preview = None;
+    Env::edit(cx, |prefs| prefs.themes.remove(name));
+    paint(cx);
+}
+
+/// Shows a theme without saving it. `None` goes back to the chosen one.
+pub fn preview(theme: Option<Theme>, cx: &mut App) {
+    if cx.global::<State>().preview != theme {
+        cx.global_mut::<State>().preview = theme;
+        paint(cx);
+    }
+}
+
+/// `themes` take the place of everything that `source` contributed before. A plugin is a source; without themes it is
+/// forgotten. Built-in themes and the installed ones of the user come first when a name is taken.
+///
+/// The one in use is also saved, so that the next start has its colours before the plugins are read. A source that is
+/// gone by then has to be called with an empty list.
+#[allow(dead_code, reason = "for plugins, which this app does not run yet")]
+pub fn contribute(source: &str, themes: Vec<Theme>, cx: &mut App) {
+    let state = cx.global_mut::<State>();
+    if state.contributed.get(source).map_or(&[][..], Vec::as_slice) == themes {
+        return;
+    }
+    if themes.is_empty() {
+        state.contributed.remove(source);
+    } else {
+        state.contributed.insert(source.to_owned(), themes);
+    }
+    let contributed = state.contributed.clone();
+    Env::edit(cx, |prefs| prefs.themes.keep_contributed(&contributed));
+    paint(cx);
+}
+
+/// The server told which skins its profiles have, right after a connection was made. That never overrides a pick.
+pub fn on_ready(connection: &str, payload: &Value, cx: &mut App) {
+    for (profile, skin) in sync::reported(payload, &Env::get(cx).prefs.themes.profiles_of(connection)) {
+        hear(Place { connection: connection.to_owned(), profile }, &skin, false, cx);
+    }
+}
+
+/// The user or Hermes itself changed the skin of a profile. `profile` is for a server that does not say which one.
+pub fn on_skin(connection: &str, profile: &str, payload: &Value, cx: &mut App) {
+    let profile = payload["profile"].as_str().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(profile);
+    hear(Place { connection: connection.to_owned(), profile: profile.to_owned() }, payload, true, cx);
+}
+
+fn hear(place: Place, skin: &Value, changed: bool, cx: &mut App) {
+    let Some(report) = sync::Report::read(skin) else { return };
+    let key = place.key();
+    let state = cx.global_mut::<State>();
+    let here = state.place.as_ref() == Some(&place);
+    let apply = state.heard.entry(key.clone()).or_default().hear(&report.name, changed && here);
+    let known = Env::get(cx).prefs.themes.skins.get(&key).cloned().unwrap_or_default();
+    // Every connection repeats what is known already.
+    if !known.has(&report) {
+        Env::edit(cx, |prefs| prefs.themes.skins.entry(key).or_default().take(&report));
+        paint(cx);
+    }
+    if apply {
+        pick(registry::name_of(&report.name), cx);
+    }
+}
+
+/// Puts the look of the current profile on the screen, in one frame.
+pub fn paint(cx: &mut App) {
+    let dark = wants_dark(cx);
+    let preview = cx.global::<State>().preview.as_ref();
+    let theme = preview.unwrap_or_else(|| themes(cx).chosen());
+    let (tokens, drawn) = (Tokens::of(theme, dark), Tokens::is_drawn(theme));
+    apply(&tokens, Env::get(cx).prefs.text_size, cx);
+    if !drawn {
+        let theme = component::Theme::global_mut(cx);
+        theme.highlight_theme = code::readable(theme.highlight_theme.clone(), &tokens);
+    }
+    // Hands it on to the parts of gpui-component that keep a copy.
+    component::Theme::sync_base(cx);
+    cx.refresh_windows();
+}
+
+/// Hands the colours to gpui-component. `percent` scales every text size and rem-based length.
+fn apply(t: &Tokens, percent: u32, cx: &mut App) {
+    cx.set_global(*t);
+    component::Theme::change(if t.dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);
+    let scale = percent as f32 / 100.;
+    let theme = component::Theme::global_mut(cx);
+    theme.font_family = FONT.into();
+    theme.mono_font_family = FONT_MONO.into();
+    theme.font_size = px(16. * scale);
+    theme.mono_font_size = px(12. * scale);
+    theme.radius = px(6.);
+    theme.radius_lg = px(10.);
+    let k = &mut theme.colors;
+    k.background = t.chat;
+    k.foreground = t.text;
+    k.border = t.line;
+    k.input = t.line_field;
+    k.ring = t.accent_text;
+    k.muted = t.fill;
+    k.muted_foreground = t.text_soft2;
+    k.accent = t.fill_strong;
+    k.accent_foreground = t.text;
+    k.primary = t.accent;
+    k.primary_hover = t.accent_hover;
+    k.primary_active = t.accent_pressed;
+    k.primary_foreground = t.accent_ink;
+    k.button_primary = k.primary;
+    k.button_primary_hover = k.primary_hover;
+    k.button_primary_active = k.primary_active;
+    k.button_primary_foreground = k.primary_foreground;
+    k.danger = t.bad_solid;
+    k.danger_foreground = gpui_kit::white();
+    k.link = t.accent_text;
+    k.link_hover = t.accent_text;
+    k.link_active = t.accent_text;
+    k.popover = t.menu;
+    k.popover_foreground = t.text;
+    k.selection = t.selection;
+    k.caret = t.text;
+    k.table_head = t.table_head;
+    k.table_head_foreground = t.text_soft;
+    k.table_hover = t.hover;
+    k.success = t.ok;
+    k.warning = t.warn;
+    k.title_bar = t.chat;
+    k.title_bar_border = t.line;
+    k.overlay = t.scrim;
+    k.scrollbar_thumb = t.fill_strong;
+    k.scrollbar_thumb_hover = t.line_field;
+    // Buttons and dialogs read this second copy of the palette.
+    theme.tokens = (&theme.colors).into();
+}

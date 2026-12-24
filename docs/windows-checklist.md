@@ -20,6 +20,13 @@ To go through by hand on a real PC before a release. CI covers installing, start
 - [ ] Switch the network off, send, close the window, start again. The message is still there and can be sent once.
 - [ ] During an answer right-click a chat in the list and press Escape. The menu closes and the answer goes on.
 
+## Appearance
+
+- [ ] Settings, Appearance: rest the pointer on some themes, choose one, choose an accent. Nothing flickers, and the title
+      bar goes along. After a restart the window has these colours from its first moment on.
+- [ ] Color mode Auto: switch Windows between light and dark while the app is open.
+- [ ] Search the Marketplace for `dracula` and install a theme. Open a theme file with the file dialog.
+
 ## Windows itself
 
 - [ ] Settings, test notification: dismiss it and send another. Both appear with the icon. A click opens the right chat.

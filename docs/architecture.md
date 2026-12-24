@@ -47,6 +47,38 @@ cannot reach a later turn.
 open `Chat`s, of which one is on the screen. A `Chat` owns its `Transcript`, its `Composer` and the cards of `prompts.rs`.
 `Workspace::pump` hands the events of the client over in batches, once per frame.
 
+### Themes
+
+Views read their colours from `Tokens`. `theme/` decides what is in there:
+
+| Module | Job |
+|---|---|
+| `model`, `color` | a theme in the JSON shape of the desktop app's `DesktopTheme`, and its colour arithmetic |
+| `registry` | all themes and which one is chosen; the built-in ones are `assets/themes.json` |
+| `saved` | the choice per connection and profile, installed themes, known skins |
+| `accent`, `vscode`, `skin` | make a theme from another accent, a VS Code theme, a skin of the server |
+| `sync` | when a skin of the server is taken over |
+| `tokens`, `code` | the colours to draw with, and their contrast |
+
+The default theme is drawn by hand: its `Tokens` are written down in `tokens.rs`. For every other theme they follow from
+its palette as in the style sheets of the desktop app. Where a palette is too weak for text to be read (a contrast of 4.5,
+or 3 for faint text), the text colour moves towards white or black. The tests go through all built-in themes.
+
+A theme can come from four places. When a name is taken twice, built-in themes win, then installed ones, then skins of
+servers, then themes that a plugin contributed with `theme::contribute`. What is needed to draw the chosen one is in the
+settings, so the first frame after a start has the right colours before the server has answered.
+
+A server names the skins of its profiles in its greeting and in `skin.changed`. The greeting never overrides a choice of
+the user. A change that comes later does, as the user, or Hermes on their behalf, has just made it. The style sheet in a
+skin (`customCSS`) needs a browser engine and is ignored.
+
+`hermes-client::marketplace` downloads extensions from the VS Code Marketplace, only when the user asks. It reads the theme
+files in memory and never runs or stores anything else of them.
+
+`tools/themes.mjs` makes `assets/themes.json` from the sources of the desktop app.
+
+### Settings
+
 `prefs.rs` keeps settings and drafts in `settings.json`. `strings.json` is compiled in; `t("key")` picks the language.
 
 ## Windows

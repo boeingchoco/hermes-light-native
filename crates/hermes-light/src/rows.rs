@@ -660,6 +660,7 @@ pub fn text_style(tk: &Tokens) -> TextViewStyle {
             color: Some(tk.code_text),
             ..Default::default()
         })
+        .table(StyleRefinement::default().bg(tk.table))
         .table_cell(StyleRefinement::default().px(px(10.)).py(px(7.)).text_size(rems(0.85)))
 }
 

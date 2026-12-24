@@ -1,6 +1,8 @@
 //! Settings of this app and small bits of state that survive a restart. Nothing here is secret.
 
-use crate::{i18n::Language, outbox::Kept, theme::Appearance};
+use crate::i18n::Language;
+use crate::outbox::Kept;
+use crate::theme::{Appearance, Saved};
 use gpui_kit::{App, Global};
 use hermes_client::store::{patiently, replace};
 use serde::{Deserialize, Serialize};
@@ -13,7 +15,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    /// For profiles without a mode of their own.
     pub appearance: Appearance,
+    pub themes: Saved,
     pub language: Language,
     /// Percent of the normal text size.
     pub text_size: u32,
@@ -50,6 +54,7 @@ impl Prefs {
                 map.retain(|key, _| keep(key));
             }
             self.unsent.retain(|key, _| keep(key));
+            self.themes.retain(keep);
         }
     }
 }
@@ -74,6 +79,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             appearance: Appearance::System,
+            themes: Saved::default(),
             language: Language::System,
             text_size: 100,
             technical_tools: false,

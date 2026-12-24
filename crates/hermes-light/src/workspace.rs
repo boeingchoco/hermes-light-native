@@ -3,11 +3,11 @@
 use crate::actions::*;
 use crate::chat::{Chat, ChatEvent, Unsent};
 use crate::i18n::{t, ta, tab};
-use crate::prefs::{Env, Notify};
+use crate::prefs::{Env, Notify, Prefs};
 use crate::server::Server;
-use crate::settings::Settings;
+use crate::settings::{self, Settings};
 use crate::sidebar::{Sidebar, SidebarEvent, key_of, label_of, one_line};
-use crate::theme::Tokens;
+use crate::theme::{self, Place, Tokens};
 use crate::ui::{self, icon_button, quiet_button};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
@@ -91,8 +91,10 @@ impl Workspace {
     ) -> Self {
         let env = Env::get(cx);
         let rt = env.rt.clone();
-        let profile = env.prefs.last_profile.get(&connection.id).cloned().unwrap_or_else(|| "default".into());
+        let place = last_place(&connection, &env.prefs);
+        let profile = place.profile.clone();
         let last_chat = env.prefs.last_chat.get(&chat_slot(&connection.id, &profile)).cloned();
+        theme::go(Some(place), cx);
         let renewed = {
             let (store, id) = (store.clone(), connection.id.clone());
             let newest = parking_lot::Mutex::new(connection.credential.clone());
@@ -284,6 +286,10 @@ impl Workspace {
         let mut pending: Vec<(SessionKey, Vec<Value>)> = Vec::new();
         for event in batch {
             match event {
+                // An open chat gets a copy of what the server tells everybody.
+                ClientEvent::Session { key, event } if event["type"] == "skin.changed" => {
+                    theme::on_skin(&self.connection.id, &key.profile, &event["payload"], cx);
+                }
                 ClientEvent::Session { key, event } => match pending.iter_mut().find(|(k, _)| *k == key) {
                     Some((_, events)) => events.push(event),
                     None => pending.push((key, vec![event])),
@@ -344,6 +350,11 @@ impl Workspace {
                 }
             }
             ClientEvent::CredentialChanged(credential) => self.connection.credential = credential,
+            ClientEvent::Ready(greeting) => theme::on_ready(&self.connection.id, &greeting, cx),
+            ClientEvent::Global(params) if params["type"] == "skin.changed" => {
+                let profile = self.sidebar.read(cx).profile.clone();
+                theme::on_skin(&self.connection.id, &profile, &params["payload"], cx);
+            }
             ClientEvent::Global(params)
                 if matches!(
                     params["type"].as_str(),
@@ -633,6 +644,7 @@ impl Workspace {
         Env::edit(cx, |prefs| {
             prefs.last_profile.insert(id, picked);
         });
+        theme::go(Some(Place { connection: self.connection.id.clone(), profile: profile.clone() }), cx);
         self.server.update(cx, |server, cx| server.load_profile(&profile, false, cx));
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_profile(profile, window, cx));
         true
@@ -652,10 +664,8 @@ impl Workspace {
             window.close_all_dialogs(cx);
             let _ = this.update(cx, |_, cx| cx.emit(WorkspaceEvent::Switch(id)));
         };
-        let settings = cx.new(|_| Settings::new(store, current, server, switch));
-        window.open_dialog(cx, move |dialog, _, _| {
-            dialog.title(ui::heading(t("set.title"))).w(px(600.)).child(settings.clone())
-        });
+        let settings = cx.new(|cx| Settings::new(store, current, server, switch, window, cx));
+        settings::open(settings, window, cx);
     }
 
     // ---- notifications ----
@@ -903,7 +913,9 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .when(open, |d| d.child(div().flex_none().w(px(width)).h_full().child(self.sidebar.clone())))
+                    .when(open, |d| {
+                        d.child(div().flex_none().w(px(width)).h_full().bg(tk.sidebar).child(self.sidebar.clone()))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -941,6 +953,12 @@ fn home(profiles: &[Profile], current: &str) -> Option<String> {
         return None;
     }
     profiles.iter().find(|profile| profile.is_default).or(profiles.first()).map(|profile| profile.name.clone())
+}
+
+/// The profile that was open last.
+pub fn last_place(connection: &Connection, prefs: &Prefs) -> Place {
+    let profile = prefs.last_profile.get(&connection.id).cloned().unwrap_or_else(|| "default".into());
+    Place { connection: connection.id.clone(), profile }
 }
 
 fn chat_slot(connection: &str, profile: &str) -> String {

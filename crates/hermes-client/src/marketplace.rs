@@ -77,6 +77,8 @@ pub async fn fetch(rt: &Handle, id: &str) -> Result<Package> {
         let package = files.into_iter().flatten().find(|file| file["assetType"] == PACKAGE);
         let address = package.and_then(|file| file["source"].as_str()).ok_or_else(|| missing(&id))?;
         let bytes = body(client()?.get(address), MAX_PACKAGE).await?;
+        // As the search spells it. The Marketplace also finds an id in other letters.
+        let id = id_of(extension).unwrap_or(id);
         let name = short(&extension["displayName"]).unwrap_or_else(|| id.clone());
         // Unpacking takes a moment.
         let themes = tokio::task::spawn_blocking(move || themes_in(&bytes)).await.map_err(|_| Error::Cancelled)?;
@@ -130,19 +132,24 @@ async fn body(request: RequestBuilder, limit: usize) -> Result<Vec<u8>> {
 fn found(answer: &Value) -> Vec<Found> {
     let extensions = answer["results"][0]["extensions"].as_array();
     let found = extensions.into_iter().flatten().filter(|extension| !has_icons(extension)).filter_map(|extension| {
-        let publisher = extension["publisher"]["publisherName"].as_str()?;
-        let id = format!("{publisher}.{}", extension["extensionName"].as_str()?);
+        let id = id_of(extension)?;
         let mut counts = extension["statistics"].as_array().into_iter().flatten();
         let installs =
             counts.find(|count| count["statisticName"] == "install").and_then(|count| count["value"].as_f64());
-        is_id(&id).then(|| Found {
+        let publisher = &extension["publisher"];
+        Some(Found {
             name: short(&extension["displayName"]).unwrap_or_else(|| id.clone()),
-            publisher: short(&extension["publisher"]["displayName"]).unwrap_or_else(|| publisher.to_owned()),
+            publisher: short(&publisher["displayName"]).or_else(|| short(&publisher["publisherName"]))?,
             installs: installs.unwrap_or_default() as u64,
             id,
         })
     });
     found.take(MAX_FOUND).collect()
+}
+
+fn id_of(extension: &Value) -> Option<String> {
+    let publisher = extension["publisher"]["publisherName"].as_str()?;
+    Some(format!("{publisher}.{}", extension["extensionName"].as_str()?)).filter(|id| is_id(id))
 }
 
 fn short(text: &Value) -> Option<String> {

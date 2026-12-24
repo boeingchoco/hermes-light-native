@@ -160,6 +160,11 @@ pub fn quiet_button(id: impl Into<ElementId>, cx: &App) -> Button {
         .small()
 }
 
+/// A text button with a frame, for places where nothing else shows that it is one.
+pub fn framed_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    quiet_button(id, cx).border_1().border_color(Tokens::get(cx).line_field)
+}
+
 pub fn dot(color: Hsla) -> Div {
     div().flex_none().size(px(6.)).rounded_full().bg(color)
 }
