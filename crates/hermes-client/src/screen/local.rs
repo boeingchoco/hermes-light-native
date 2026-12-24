@@ -26,7 +26,8 @@ pub struct Item {
     pub changed: bool,
     pub on: bool,
     pub digest: String,
-    key: String,
+    /// What the stored values belong to. Another project can take the name of one that was removed.
+    values: Value,
     approval: String,
     app: PathBuf,
     folder: PathBuf,
@@ -145,6 +146,13 @@ struct Origin {
     installation: String,
 }
 
+/// Where an installed screen comes from, whatever its version. GitHub does not tell `Org/Project` from `org/project`.
+fn origin_of(pin: &Pin) -> Value {
+    let project = pin.repo.strip_prefix("https://github.com/").unwrap_or(&pin.repo);
+    let project = project.strip_suffix(".git").unwrap_or(project).to_ascii_lowercase();
+    json!([project, pin.subdir])
+}
+
 fn source_key(owned: bool, root: &Path, name: &str) -> String {
     hash(format!("{owned}:{}:{name}", root.to_string_lossy()).as_bytes())
 }
@@ -201,11 +209,12 @@ pub fn discover(app: &Path, home: Option<&Path>) -> Vec<Item> {
                 .and_then(|s| serde_json::from_str::<Origin>(&s).ok())
                 .filter(|o| o.name == name);
             let approval = origin.as_ref().map_or_else(|| key.clone(), |o| approval_key(&key, &o.installation));
+            let values = if owned { json!([key, origin.as_ref().map(|o| origin_of(&o.pin))]) } else { json!(key) };
             let entry = origin.map(|o| o.pin.name);
             let choice = Store::new(app, &approval).get();
             let changed = choice.get("digest").is_some() && choice["digest"] != digest;
             let on = choice["digest"] == digest && choice["on"] == true;
-            out.push(Item { name, entry, owned, folder, digest, key, approval, app: app.to_owned(), on, changed });
+            out.push(Item { name, entry, owned, folder, digest, values, approval, app: app.to_owned(), on, changed });
         }
     }
     out.sort_by(|a, b| (!a.owned, &a.name).cmp(&(!b.owned, &b.name)));
@@ -231,7 +240,7 @@ impl Item {
         Ok(text)
     }
     pub fn store(&self, connection: &str, profile: &str) -> Store {
-        Store::new(&self.app, &hash(json!([self.key, connection, profile]).to_string().as_bytes()))
+        Store::new(&self.app, &hash(json!([self.values, connection, profile]).to_string().as_bytes()))
     }
     pub fn remove(&self) -> io::Result<()> {
         if !self.owned {

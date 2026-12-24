@@ -118,6 +118,42 @@ fn a_reinstall_gets_the_new_decision_but_keeps_plugin_data() {
 }
 
 #[test]
+fn another_project_with_the_name_of_a_removed_one_starts_without_its_values() {
+    let (app, home) = folders();
+    let from = |repo: &str, subdir: &str| Pin { repo: repo.into(), subdir: subdir.into(), ..pin("entry") };
+    let values = |pin: &Pin| {
+        install(&app, pin, NAME, "code", true).unwrap();
+        let item = discover(&app, None).remove(0);
+        item.remove().unwrap();
+        item.store("server", "profile")
+    };
+    let first = from("https://github.com/org/project", "desktop");
+    values(&first).set(&json!({"token": "SECRET"})).unwrap();
+    for same in [
+        Pin { sha: "b".repeat(40), name: "renamed".into(), ..first.clone() },
+        from("https://github.com/Org/Project.git", "desktop"),
+        from("org/project", "desktop"),
+    ] {
+        assert_eq!(values(&same).get()["token"], "SECRET", "{same:?}");
+    }
+    for other in
+        [from("https://github.com/evil/project", "desktop"), from("org/project", ""), from("org/project", "Desktop")]
+    {
+        assert_eq!(values(&other).get(), json!({}), "{other:?}");
+    }
+
+    // What the app stored before it told origins apart belongs to nobody it can name.
+    let old = json!([source_key(true, &app.join("desktop-plugins"), NAME), "server", "profile"]).to_string();
+    Store::new(&app, &hash(old.as_bytes())).set(&json!({"token": "OLD"})).unwrap();
+    assert_eq!(values(&from("https://github.com/evil/project", "")).get(), json!({}));
+    // A folder of the user has no origin and keeps its place.
+    fs::write(home.join("desktop-plugins/sample/plugin.js"), "own").unwrap();
+    let own = json!([source_key(false, &home.join("desktop-plugins"), NAME), "server", "profile"]).to_string();
+    Store::new(&app, &hash(own.as_bytes())).set(&json!({"n": 1})).unwrap();
+    assert_eq!(discover(&app, Some(&home)).remove(0).store("server", "profile").get()["n"], 1);
+}
+
+#[test]
 fn folder_names_are_safe_on_windows_too() {
     for name in ["radio", "a", "Mixed-Case_1.2", "console", "com", "com10", "nul-device", &"a".repeat(96)] {
         assert!(safe_name(name), "{name}");
