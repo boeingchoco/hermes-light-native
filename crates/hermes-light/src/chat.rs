@@ -1088,7 +1088,7 @@ impl Chat {
         // During a load the server may be a turn ahead of the screen, so nothing is aimed at "the" turn.
         let aim = self.running() && !queue && !waiting && !self.loading;
         if aim && files.is_empty() && self.busy_mode != "queue" {
-            self.correct(text, window, cx);
+            self.correct(text, self.busy_mode == "steer", window, cx);
             return;
         }
         let mode = match self.running() {
@@ -1289,9 +1289,9 @@ impl Chat {
     }
 
     /// Text typed while an answer runs changes that answer.
-    fn correct(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn correct(&mut self, text: String, steer: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.key.clone() else { return };
-        let (client, steer) = (self.client(cx), self.busy_mode == "steer");
+        let client = self.client(cx);
         cx.spawn_in(window, async move |this, cx| {
             let result = if steer { client.steer(&key, &text).await } else { client.redirect(&key, &text).await };
             let _ = this.update_in(cx, |this, window, cx| match result {
@@ -1377,7 +1377,8 @@ impl Chat {
                 let mode = if self.running() { Mode::Queue } else { Mode::Now };
                 self.send(Outgoing::text(rest, mode), window, cx);
             }
-            "/steer" if !rest.is_empty() && self.running() => self.correct(rest, window, cx),
+            // Whatever Enter does during an answer: this command says it.
+            "/steer" if !rest.is_empty() && self.running() => self.correct(rest, true, window, cx),
             _ => self.run_slash(trimmed.to_owned(), 0, window, cx),
         }
         self.save_draft(cx);
