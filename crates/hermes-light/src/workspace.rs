@@ -993,6 +993,7 @@ impl Workspace {
         let chat = self.active.read(cx);
         let info = chat.transcript.info();
         crate::plugin_screens::Front {
+            profile: chat.profile.clone(),
             session: chat.key.as_ref().map(|key| key.id.clone()),
             busy: chat.running(),
             waiting: !chat.transcript.prompts().is_empty(),

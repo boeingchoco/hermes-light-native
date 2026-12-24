@@ -144,8 +144,8 @@ pub struct Screens {
     server: Entity<Server>,
     profile: String,
     front: Front,
-    /// The newest look and state, which a plugin is launched with.
-    seen: (Value, Value),
+    /// The newest look of the window, which a plugin is launched with.
+    seen: Value,
     loading: Option<Task<()>>,
     failed: bool,
     unsaved: Arc<values::Unsaved>,
@@ -274,18 +274,18 @@ impl Screens {
     }
 
     fn start(&mut self, i: usize, cx: &mut Context<Self>) {
-        let row = &mut self.rows[i];
-        let item = row.item.clone();
-        if row.duplicate || !item.on {
+        let item = self.rows[i].item.clone();
+        if self.rows[i].duplicate || !item.on {
             return;
         }
+        let (view, state) = (self.seen.clone(), self.facts(cx));
+        let row = &mut self.rows[i];
         self.next += 1;
         row.generation = self.next;
         row.stopped = false;
         row.missing.clear();
         row.errors.clear();
-        row.told = self.seen.clone();
-        let (view, state) = self.seen.clone();
+        row.told = (view.clone(), state.clone());
         let store = item.store(&self.server.read(cx).id, &self.profile);
         row.store = Some(store.clone());
         row.unsaved = false;

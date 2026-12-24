@@ -10,6 +10,8 @@ const LONG: usize = 200;
 /// The chat in front, as far as a plugin may know of it.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct Front {
+    /// The agent whose chat it is.
+    pub profile: String,
     pub session: Option<String>,
     pub busy: bool,
     pub waiting: bool,
@@ -59,40 +61,47 @@ impl Screens {
         })
     }
 
-    fn facts(&self, cx: &App) -> Value {
-        let front = &self.front;
-        let connection = &self.server.read(cx).id;
-        let owner = front.session.is_some().then(|| json!({"connectionId": connection, "profile": self.profile}));
-        let usage = front.usage.as_ref().map(|usage| {
-            json!({
-                "context_used": usage.context_used, "context_max": usage.context_max, "input": usage.input,
-                "output": usage.output, "total": usage.input + usage.output, "cost_usd": usage.cost_usd,
-                "context_percent": (usage.context_used * 100).checked_div(usage.context_max),
-            })
-        });
-        json!({
-            "gateway": gateway(self.server.read(cx)), "profile": self.profile, "gatewayProfile": self.profile,
-            "connectionId": connection, "activeSessionId": front.session, "focusedSessionId": front.session,
-            "focusedStoredSessionId": front.session, "focusedSessionOwner": owner,
-            "focusedSessionProfile": front.session.is_some().then_some(&self.profile), "busy": front.busy,
-            "awaitingResponse": front.waiting, "model": front.model, "cwd": front.cwd, "focusedUsage": usage,
-        })
+    pub(super) fn facts(&self, cx: &App) -> Value {
+        let server = self.server.read(cx);
+        facts(&self.front, gateway(server), &server.id, &self.profile)
     }
 
     /// Called with every frame of the window. Sends what changed since the last one.
     pub(crate) fn sync(&mut self, front: Front, window: &Window, cx: &mut Context<Self>) {
         self.front = front;
-        if self.rows.is_empty() && !self.seen.0.is_null() {
+        if self.rows.is_empty() && !self.seen.is_null() {
             return;
         }
         let (look, facts) = (self.look(window, cx), self.facts(cx));
-        self.seen = (look.clone(), facts.clone());
+        self.seen = look.clone();
         for row in self.rows.iter_mut().filter(|row| row.worker.is_some()) {
             let mut told = std::mem::take(&mut row.told);
             row.behind = !news(&mut told, &look, &facts, |event| row.offer(event));
             row.told = told;
         }
     }
+}
+
+/// What `host.state` shows. The chat in front counts only for a plugin of the same agent: after a change of the agent
+/// the plugins of the new one start before the window has its chat.
+fn facts(front: &Front, gateway: &str, connection: &str, profile: &str) -> Value {
+    let none = Front::default();
+    let front = if front.profile == profile { front } else { &none };
+    let owner = front.session.is_some().then(|| json!({"connectionId": connection, "profile": profile}));
+    let usage = front.usage.as_ref().map(|usage| {
+        json!({
+            "context_used": usage.context_used, "context_max": usage.context_max, "input": usage.input,
+            "output": usage.output, "total": usage.input + usage.output, "cost_usd": usage.cost_usd,
+            "context_percent": (usage.context_used * 100).checked_div(usage.context_max),
+        })
+    });
+    json!({
+        "gateway": gateway, "profile": profile, "gatewayProfile": profile, "connectionId": connection,
+        "activeSessionId": front.session, "focusedSessionId": front.session, "focusedStoredSessionId": front.session,
+        "focusedSessionOwner": owner, "focusedSessionProfile": front.session.is_some().then_some(profile),
+        "busy": front.busy, "awaitingResponse": front.waiting, "model": front.model, "cwd": front.cwd,
+        "focusedUsage": usage,
+    })
 }
 
 /// A text that is not longer than a name.
@@ -132,6 +141,25 @@ mod tests {
         assert_eq!(changes(&old, &old), None);
         assert_eq!(changes(&old, &json!({"a": 2, "b": [1, 2], "c": null, "d": 0.5})), Some(json!({"a": 2, "d": 0.5})));
         assert_eq!(changes(&Value::Null, &old), Some(old));
+    }
+
+    #[test]
+    fn the_chat_of_one_agent_is_nothing_for_another() {
+        let front = Front {
+            profile: "home".into(),
+            session: Some("SECRET".into()),
+            busy: true,
+            waiting: true,
+            model: Some("SECRET".into()),
+            cwd: Some("/SECRET".into()),
+            usage: Some(Default::default()),
+        };
+        let own = facts(&front, "open", "server", "home");
+        assert_eq!((&own["activeSessionId"], &own["busy"]), (&json!("SECRET"), &json!(true)));
+        let other = facts(&front, "open", "server", "work");
+        assert_eq!(other, facts(&Front::default(), "open", "server", "work"));
+        assert!(!other.to_string().contains("SECRET"), "{other}");
+        assert_eq!((&other["profile"], &other["busy"], &other["cwd"]), (&json!("work"), &json!(false), &Value::Null));
     }
 
     #[test]
