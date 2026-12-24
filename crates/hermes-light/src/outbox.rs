@@ -103,7 +103,8 @@ impl Outgoing {
         let id = uuid::Uuid::new_v4().to_string();
         let message = Message { id, text, display, stored, lost, ..Message::default() };
         let failed = self.failed.unwrap_or_else(|| t("thread.send_failed").into());
-        Self { message, failed: Some(failed), ..self }
+        // The files go up again: the place of the first upload can depend on the folder of the old chat.
+        Self { message, files: self.files, failed: Some(failed), ..Self::default() }
     }
 
     pub async fn upload(&self, client: &Client, key: &SessionKey) -> Result<Vec<Attachment>, Error> {
@@ -272,6 +273,13 @@ mod tests {
         message.message.stored = vec![chip.clone()];
         message.message.lost = vec!["big.zip".into()];
         message.files = vec![file("local.txt")];
+        let done = Attachment {
+            name: "local.txt".into(),
+            mime: "text/plain".into(),
+            image: false,
+            reference: "@file:attachments/local.txt".into(),
+        };
+        message.uploaded.lock().unwrap().insert(0, done);
 
         let moved = message.clone().moved();
         assert_ne!(moved.message.id, message.message.id, "the old name belongs to the old chat");
@@ -279,6 +287,7 @@ mod tests {
         assert_eq!((moved.message.stored, moved.message.lost), (vec![chip], vec!["big.zip".to_owned()]));
         assert_eq!((moved.message.interrupts, moved.message.goal), (None, None));
         assert_eq!((moved.files.len(), moved.failed.is_some()), (1, true));
+        assert!(moved.uploaded.lock().unwrap().is_empty(), "the new chat may have another folder");
     }
 
     #[test]
