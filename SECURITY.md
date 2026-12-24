@@ -29,5 +29,6 @@ size limited and otherwise passed on as they are, with whatever the backend puts
 an installation names that backend when its name differs from the catalogue entry.
 
 A plugin can edit a draft after a click. It cannot read the draft. Sending a proposed message needs confirmation
-each time. Empty views can see the session ID. Opening a transcript card shares its directive, including any
+each time, and a text with invisible characters or large gaps is refused. A plugin opens a page or a sheet only when
+you click or press its key, and never above the page where you switch it off. Empty views can see the session ID. Opening a transcript card shares its directive, including any
 attributes, and the current session ID with the named plugin. Check the visible text before opening it.

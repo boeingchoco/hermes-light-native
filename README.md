@@ -55,7 +55,8 @@ It installs beside the official desktop app and shares nothing with it.
 
 ## Desktop plugin screens
 
-Plugins (Ctrl+Shift+P) lists local screens. Settings → Plugins shows their settings. The app reads `<HERMES_HOME>/desktop-plugins/<name>/plugin.js` from this computer.
+Plugins (Ctrl+Shift+P) lists local screens. Settings → Plugins shows their settings. The app reads
+`desktop-plugins/<name>/plugin.js` in the data folder of the full desktop app on this computer (`%LOCALAPPDATA%\hermes` or your `HERMES_HOME`).
 A screen found there starts off. Changed code needs your permission again. Run only plugins you trust.
 A separate process protects the window from a stuck plugin. It has no operating system sandbox.
 

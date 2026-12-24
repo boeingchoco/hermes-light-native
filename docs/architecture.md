@@ -131,8 +131,10 @@ client run them on Windows too. It discovers the app's own `desktop-plugins` bef
 That lies in the data folder `store::desktop_home` finds: `HERMES_HOME` without a profile, else `%LOCALAPPDATA%\hermes`
 on Windows and `~/.hermes` elsewhere. A duplicate stays inactive. Settings remembers the source, folder name and SHA-256.
 Discovery reads bytes without evaluating them. Before starting a worker the app reads the source again and checks
-the digest. Switching profiles drops the workers. JSON storage is limited to 128 KiB per plugin, connection and
-profile under `plugin-data`. Plugin code cannot pick a filename. Settings and accessory views use the same React
+the digest. Switching profiles drops the workers. JSON storage is limited to 128 KiB (bytes of UTF-8) per plugin,
+connection and profile under `plugin-data`. The window's thread only keeps the newest values; `plugin_screens/values.rs`
+writes them beside it, at most twice a second, and once more when the app ends. When that fails the plugin goes on and
+its row says so. Plugin code cannot pick a filename. Settings and accessory views use the same React
 tree. Native fields belong to the window, keyed by worker and node.
 
 A child can request JSON below its own plugin path. The client builds the path from checked segments, supplies
@@ -143,12 +145,21 @@ The parent checks a recent click on the matching pipe before clipboard writes an
 shows the browser address. Notifications stay in the window. Worker generations fence asynchronous results.
 
 The window keeps routes separate from the active chat. Panes, workspaces and popovers share a closable sheet.
+A plugin gets the centre or the sheet only with a frame that answers a click of the user or within a second after one of
+its key bindings (`policy::place`). Anything else is refused and the plugin is told that its page is closed. While it
+has the place, it may change what it shows there. The page about plugins lies above every route, so a plugin can always
+be switched off. A route covers the chat: a turn that ends below it stays unread, questions become notifications, and a
+bar above the route leads back to a chat that waits for an answer.
 Ctrl+Shift+J searches commands. Plugins may use Ctrl+Alt+letter outside composition. Theme contributions go
 through the same registry as other themes and are removed when a worker stops.
 
 The two composer strips share the same worker. Draft reads always return null. A write requires a fresh click,
 a matching visible editor and no active input composition. Submit returns a promise for the native decision.
-The window rechecks the worker and chat before sending exactly the displayed text. It takes no local attachments,
+The window rechecks the worker and chat before sending exactly the displayed text. A text for the draft or for sending
+is refused when the user would not see all of it (`policy::all_visible`): characters that Unicode calls default ignorable
+or format characters, joiners and variation selectors outside an emoji, more than four empty lines in a row or a gap of
+more than 80 columns. That also refuses the zero-width characters that Persian and some Indian scripts use. The window
+says when it refuses one. It takes no local attachments,
 never interprets a slash command and queues behind a running turn.
 
 The chat offers a contribution for an empty transcript (the fresh draft uses the address `new`).
@@ -159,7 +170,9 @@ Parsing skips fenced blocks and lines containing backticks, and caps bodies at 2
 
 The native renderer reconstructs SVG from basic geometry, numeric coordinates, bounded path data and flat
 paint values. Current colour follows the active theme. No plugin XML or external references reach the SVG
-loader. A frame may show at most twelve pictures.
+loader. A frame may show at most twelve pictures. They are decoded beside the window's thread, one at a time per element.
+GPUI keeps every picture until it is told to drop it, so each row owns its decoded pictures and drops them when they
+change, when their element leaves the tree and when the plugin stops.
 
 An image must be an embedded PNG or JPEG. Its media type must match its bytes. The app checks the encoded
 length (128 KiB), dimensions (1024 per axis) and pixel count (262144) before handing it to GPUI.

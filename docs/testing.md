@@ -47,7 +47,7 @@ start, install over it, remove. It keeps a picture of the window as an artifact.
 What a server cannot show is in [windows-checklist.md](windows-checklist.md).
 
 The workspace tests also check the committed plugin bundle, module restrictions, tree and pipe limits, and a real
-child with an endless promise chain. Normal builds need no npm. To change the bundle, run `npm ci --ignore-scripts`
+child with an endless promise chain. `tests/places.rs` rescans with twelve running plugins. Normal builds need no npm. To change the bundle, run `npm ci --ignore-scripts`
 and `./rebuild.sh` in `crates/hermes-plugin-host/js`. Commit the sources, lock, notices, bundle and digest together.
 
 For an isolated window, point `HERMES_HOME` and `HERMES_LIGHT_DATA` at two new folders. Copy the unchanged examples
@@ -63,6 +63,10 @@ Choose Board Ocean in Settings. Turn off Board and check that its theme, sidebar
 
 Enable the Writer fixture. Click Draft, then Insert. Check the two paragraphs. Request send must show only
 “Only this text”. Cancel and check the editor again. Neither paragraph should be lost or sent.
+
+While a page of Board covers a chat, let the mock model ask for an approval (`CALL(terminal)[{"command":"rm -rf /tmp/x"}]`,
+gateway started with `manual`). A bar above the page leads to the question. Ctrl+Shift+P shows the Plugins page above
+the page of Board.
 
 With Reader enabled, a fresh draft should show New notebook. For a directive test use a throwaway mock
 reply containing `::note{title="Check the charts"}`. The text stays in the answer. Click the Reader

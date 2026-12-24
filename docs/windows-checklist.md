@@ -59,5 +59,8 @@ To go through by hand on a real PC before a release. CI covers installing, start
 - [ ] With the Board fixture enabled, try Ctrl+Alt+D during Korean composition and again after committing the text.
       Only the second press opens Details. Check that closing the sheet returns to the same chat.
 - [ ] Without `HERMES_HOME`, plugins in `%LOCALAPPDATA%\hermes\desktop-plugins` of the full app are listed, switched off.
+- [ ] With twelve plugins on, press Rescan screens three times. All twelve run again within a few seconds.
+- [ ] Leave the Chart fixture and a plugin with a live chart open for ten minutes. The memory of the app does not grow.
+- [ ] Store something in a plugin and close the window at once. After a new start it is still there.
 - [ ] Review a catalogue screen, then cancel. Check that no files appeared under desktop-plugins. Accept once,
-      restart and remove it. The gateway installation is unaffected.
+      restart and remove it. For an entry whose file has another id the question names it. The gateway installation is unaffected.
