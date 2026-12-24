@@ -875,6 +875,10 @@ impl Driver {
 
     fn resumed(&mut self, key: &SessionKey, round: u64, result: Result<Value>) {
         let id = key.id.as_str();
+        // Nobody waits for it any more. A chat that is open under the new id must not notice.
+        if self.is_current(id, round) && self.sessions[id].is_abandoned() {
+            self.close(id);
+        }
         if !self.is_current(id, round) {
             // Closed before the server answered: only now there is a subscription to end.
             if let Ok(snapshot) = result {
@@ -893,16 +897,10 @@ impl Driver {
             self.rename(id, &tip);
         }
         self.shared.raise_generation(&tip, snapshot["execution_generation"].as_i64());
-        let Some(session) = self.sessions.get_mut(&tip) else {
+        let Some(Session { cursor, subscription: held_by, sync: Some(sync), .. }) = self.sessions.get_mut(&tip) else {
             return;
         };
-        session.subscription = subscription(&snapshot);
-        if session.is_abandoned() {
-            return self.close(&tip);
-        }
-        let Session { cursor, sync: Some(sync), .. } = session else {
-            return;
-        };
+        *held_by = subscription(&snapshot);
         let server = position(&snapshot);
         let running = snapshot["running"] == true;
         let behind = server.seq > cursor.seq;
@@ -1103,7 +1101,9 @@ impl Driver {
         };
         let sync = session.sync.get_or_insert_default();
         sync.rebuild = true;
-        sync.old_id = Some(id.to_owned());
+        if session.known {
+            sync.old_id.get_or_insert_with(|| id.to_owned());
+        }
         if let Some(other) = self.sessions.remove(tip) {
             session.known |= other.known;
             let other = other.sync.unwrap_or_default();
