@@ -212,10 +212,17 @@ fn a_late_theme_does_not_replace_a_later_choice() {
     state.install(&mut saved, theme("first"), &first);
     assert_eq!(look(&state, &saved), "vsc-first");
 
+    let ground = Rgb([1; 3]);
+    let mut namesake = theme("first");
+    namesake.light.background = ground;
+    let wish = state.wish(here());
+    state.install(&mut saved, namesake, &wish);
+    assert_eq!(look(&state, &saved), "vsc-first-2", "another theme with that name");
+
     let late = state.wish(here());
     state.pick(&mut saved, here().as_ref(), "ember");
     state.install(&mut saved, theme("late"), &late);
-    assert_eq!((look(&state, &saved).as_str(), saved.installed.len()), ("ember", 2), "it is there, but not chosen");
+    assert_eq!((look(&state, &saved).as_str(), saved.installed.len()), ("ember", 3), "it is there, but not chosen");
 
     let (slow, quick) = (state.wish(here()), state.wish(here()));
     state.install(&mut saved, theme("quick"), &quick);
