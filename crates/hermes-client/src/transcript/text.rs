@@ -102,6 +102,20 @@ pub(super) fn error(message: &str, meta: &Value) -> RowKind {
     })
 }
 
+/// What the subagents answered, without the words the server puts before it for the model. The mark says how
+/// a task ended. Text of an unknown form is shown whole.
+fn delegation_result(body: &str) -> &str {
+    const HEADS: [(&str, &str); 5] = [
+        ("--- ✓ TASK ", ") ---\n"),
+        ("--- ✗ TASK ", ") ---\n"),
+        ("--- ⚠ TASK ", ") ---\n"),
+        ("--- RESULT ---", "\n"),
+        ("--- ERROR ---", "\n"),
+    ];
+    let first = HEADS.iter().filter_map(|(head, end)| Some((body.find(head)?, end))).min();
+    first.and_then(|(at, end)| body[at..].split_once(*end)).map_or(body, |(_, result)| result)
+}
+
 pub(super) fn notice(kind: &str, body: &str, meta: &Value) -> Option<RowKind> {
     let default = match kind {
         "failed_turn" => return Some(error(body, meta)),
@@ -116,11 +130,7 @@ pub(super) fn notice(kind: &str, body: &str, meta: &Value) -> Option<RowKind> {
     };
     let title = field(meta, "display_text").unwrap_or(default);
     let body = match kind {
-        "async_delegation_complete" => body
-            .split_once("--- ✓ TASK")
-            .and_then(|(_, task)| task.split_once("---"))
-            .map(|(_, s)| s)
-            .unwrap_or_default(),
+        "async_delegation_complete" => delegation_result(body),
         _ => body,
     }
     .trim();

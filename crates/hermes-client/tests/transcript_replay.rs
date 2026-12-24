@@ -679,6 +679,27 @@ fn several_picks_of_one_question_are_all_shown() {
 }
 
 #[test]
+fn a_subagent_that_failed_shows_what_it_left() {
+    let body = |tail: &str| {
+        let content = format!("[ASYNC DELEGATION BATCH COMPLETE — d1]\nFor the model.\n\n{tail}");
+        let mut s = Shadow::default();
+        let title = json!({"display_text": "Subagent Task Failed"});
+        let row = json!({"id": 1, "role": "user", "display_kind": "async_delegation_complete", "content": content, "display_metadata": title});
+        s.load(vec![row], &Value::Null, &[]);
+        let RowKind::Notice { body, .. } = &s.rows[0].kind else { panic!("{:?}", s.rows) };
+        body.clone().unwrap_or_default()
+    };
+    assert_eq!(body("--- ✓ TASK 1/1: 인사  (status=completed) ---\n안녕"), "안녕");
+    let failed = "--- ✗ TASK 1/2: 조사 --- 둘  (status=failed, 3s) ---\n(failed: 끊김)\nPartial output:\n절반";
+    assert_eq!(body(failed), "(failed: 끊김)\nPartial output:\n절반");
+    let done = "\n\n--- ✓ TASK 2/2: 정리  (status=completed) ---\n끝";
+    assert!(body(&format!("{failed}{done}")).starts_with("(failed: 끊김)"), "the first task must not be left out");
+    assert_eq!(body("--- ⚠ TASK 1/1: 긴 일  (status=completed, TRUNCATED) ---\n중간까지"), "중간까지");
+    assert_eq!(body("--- ERROR ---\nThe batch did not complete"), "The batch did not complete");
+    assert!(body("Task: 조사\nStatus: failed").ends_with("Status: failed"));
+}
+
+#[test]
 fn an_approval_without_a_command_shows_its_description() {
     let mut s = Shadow::default();
     s.apply(&e(
