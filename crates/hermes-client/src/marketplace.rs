@@ -16,9 +16,10 @@ const QUERY: &str = "https://marketplace.visualstudio.com/_apis/public/gallery/e
 const PACKAGE: &str = "Microsoft.VisualStudio.Services.VSIXPackage";
 const MAX_ANSWER: usize = 4 << 20;
 const MAX_PACKAGE: usize = 40 << 20;
-const MAX_FILE: usize = 4 << 20;
+/// The largest theme file that is read. These limits are those of the desktop app.
+pub const MAX_FILE: usize = 16 << 20;
 const MAX_FILES: usize = 64;
-const MAX_UNPACKED: usize = 16 << 20;
+const MAX_UNPACKED: usize = 64 << 20;
 const MAX_FOUND: usize = 20;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -174,15 +175,24 @@ fn themes_in(package: &[u8]) -> Option<Vec<String>> {
     let manifest = archive.read("extension/package.json", MAX_FILE)?;
     let mut room = MAX_UNPACKED - manifest.len();
     let manifest: Value = serde_json::from_slice(&manifest).ok()?;
-    let mut themes = Vec::new();
-    // Counts what is tried, not what succeeds: the same bad file can be listed a thousand times.
-    let listed = manifest["contributes"]["themes"].as_array().into_iter().flatten().take(MAX_FILES);
+    let listed = manifest["contributes"]["themes"].as_array().into_iter().flatten();
+    let mut paths: Vec<String> = Vec::new();
     for path in listed.filter_map(|theme| theme["path"].as_str()) {
-        let path = path.strip_prefix("./").unwrap_or(path).trim_start_matches('/');
+        let path = format!("extension/{}", path.strip_prefix("./").unwrap_or(path).trim_start_matches('/'));
+        if paths.len() < MAX_FILES && archive.has(&path) && !paths.contains(&path) {
+            paths.push(path);
+        }
+    }
+    let mut themes = Vec::new();
+    for path in paths {
         let limit = MAX_FILE.min(room);
-        let content = archive.read(&format!("extension/{path}"), limit);
-        room -= content.as_ref().map_or(0, Vec::len);
+        let content = archive.read(&path, limit);
+        // Nobody knows how much work a damaged file was.
+        room -= content.as_ref().map_or(limit, Vec::len);
         themes.extend(content.and_then(|content| String::from_utf8(content).ok()));
+        if room == 0 {
+            break;
+        }
     }
     Some(themes)
 }
@@ -190,7 +200,7 @@ fn themes_in(package: &[u8]) -> Option<Vec<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::zip::tests::pack;
+    use crate::zip::tests::{lie_about_size, pack};
 
     fn manifest(paths: &[&str]) -> Vec<u8> {
         let themes: Vec<_> = paths.iter().map(|path| json!({"label": "x", "uiTheme": "vs", "path": path})).collect();
@@ -223,13 +233,42 @@ mod tests {
         ]);
         assert_eq!(themes_in(&zip).unwrap(), ["B"]);
 
+        let names: Vec<String> = (0..500).map(|n| format!("{n}.json")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        // Every name leads to a file with this content.
+        let extension = |names: &[&str], content: &[u8]| {
+            let paths: Vec<String> = names.iter().map(|name| format!("extension/{name}")).collect();
+            let manifest = manifest(names);
+            let mut files = vec![("extension/package.json", &manifest[..], 8)];
+            files.extend(paths.iter().map(|path| (path.as_str(), content, 8)));
+            pack(&files)
+        };
         let full = vec![b' '; MAX_FILE];
-        let zip = pack(&[("extension/package.json", &manifest(&["a.json"; 20]), 8), ("extension/a.json", &full, 8)]);
-        let total: usize = themes_in(&zip).unwrap().iter().map(String::len).sum();
-        assert!((MAX_FILE..=MAX_UNPACKED).contains(&total), "{total}");
+        let total: usize = themes_in(&extension(&names[..10], &full)).unwrap().iter().map(String::len).sum();
+        assert!((MAX_UNPACKED - MAX_FILE..=MAX_UNPACKED).contains(&total), "{total}");
+        assert_eq!(themes_in(&extension(&names, b"{}")).unwrap().len(), MAX_FILES);
+        assert_eq!(themes_in(&extension(&["a.json"; 500], b"{}")).unwrap().len(), 1, "one file, read once");
+    }
 
-        let zip = pack(&[("extension/package.json", &manifest(&["a.json"; 500]), 8), ("extension/a.json", b"{}", 0)]);
-        assert_eq!(themes_in(&zip).unwrap().len(), MAX_FILES);
+    /// Work that ends in an error is work too.
+    #[test]
+    fn damaged_files_use_up_the_room() {
+        let paths: Vec<String> = (0..20).map(|n| format!("{n}.json")).collect();
+        let names: Vec<&str> = paths.iter().map(String::as_str).chain(["good.json"]).collect();
+        let manifest = manifest(&names);
+        let paths: Vec<String> = paths.iter().map(|path| format!("extension/{path}")).collect();
+        let mut files = vec![("extension/package.json", &manifest[..], 8)];
+        files.extend(paths.iter().map(|path| (path.as_str(), &b"0123456789"[..], 0)));
+        files.push(("extension/good.json", b"good", 0));
+        let mut zip = pack(&files);
+        for path in &paths[..2] {
+            lie_about_size(&mut zip, path, 3);
+        }
+        assert_eq!(themes_in(&zip).unwrap().last().unwrap(), "good");
+        for path in &paths[2..] {
+            lie_about_size(&mut zip, path, 3);
+        }
+        assert_eq!(themes_in(&zip).unwrap(), Vec::<String>::new());
     }
 
     #[test]
