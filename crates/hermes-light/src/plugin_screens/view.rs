@@ -81,24 +81,23 @@ impl Screens {
         let (look, facts) = (self.look(window, cx), self.facts(cx));
         self.seen = (look.clone(), facts.clone());
         for row in self.rows.iter_mut().filter(|row| row.worker.is_some()) {
-            for event in news(&mut row.told, &look, &facts) {
-                row.send(event);
-            }
+            let mut told = std::mem::take(&mut row.told);
+            row.behind = !news(&mut told, &look, &facts, |event| row.offer(event));
+            row.told = told;
         }
     }
 }
 
-/// What a plugin has not heard yet. `told` starts with what it was launched with, so a change that came while its
-/// process was still starting is told with the first frame after it.
-fn news(told: &mut (Value, Value), look: &Value, facts: &Value) -> Vec<Event> {
-    let mut all = Vec::new();
+/// Tells a plugin what it has not heard yet, and whether it now knows everything. `told` starts with what it was launched
+/// with, so a change that came while its process was still starting is told with the first frame after it. A change that
+/// `offer` does not take stays news.
+fn news(told: &mut (Value, Value), look: &Value, facts: &Value, mut offer: impl FnMut(Event) -> bool) -> bool {
+    let mut all = true;
     if let Some(value) = changes(&told.0, look) {
-        all.push(Event::View { value });
-        told.0.clone_from(look);
+        if offer(Event::View { value }) { told.0.clone_from(look) } else { all = false }
     }
     if let Some(value) = changes(&told.1, facts) {
-        all.push(Event::State { value });
-        told.1.clone_from(facts);
+        if offer(Event::State { value }) { told.1.clone_from(facts) } else { all = false }
     }
     all
 }
@@ -129,10 +128,19 @@ mod tests {
         let launched = json!({"gateway": "connecting", "profile": "default"});
         let mut told = (look.clone(), launched);
         let now = json!({"gateway": "open", "profile": "default"});
-        let first = news(&mut told, &look, &now);
-        assert!(matches!(&first[..], [Event::State { value }] if *value == json!({"gateway": "open"})), "{first:?}");
-        assert!(news(&mut told, &look, &now).is_empty());
-        let korean = json!({"language": "ko"});
-        assert!(matches!(&news(&mut told, &korean, &now)[..], [Event::View { .. }]));
+        let mut tell = |look: &Value, facts: &Value, room: bool| {
+            let mut events = Vec::new();
+            let all = news(&mut told, look, facts, |event| {
+                events.push(serde_json::to_value(event).unwrap());
+                room
+            });
+            (all, events)
+        };
+        let open = json!({"kind": "state", "value": {"gateway": "open"}});
+        assert_eq!(tell(&look, &now, false), (false, vec![open.clone()]), "no room");
+        assert_eq!(tell(&look, &now, true), (true, vec![open]));
+        assert_eq!(tell(&look, &now, true), (true, vec![]));
+        let korean = json!({"kind": "view", "value": {"language": "ko"}});
+        assert_eq!(tell(&json!({"language": "ko"}), &now, true), (true, vec![korean]));
     }
 }

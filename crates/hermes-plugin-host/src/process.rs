@@ -87,6 +87,7 @@ enum Latest {
 
 struct Pending {
     latest: Option<Latest>,
+    reply: bool,
     bytes: Vec<u8>,
     click: Option<Instant>,
     cause: Cause,
@@ -97,12 +98,27 @@ struct Queue {
     closing: bool,
 }
 
+/// So many events may wait, and as many replies: a plugin has no more requests open at once. The replies have places
+/// of their own, because a promise whose reply is lost never settles.
+const PLACES: usize = 32;
+
+fn encode(event: &impl serde::Serialize) -> io::Result<Vec<u8>> {
+    let bytes = serde_json::to_vec(event)?;
+    if bytes.len() > LIMIT { Err(io::ErrorKind::InvalidInput.into()) } else { Ok(bytes) }
+}
+
+/// Adds newer fields to the changes that still wait.
+fn merge(waiting: &[u8], newer: &Value) -> io::Result<Vec<u8>> {
+    let mut event: Value = serde_json::from_slice(waiting)?;
+    if let (Some(fields), Some(newer)) = (event["value"].as_object_mut(), newer.as_object()) {
+        fields.extend(newer.clone());
+    }
+    encode(&event)
+}
+
 impl Queue {
     fn push(&mut self, event: Event) -> io::Result<()> {
-        let bytes = serde_json::to_vec(&event)?;
-        if bytes.len() > LIMIT {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
+        let bytes = encode(&event)?;
         let latest = match event {
             Event::Change { id, .. } => Some(Latest::Field(id)),
             Event::Size { id, .. } => Some(Latest::Size(id)),
@@ -116,14 +132,19 @@ impl Queue {
             && let Some(last) =
                 self.pending.iter_mut().rev().take_while(|p| p.latest.is_some()).find(|p| p.latest == latest)
         {
-            last.bytes = bytes;
+            last.bytes = match &event {
+                Event::View { value } | Event::State { value } => merge(&last.bytes, value)?,
+                _ => bytes,
+            };
             return Ok(());
         }
-        if self.pending.len() >= 32 {
+        let reply = matches!(event, Event::Reply { .. });
+        if self.pending.iter().filter(|p| p.reply == reply).count() >= PLACES {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         self.pending.push_back(Pending {
             latest,
+            reply,
             bytes,
             click: matches!(event, Event::Click { .. }).then(Instant::now),
             cause: event.cause(),
@@ -211,6 +232,7 @@ impl Worker {
             let _running = running;
             let mut deadline = Some(Instant::now() + START);
             let mut timer = None;
+            let mut ticked = false;
             let (mut click, mut cause) = (None, Cause::Nothing);
             let mut stopping = false;
             loop {
@@ -221,7 +243,9 @@ impl Worker {
                 match message {
                     Ok(Message::Reply(mut frame)) if deadline.is_some() && !stopping => {
                         deadline = None;
-                        timer = frame.next.map(|ms| Instant::now() + Duration::from_millis(ms.max(16) as u64));
+                        // Space repeated ticks apart without postponing an overdue timer on every input.
+                        let minimum = if ticked { 16 } else { 0 };
+                        timer = frame.next.map(|ms| Instant::now() + Duration::from_millis(ms.max(minimum) as u64));
                         (frame.click, frame.cause) = (click.take(), std::mem::take(&mut cause));
                         if !deliver(*frame) {
                             break;
@@ -247,10 +271,21 @@ impl Worker {
                 if deadline.is_some() {
                     continue;
                 }
-                if queue.pending.is_empty() && timer.is_some_and(|t| Instant::now() >= t) {
-                    let _ = queue.push(Event::Tick);
-                }
-                if let Some(input) = queue.pending.pop_front() {
+                // Alternate when both sides stay busy. A timer never inherits the previous gesture.
+                ticked =
+                    !stopping && (!ticked || queue.pending.is_empty()) && timer.is_some_and(|t| Instant::now() >= t);
+                let input = if ticked {
+                    Some(Pending {
+                        latest: None,
+                        reply: false,
+                        bytes: serde_json::to_vec(&Event::Tick).unwrap(),
+                        click: None,
+                        cause: Cause::Nothing,
+                    })
+                } else {
+                    queue.pending.pop_front()
+                };
+                if let Some(input) = input {
                     (click, cause) = (input.click, input.cause);
                     if requests.try_send(input.bytes).is_err() {
                         break;
@@ -294,6 +329,42 @@ pub fn inspect(exe: &Path, source: String) -> Option<Declaration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn waiting_deltas_merge_by_field_until_a_click() {
+        let mut q = Queue::default();
+        q.push(Event::State { value: json!({"gateway":"open","busy":false,"focusedUsage":{"input":3}}) }).unwrap();
+        q.push(Event::View { value: json!({"width":420,"dark":true}) }).unwrap();
+        q.push(Event::State { value: json!({"busy":true,"focusedUsage":null}) }).unwrap();
+        q.push(Event::View { value: json!({"width":640}) }).unwrap();
+        q.push(Event::Click { id: 1, count: 1 }).unwrap();
+        q.push(Event::State { value: json!({"busy":false}) }).unwrap();
+        assert_eq!(q.pending.len(), 4);
+        let value = |i: usize| serde_json::from_slice::<Value>(&q.pending[i].bytes).unwrap()["value"].clone();
+        assert_eq!(value(0), json!({"gateway":"open","busy":true,"focusedUsage":null}));
+        assert_eq!(value(1), json!({"width":640,"dark":true}));
+        assert_eq!(value(3), json!({"busy":false}));
+    }
+
+    #[test]
+    fn measurements_cannot_crowd_out_a_batch_of_replies() {
+        let mut q = Queue::default();
+        for id in 0..32 {
+            q.push(Event::Size { id, value: Size { x: 0., y: 0., width: 1., height: 1. } }).unwrap();
+        }
+        for id in 0..32 {
+            q.push(Event::Reply { id, ok: true, value: id.into() }).unwrap();
+        }
+        let mut seen = Vec::new();
+        while let Some(input) = q.pending.pop_front() {
+            let event: Value = serde_json::from_slice(&input.bytes).unwrap();
+            if event["kind"] == "reply" {
+                seen.push(event["id"].as_u64().unwrap());
+            }
+        }
+        assert_eq!(seen, (0..32).collect::<Vec<_>>());
+    }
 
     #[test]
     fn a_start_waits_for_a_place_but_not_for_ever() {

@@ -434,7 +434,7 @@ function step(text) {
   }
   const n=handles.get(id)
   if(n&&turns[kind]&&(!n.props.disabled||kind==='size')) renderer.flushSyncFromReconciler(()=>attempt(turns[kind],n,event))
-  tick()
+  if(kind==='tick') tick()
 }
 // A text cut inside an emoji leaves half of a character, which no JSON reader takes.
 const wellFormed=json=>json.replace(/\\(?:ud[89a-f][0-9a-f]{2}|[^])/g,part=>part.length>2?'\\ufffd':part)

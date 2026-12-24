@@ -66,6 +66,8 @@ struct Row {
     kept: kept::Kept,
     /// The look of the window and the state of the chat that the plugin knows of.
     told: (Value, Value),
+    /// Some news did not fit into its queue.
+    behind: bool,
     pictures: media::Pictures,
     store: Option<Store>,
     /// Its last values did not get to the disk.
@@ -93,6 +95,7 @@ impl Row {
             page: None,
             kept: Default::default(),
             told: Default::default(),
+            behind: false,
             pictures: Default::default(),
             store: None,
             unsaved: false,
@@ -109,11 +112,16 @@ impl Row {
         self.kept = Default::default();
     }
     fn send(&mut self, event: Event) {
-        if let Some(worker) = &self.worker
-            && worker.send(event).is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe)
-        {
+        self.offer(event);
+    }
+    /// Whether the plugin will get the event. It does not when too much is waiting already, or when it is too large.
+    fn offer(&mut self, event: Event) -> bool {
+        let Some(worker) = &self.worker else { return false };
+        let sent = worker.send(event);
+        if sent.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) {
             self.stop()
         }
+        sent.is_ok()
     }
     fn surfaces(&self) -> impl Iterator<Item = &Node> {
         self.root.iter().flat_map(|root| root.children.iter()).filter(|n| n.tag == "surface")
@@ -377,6 +385,10 @@ impl Screens {
         let mut click = frame.click;
         for call in frame.calls {
             self.handle(i, call, &mut click, cx)
+        }
+        if self.rows[i].behind {
+            // There is room again. The next frame of the window tells what is missing.
+            cx.notify()
         }
     }
     fn choose(&mut self, i: usize, on: bool, cx: &mut Context<Self>) {

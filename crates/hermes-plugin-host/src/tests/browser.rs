@@ -95,7 +95,8 @@ fn timers_and_listeners_of_the_plugin_end_with_it() {
     // Only the long one is left.
     assert!(last.next.unwrap() > 90000);
     turn(&e, json!({"kind":"stop"}));
-    let after = turn(&e, json!({"kind":"view","value":{"width":300}}));
+    turn(&e, json!({"kind":"view","value":{"width":300}}));
+    let after = wait(&e, 0);
     assert_eq!((after.next, after.errors.len()), (None, 0));
 }
 

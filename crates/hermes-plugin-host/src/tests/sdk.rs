@@ -138,6 +138,22 @@ fn popups_open_close_and_confirm() {
 }
 
 #[test]
+fn an_overdue_timer_cannot_spend_a_click() {
+    let mut page = Page::new(
+        "let now=Date.now(); Date.now=()=>now
+         ctx.setTimeout(()=>{ctx.storage.set('ran',true);ctx.os.writeClipboard('late')},100)",
+        "return h('button',{onClick:()=>{now+=100}},'Next')",
+    );
+    page.click("button", "Next");
+    assert!(page.frame.calls.is_empty() && page.frame.storage.is_none());
+    assert_eq!(page.frame.next, Some(0));
+    page.turn(json!({"kind":"tick"}));
+    assert_eq!(page.frame.storage.as_ref().unwrap()["ran"], true);
+    assert!(page.frame.calls.is_empty());
+    assert!(page.frame.missing.contains(&"writeClipboard without a click".into()));
+}
+
+#[test]
 fn doors_that_need_a_click_ask_only_in_its_turn() {
     let mut page = Page::new(
         "sdk.host.openSession('early').catch(()=>{})",

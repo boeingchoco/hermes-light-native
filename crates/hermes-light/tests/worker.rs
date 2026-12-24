@@ -114,6 +114,15 @@ fn a_frame_says_whether_the_user_asked_for_it() {
     ] {
         let name = format!("{event:?}");
         worker.send(event).unwrap();
-        assert_eq!(rx.recv_timeout(Duration::from_secs(4)).unwrap().cause, cause, "{name}");
+        let next = || rx.recv_timeout(Duration::from_secs(4)).unwrap().cause;
+        let mut got = next();
+        // A timer of the plugin can come first. It has a turn of its own.
+        while got == Cause::Nothing && cause != Cause::Nothing {
+            got = next();
+        }
+        assert_eq!(got, cause, "{name}");
+    }
+    while let Ok(frame) = rx.recv_timeout(Duration::from_millis(200)) {
+        assert_eq!(frame.cause, Cause::Nothing);
     }
 }
