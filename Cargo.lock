@@ -3526,11 +3526,13 @@ dependencies = [
  "image",
  "log",
  "parking_lot",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "smallvec",
  "sys-locale",
  "tokio",
+ "url",
  "uuid",
  "windows 0.62.2",
 ]

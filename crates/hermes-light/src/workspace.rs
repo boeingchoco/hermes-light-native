@@ -3,7 +3,7 @@
 use crate::actions::*;
 use crate::chat::{Chat, ChatEvent, Unsent};
 use crate::i18n::{t, ta, tab};
-use crate::prefs::Env;
+use crate::prefs::{Env, Notify};
 use crate::server::Server;
 use crate::settings::Settings;
 use crate::sidebar::{Sidebar, SidebarEvent, key_of, label_of, one_line};
@@ -17,6 +17,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use hermes_client::api::Profile;
 use hermes_client::auth::Credential;
 use hermes_client::client::{Client, ClientEvent, ConnState};
 use hermes_client::model::*;
@@ -44,6 +45,8 @@ pub struct Workspace {
     server: Entity<Server>,
     sidebar: Entity<Sidebar>,
     chats: Vec<Entity<Chat>>,
+    /// What this view hears of its `chats`.
+    heard: HashMap<EntityId, Subscription>,
     active: Entity<Chat>,
     connection: Connection,
     store: Arc<Store>,
@@ -52,6 +55,8 @@ pub struct Workspace {
     notified: HashMap<(Kind, SessionKey), Instant>,
     notes: VecDeque<SharedString>,
     ready: bool,
+    /// The title that Windows shows.
+    window_title: String,
     focus: FocusHandle,
     _pump: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -97,8 +102,10 @@ impl Workspace {
         sidebar.update(cx, |sidebar, cx| sidebar.set_active(key, cx));
         let subscriptions = vec![
             cx.subscribe_in(&sidebar, window, Self::on_sidebar),
-            cx.subscribe_in(&active, window, Self::on_chat),
-            cx.observe(&server, |_, _, cx| cx.notify()),
+            cx.observe_in(&server, window, |this, _, window, cx| {
+                this.leave_lost_profile(window, cx);
+                cx.notify();
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.server.read(cx).client.reconnect_now();
@@ -112,6 +119,7 @@ impl Workspace {
         let mut this = Self {
             server,
             sidebar,
+            heard: HashMap::from([(active.entity_id(), cx.subscribe_in(&active, window, Self::on_chat))]),
             chats: vec![active.clone()],
             active,
             connection,
@@ -120,6 +128,7 @@ impl Workspace {
             notified: HashMap::new(),
             notes: VecDeque::new(),
             ready: false,
+            window_title: String::new(),
             focus: cx.focus_handle(),
             _pump: Self::pump(events, window, cx),
             _subscriptions: subscriptions,
@@ -132,6 +141,13 @@ impl Workspace {
 
     pub fn take_unsent(&mut self, cx: &mut Context<Self>) -> Vec<Unsent> {
         self.chats.iter().filter_map(|chat| chat.update(cx, |chat, cx| chat.take_unsent(cx))).collect()
+    }
+
+    /// Keeps what was typed in the last moment.
+    pub fn save_drafts(&mut self, cx: &mut Context<Self>) {
+        for chat in &self.chats {
+            chat.update(cx, |chat, cx| chat.flush_draft(cx));
+        }
     }
 
     fn give_unsent(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
@@ -157,7 +173,7 @@ impl Workspace {
     ) -> Entity<Chat> {
         let server = self.server.clone();
         let chat = cx.new(|cx| Chat::new(server, profile, key, read_only, window, cx));
-        self._subscriptions.push(cx.subscribe_in(&chat, window, Self::on_chat));
+        self.heard.insert(chat.entity_id(), cx.subscribe_in(&chat, window, Self::on_chat));
         chat
     }
 
@@ -242,7 +258,10 @@ impl Workspace {
             }
             ClientEvent::CredentialChanged(credential) => self.connection.credential = credential,
             ClientEvent::Global(params)
-                if matches!(params["type"].as_str(), Some("skills.changed" | "commands.changed")) =>
+                if matches!(
+                    params["type"].as_str(),
+                    Some("skills.changed" | "commands.changed" | "model_catalog.changed")
+                ) =>
             {
                 let profile = self.sidebar.read(cx).profile.clone();
                 self.server.update(cx, |server, cx| server.load_profile(&profile, false, cx));
@@ -262,12 +281,13 @@ impl Workspace {
             self.quiet_until = Instant::now() + QUIET;
             let profile = self.sidebar.read(cx).profile.clone();
             self.sidebar.update(cx, |sidebar, cx| sidebar.reload(true, Duration::ZERO, cx));
-            if !std::mem::replace(&mut self.ready, true) {
-                self.server.update(cx, |server, cx| {
-                    server.load_profiles(cx);
+            let first = !std::mem::replace(&mut self.ready, true);
+            self.server.update(cx, |server, cx| {
+                server.load_profiles(cx);
+                if first {
                     server.load_profile(&profile, false, cx);
-                });
-            }
+                }
+            });
         }
         if sign_in {
             cx.emit(WorkspaceEvent::SignIn);
@@ -302,7 +322,10 @@ impl Workspace {
         chat.update(cx, |chat, cx| chat.set_visible(true, window, cx));
         self.forget_old(window, cx);
         let key = chat.read(cx).key.clone();
-        self.remember(key.clone(), cx);
+        // The next start could not tell that the chat is read-only.
+        if !self.is_read_only(&chat, cx) {
+            self.remember(key.clone(), cx);
+        }
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_active(key.clone(), cx));
         if let Some(key) = key {
             self.mark_read(key, cx);
@@ -334,6 +357,14 @@ impl Workspace {
             self.server.read(cx).client.close(&key);
         }
         chat.update(cx, |chat, cx| chat.release(window, cx));
+        self.heard.remove(&chat.entity_id());
+    }
+
+    /// Chats of Telegram and similar apps and of scheduled runs.
+    fn is_read_only(&self, chat: &Entity<Chat>, cx: &App) -> bool {
+        let chat = chat.read(cx);
+        let row = chat.key.as_ref().and_then(|key| self.sidebar.read(cx).find(key));
+        chat.read_only || row.is_some_and(|row| row.slice != Slice::Recent)
     }
 
     fn remember(&self, key: Option<SessionKey>, cx: &mut Context<Self>) {
@@ -436,6 +467,13 @@ impl Workspace {
         true
     }
 
+    /// The agent in use can be deleted on the server. With one agent left there is no menu to pick another.
+    fn leave_lost_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(profile) = home(&self.server.read(cx).profiles, &self.sidebar.read(cx).profile) {
+            self.switch_profile(profile, window, cx);
+        }
+    }
+
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let this = cx.entity().downgrade();
         let (store, current, server) = (self.store.clone(), self.connection.id.clone(), self.server.clone());
@@ -467,20 +505,12 @@ impl Workspace {
             (Some("message.complete"), _) if payload["outcome"] == "failed" => Kind::Error,
             _ => return,
         };
-        let prefs = &Env::get(cx).prefs.notify;
-        let wanted = prefs.enabled
-            && match kind {
-                Kind::Approval => prefs.approval,
-                Kind::Input => prefs.input,
-                Kind::Done => prefs.done,
-                Kind::Error => prefs.error,
-            };
-        let focused = window.is_window_active();
-        let elsewhere = *chat != self.active && matches!(kind, Kind::Approval | Kind::Input);
-        if !wanted || (focused && !elsewhere) || Instant::now() < self.quiet_until {
+        let read_only = self.is_read_only(chat, cx);
+        let (focused, open) = (window.is_window_active(), *chat == self.active);
+        let now = Instant::now();
+        if !calls(kind, &Env::get(cx).prefs.notify, read_only, focused, open) || now < self.quiet_until {
             return;
         }
-        let now = Instant::now();
         self.notified.retain(|_, at| now.duration_since(*at) < Duration::from_secs(1));
         if self.notified.insert((kind, key.clone()), now).is_some() {
             return;
@@ -505,6 +535,8 @@ impl Workspace {
         let id = SharedString::from(format!("{}/{}/{}", kind as u8, key.profile, key.id));
         self.notes.retain(|note| *note != id);
         self.notes.push_back(id.clone());
+        // Windows refuses the new one while the app still holds an old one that the user has closed.
+        window.remove_notification1::<ChatNote>(id.clone(), cx);
         if self.notes.len() > KEEP_NOTES
             && let Some(old) = self.notes.pop_front()
         {
@@ -571,10 +603,15 @@ impl Workspace {
         )
     }
 
-    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tk = Tokens::get(cx);
         let title = self.title(&self.active, cx);
-        window.set_window_title(&format!("{title} · Hermes Light"));
+        let window_title = format!("{title} · Hermes Light");
+        // Windows tells the taskbar and screen readers about each call, also with the same title.
+        if self.window_title != window_title {
+            window.set_window_title(&window_title);
+            self.window_title = window_title;
+        }
         let open = Env::get(cx).prefs.sidebar_open;
         let row = self.active.read(cx).key.as_ref().map(|key| {
             self.sidebar.read(cx).find(key).cloned().unwrap_or_else(|| SessionSummary {
@@ -654,10 +691,16 @@ impl Render for Workspace {
         let prefs = &Env::get(cx).prefs;
         let (open, width) = (prefs.sidebar_open, prefs.sidebar_width);
         // Shortcuts need a focused element. A closed menu or dialog can leave none.
-        if !self.focus.contains_focused(window, cx) && !window.has_active_dialog(cx) {
-            let active = self.active.downgrade();
+        let lost = |focus: &FocusHandle, window: &mut Window, cx: &mut App| {
+            !focus.contains_focused(window, cx) && !window.has_active_dialog(cx)
+        };
+        if lost(&self.focus, window, cx) {
+            let (focus, active) = (self.focus.clone(), self.active.downgrade());
             window.defer(cx, move |window, cx| {
-                let _ = active.update(cx, |chat, cx| chat.focus(window, cx));
+                // A menu that opens with this frame has the focus and is only found once the frame is drawn.
+                if lost(&focus, window, cx) {
+                    let _ = active.update(cx, |chat, cx| chat.focus(window, cx));
+                }
             });
         }
         v_flex()
@@ -706,6 +749,64 @@ impl Render for Workspace {
     }
 }
 
+/// Whether an event of a chat becomes a notification. While the user is in the app, only a question of a chat that is
+/// not the `open` one does.
+fn calls(kind: Kind, prefs: &Notify, read_only: bool, focused: bool, open: bool) -> bool {
+    let wanted = match kind {
+        Kind::Approval => prefs.approval,
+        Kind::Input => prefs.input,
+        Kind::Done => prefs.done,
+        Kind::Error => prefs.error,
+    };
+    let elsewhere = !open && matches!(kind, Kind::Approval | Kind::Input);
+    // The app that a read-only chat belongs to tells about it. Here it would be one more for each scheduled run.
+    prefs.enabled && wanted && !read_only && (!focused || elsewhere)
+}
+
+/// Where to go when the server no longer has the `current` profile. An empty list only means that it is not loaded.
+fn home(profiles: &[Profile], current: &str) -> Option<String> {
+    if profiles.iter().any(|profile| profile.name == current) {
+        return None;
+    }
+    profiles.iter().find(|profile| profile.is_default).or(profiles.first()).map(|profile| profile.name.clone())
+}
+
 fn chat_slot(connection: &str, profile: &str) -> String {
     format!("{connection}/{profile}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn a_deleted_agent_is_left() {
+        let profile = |name: &str| Profile {
+            name: name.into(),
+            label: String::new(),
+            is_default: name == "default",
+            model: None,
+            provider: None,
+        };
+        let home = |names: &[&str], current| home(&names.iter().map(|name| profile(name)).collect::<Vec<_>>(), current);
+        assert_eq!(home(&["work", "default"], "work"), None);
+        assert_eq!(home(&["work", "default"], "gone"), Some("default".into()));
+        assert_eq!(home(&["work"], "default"), Some("work".into()), "a server that serves one agent only");
+        assert_eq!(home(&[], "work"), None, "not loaded yet");
+    }
+
+    #[test]
+    fn only_own_chats_call() {
+        let all = Notify::default();
+        for kind in [Kind::Approval, Kind::Input, Kind::Done, Kind::Error] {
+            assert!(calls(kind, &all, false, false, true));
+            assert!(!calls(kind, &all, true, false, true), "a chat of another app");
+            assert!(!calls(kind, &all, false, true, true), "the user looks at it");
+            assert!(!calls(kind, &Notify { enabled: false, ..all.clone() }, false, false, false));
+        }
+        assert!(calls(Kind::Approval, &all, false, true, false));
+        assert!(!calls(Kind::Done, &all, false, true, false));
+        assert!(!calls(Kind::Done, &Notify { done: false, ..all }, false, false, true));
+    }
 }

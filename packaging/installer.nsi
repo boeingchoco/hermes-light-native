@@ -35,8 +35,9 @@ VIAddVersionKey "LegalCopyright" "MIT License"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
-!insertmacro MUI_LANGUAGE "Korean"
+; The first one is for a Windows in any other language.
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "Korean"
 
 LangString NeedWin10 ${LANG_KOREAN} "Windows 10 버전 1903 이상(64비트)이 필요합니다."
 LangString NeedWin10 ${LANG_ENGLISH} "Windows 10 version 1903 or later (64-bit) is required."
@@ -80,6 +81,7 @@ Section "Install"
   SetOutPath "$INSTDIR"
   File "/oname=${EXE_NAME}" "${APP_EXE}"
   File "..\assets\icon.ico"
+  File "..\assets\icon.png"
   SetOutPath "$INSTDIR\licenses"
   File "${LICENSE_DIR}\*.*"
   SetOutPath "$INSTDIR"
@@ -89,10 +91,12 @@ Section "Install"
   ; The same identity as the running app, so a pinned shortcut and the open window share one taskbar button.
   WinShell::SetLnkAUMI "$SMPROGRAMS\${APP_NAME}.lnk" "${APP_ID}"
   WinShell::SetLnkAUMI "$DESKTOP\${APP_NAME}.lnk" "${APP_ID}"
+  ; The picture in the head of its notifications. The app adds its name there.
+  WriteRegStr HKCU "Software\Classes\AppUserModelId\${APP_ID}" "IconUri" "$INSTDIR\icon.png"
   WriteRegStr HKCU "Software\${APP_ID}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "Personal build (Hermes Agent, MIT)"
+  WriteRegStr HKCU "${UNINST_KEY}" "Publisher" "Hermes Light Native contributors"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayIcon" "$INSTDIR\icon.ico"
   WriteRegStr HKCU "${UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
@@ -106,16 +110,20 @@ Section "Uninstall"
   Call un.WaitForExit
   Delete "$INSTDIR\${EXE_NAME}"
   Delete "$INSTDIR\icon.ico"
+  Delete "$INSTDIR\icon.png"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\licenses"
+  ; Windows keeps the folder that a program works in.
+  SetOutPath "$TEMP"
   RMDir "$INSTDIR"
   WinShell::UninstShortcut "$SMPROGRAMS\${APP_NAME}.lnk"
   WinShell::UninstShortcut "$DESKTOP\${APP_NAME}.lnk"
+  WinShell::UninstAppUserModelId "${APP_ID}"
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   DeleteRegKey HKCU "${UNINST_KEY}"
   DeleteRegKey HKCU "Software\${APP_ID}"
-  ; The app registers this name for its notifications.
+  ; The name and the picture for its notifications.
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\${APP_ID}"
   ; Silent uninstall keeps user data.
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(KeepData)" /SD IDNO IDNO keep

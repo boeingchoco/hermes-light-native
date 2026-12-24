@@ -5,6 +5,7 @@ use gpui_kit::{App, Global};
 use hermes_client::store::replace;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -21,6 +22,8 @@ pub struct Prefs {
     pub notify: Notify,
     /// x, y, width, height, maximised.
     pub window: Option<(f32, f32, f32, f32, bool)>,
+    /// The screen with that window. Its scaling is the unit of the position.
+    pub screen: Option<String>,
     pub last_profile: HashMap<String, String>,
     pub last_chat: HashMap<String, String>,
     /// Unsent text by `connection/profile/chat`.
@@ -74,6 +77,7 @@ impl Default for Prefs {
             sidebar_open: true,
             notify: Notify::default(),
             window: None,
+            screen: None,
             last_profile: HashMap::new(),
             last_chat: HashMap::new(),
             drafts: HashMap::new(),
@@ -145,12 +149,17 @@ pub fn load(dir: &Path) -> Prefs {
 
 /// `%APPDATA%\HermesLightNative`, or `$HERMES_LIGHT_DATA` when set.
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("HERMES_LIGHT_DATA") {
-        return dir.into();
+    folder(|name| std::env::var_os(name))
+}
+
+fn folder(variable: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    // An empty variable would put the files into whatever folder the app started in.
+    let set = |name| variable(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(dir) = set("HERMES_LIGHT_DATA") {
+        return dir;
     }
-    let base = std::env::var_os("APPDATA")
-        .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
-        .map(PathBuf::from)
+    let base = set("APPDATA")
+        .or_else(|| set("XDG_CONFIG_HOME"))
         .or_else(|| std::env::home_dir().map(|h| h.join(".config")))
         .unwrap_or_else(std::env::temp_dir);
     base.join("HermesLightNative")
@@ -159,6 +168,7 @@ pub fn data_dir() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::prelude::v1::test;
 
     #[test]
     fn a_removed_connection_leaves_nothing_behind() {
@@ -178,5 +188,15 @@ mod tests {
         assert_eq!(prefs.last_profile, entries(&["office"], ""));
         assert_eq!(prefs.last_chat, entries(&["office"], "/default"));
         assert_eq!(prefs.drafts, entries(&["office"], "/default/new"));
+    }
+
+    #[test]
+    fn an_empty_variable_is_not_a_folder() {
+        let folder = |set: &'static [(&str, &str)]| {
+            folder(|name| set.iter().find(|(key, _)| *key == name).map(|(_, value)| value.into()))
+        };
+        assert_eq!(folder(&[("HERMES_LIGHT_DATA", "/data"), ("APPDATA", "/app")]), Path::new("/data"));
+        assert_eq!(folder(&[("HERMES_LIGHT_DATA", ""), ("APPDATA", "/app")]), Path::new("/app/HermesLightNative"));
+        assert_eq!(folder(&[("APPDATA", ""), ("XDG_CONFIG_HOME", "/xdg")]), Path::new("/xdg/HermesLightNative"));
     }
 }

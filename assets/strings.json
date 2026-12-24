@@ -371,6 +371,18 @@
   "Copy output",
   "출력 복사"
  ],
+ "link.title": [
+  "This link was not opened",
+  "링크를 열지 않았어요"
+ ],
+ "link.body": [
+  "Only plain web links open from here. The real address of this one is:\n\n{A}",
+  "여기서는 일반 웹 주소만 열려요. 이 링크의 실제 주소는 다음과 같아요.\n\n{A}"
+ ],
+ "link.copy": [
+  "Copy address",
+  "주소 복사"
+ ],
  "thread.branch": [
   "Branch in new chat",
   "새 채팅으로 분기"
@@ -826,6 +838,18 @@
  "set.notif_test": [
   "Send test notification",
   "테스트 알림 보내기"
+ ],
+ "start.stuck": [
+  "Hermes Light Native is already running, but its window does not come up. End it in Task Manager, then start it again.",
+  "Hermes Light Native가 이미 실행 중인데 창이 나타나지 않아요. 작업 관리자에서 종료한 뒤 다시 실행하세요."
+ ],
+ "start.no_store": [
+  "Hermes Light Native cannot read its saved connections.\n\n{A}\n\nFolder: {B}",
+  "Hermes Light Native가 저장된 연결을 읽지 못했어요.\n\n{A}\n\n폴더: {B}"
+ ],
+ "start.no_window": [
+  "Hermes Light Native cannot open its window.\n\n{A}\n\nIt needs Direct3D 11. Updating the graphics driver usually helps.",
+  "Hermes Light Native 창을 열지 못했어요.\n\n{A}\n\nDirect3D 11이 필요해요. 그래픽 드라이버를 업데이트하면 대부분 해결돼요."
  ],
  "app.name": [
   "Hermes Light",

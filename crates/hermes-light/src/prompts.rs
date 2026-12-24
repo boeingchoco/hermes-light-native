@@ -5,7 +5,7 @@ use crate::{
     dialogs::main_button,
     i18n::{t, ta, tab},
     theme::{FONT_MONO, Tokens},
-    ui::{icon, quiet_button},
+    ui::{follow_language, icon, quiet_button},
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -45,6 +45,8 @@ impl Chat {
                 .map(|_| {
                     let hint = if masked { t("connect.password") } else { t("clarify.placeholder") };
                     let field = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(masked));
+                    let hint = if masked { "connect.password" } else { "clarify.placeholder" };
+                    subscriptions.push(follow_language(&field, hint, window, cx));
                     let id = prompt.id.clone();
                     subscriptions.push(cx.subscribe_in(
                         &field,

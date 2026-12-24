@@ -120,6 +120,12 @@ impl Composer {
         }
     }
 
+    /// The hint in the empty box.
+    pub fn set_ask(&mut self, ask: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask = ask.into();
+        self.input.update(cx, |input, cx| input.set_placeholder(self.ask.clone(), window, cx));
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |input, cx| input.focus(window, cx));
     }
@@ -242,7 +248,8 @@ impl Composer {
                 self.accept(&command, window, cx);
             }
             "escape" if !menu.is_empty() => self.menu_dismissed = true,
-            "escape" if self.status.running && !self.status.waiting => cx.emit(ComposerEvent::Stop),
+            // Held since it closed a menu or a dialog, it does not mean the answer.
+            "escape" if self.status.running && !self.status.waiting && !event.is_held => cx.emit(ComposerEvent::Stop),
             "up" if self.input.read(cx).value().is_empty() => cx.emit(ComposerEvent::Recall),
             _ => return,
         }

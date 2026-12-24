@@ -180,8 +180,7 @@ impl Render for Settings {
                 t("set.language"),
                 self.choices("language", languages, prefs.language, cx, |language, _, cx| {
                     Env::edit(cx, |prefs| prefs.language = language);
-                    i18n::set_language(language);
-                    cx.refresh_windows();
+                    i18n::change_language(language, cx);
                 }),
             ))
             .child(self.row(
@@ -224,6 +223,8 @@ impl Render for Settings {
                                 struct Test;
                                 let note = Notification::new().id::<Test>().title("Hermes Light");
                                 let note = note.message(t("os.done")).system();
+                                // Windows refuses it while the app still holds the last one, closed by the user.
+                                window.remove_notification::<Test>(cx);
                                 window.push_notification(note, cx);
                             },
                         )),

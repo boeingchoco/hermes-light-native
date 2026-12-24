@@ -1,7 +1,7 @@
 //! One open chat: its transcript, the message box and everything that happens between them.
 
 use crate::composer::{Command, Composer, ComposerEvent, LocalFile, Status};
-use crate::i18n::{t, ta};
+use crate::i18n::{Spoken, t, ta};
 use crate::model_menu::{ModelMenu, ModelMenuEvent, Pick};
 use crate::prefs::Env;
 use crate::prompts::PromptUi;
@@ -13,7 +13,7 @@ use base64::Engine as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::text::TextViewState;
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -294,6 +294,10 @@ impl Chat {
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, Self::on_composer),
             cx.observe(&server, |this, _, cx| this.sync_composer(cx)),
+            cx.observe_global_in::<Spoken>(window, |this, window, cx| {
+                let ask = ta("composer.ask", this.server.read(cx).agent_name(&this.profile));
+                this.composer.update(cx, |composer, cx| composer.set_ask(ask, window, cx));
+            }),
             cx.on_release(|this, cx| this.flush_draft(cx)),
         ];
         let mut this = Self {
@@ -1856,7 +1860,7 @@ impl Chat {
     }
 
     /// Writes a draft that still waits for its pause in typing.
-    fn flush_draft(&mut self, cx: &mut App) {
+    pub fn flush_draft(&mut self, cx: &mut App) {
         if self.draft_task.take().is_none() {
             return;
         }
@@ -1983,7 +1987,7 @@ impl Chat {
                     .pr_8()
                     .text_size(rems(0.8125))
                     .line_height(relative(1.6))
-                    .child(TextView::new(&state).selectable(true).style(crate::rows::text_style(tk))),
+                    .child(ui::text_view(&state).style(crate::rows::text_style(tk))),
             )
             .child(div().absolute().top_1().right_1().child(
                 icon_button("close-note", IconName::X, t("common.close"), cx).xsmall().on_click(cx.listener(

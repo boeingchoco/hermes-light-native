@@ -2,7 +2,7 @@
 
 use crate::{
     chat::toast,
-    i18n::{age, t, ta},
+    i18n::{Spoken, age, t, ta},
     server::Server,
     theme::Tokens,
     ui::{self, dot, icon, icon_button, quiet_button},
@@ -24,6 +24,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 const PAGE: u32 = 50;
+/// Heights of the lines, for the normal text size.
 const ROW: f32 = 38.;
 /// Search results have a second line.
 const HIT: f32 = 48.;
@@ -57,7 +58,10 @@ pub struct Sidebar {
     limit: u32,
     loaded: bool,
     failed: bool,
+    whole: Whole,
     activity: HashMap<SessionKey, Activity>,
+    /// Open chats that reported their state after the running request went out.
+    newer: HashSet<SessionKey>,
     watch: ListWatch,
     pub active: Option<SessionKey>,
     folded: HashSet<&'static str>,
@@ -90,6 +94,9 @@ impl Sidebar {
                 _ => {}
             }),
             cx.observe(&server, |_, _, cx| cx.notify()),
+            ui::follow_language(&search, "list.search", window, cx),
+            // The lines hold their headings.
+            cx.observe_global::<Spoken>(|this, cx| this.rebuild(cx)),
         ];
         // Ages ("4m") move on.
         cx.spawn(async move |this, cx| {
@@ -111,7 +118,9 @@ impl Sidebar {
             limit: PAGE,
             loaded: false,
             failed: false,
+            whole: Whole(true),
             activity: HashMap::new(),
+            newer: HashSet::new(),
             watch: ListWatch::default(),
             active: None,
             folded: HashSet::from(["messaging", "cron"]),
@@ -162,6 +171,7 @@ impl Sidebar {
         self.recents.clear();
         self.messaging.clear();
         self.cron.clear();
+        self.has_more = false;
         self.loaded = false;
         self.limit = PAGE;
         self.reload(true, Duration::ZERO, cx);
@@ -215,17 +225,17 @@ impl Sidebar {
         }
     }
 
-    /// Reads the lists again. Calls that come in quick succession become one.
+    /// Reads the lists again. Calls that come in quick succession become one. `force`: this app shows something that
+    /// the server may not have, or lacks something.
     pub fn reload(&mut self, force: bool, wait: Duration, cx: &mut Context<Self>) {
-        let client = self.client(cx);
-        let mut query = SidebarQuery::new(self.profile.clone());
-        query.recents_limit = self.limit;
-        query.force = force || !self.loaded;
-        let profile = self.profile.clone();
+        self.whole.0 |= force;
         self.refresh = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
+            let Ok((client, query)) = this.update(cx, |this, cx| (this.client(cx), this.ask())) else { return };
+            let profile = query.profile.clone();
             let (lists, activity) = futures::join!(client.sidebar(query), client.active_list(&profile));
             let _ = this.update(cx, |this, cx| {
+                this.whole.0 = lists.is_err();
                 match lists {
                     Ok(Some(lists)) => {
                         this.recents = lists.recents.unwrap_or(std::mem::take(&mut this.recents));
@@ -239,15 +249,22 @@ impl Sidebar {
                     Err(_) => this.failed = !this.loaded,
                 }
                 if let Ok(activity) = activity {
-                    this.activity = activity;
+                    this.activity = merge(activity, &this.activity, &this.newer);
                 }
                 this.rebuild(cx);
             });
         }));
     }
 
+    /// The request that goes out now.
+    fn ask(&mut self) -> SidebarQuery {
+        self.newer.clear();
+        SidebarQuery { profile: self.profile.clone(), recents_limit: self.limit, force: self.whole.ask() }
+    }
+
     /// Live state of an open chat, faster than the list knows it.
     pub fn set_activity(&mut self, key: &SessionKey, activity: Activity, cx: &mut Context<Self>) {
+        self.newer.insert(key.clone());
         let old = if activity == Activity::Idle {
             self.activity.remove(key).unwrap_or_default()
         } else {
@@ -315,28 +332,7 @@ impl Sidebar {
                 lines.extend(hits.iter().map(|hit| Line::Hit(Box::new(hit.clone()))));
             }
         } else {
-            let all = self.recents.iter().chain(&self.messaging).chain(&self.cron);
-            let mut pinned: Vec<_> = all.filter(|r| r.pinned).collect();
-            pinned.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
-            let rest = |rows: &[SessionSummary]| rows.iter().filter(|r| !r.pinned).cloned().collect::<Vec<_>>();
-            let sections = [
-                ("pinned", t("list.pinned"), pinned.into_iter().cloned().collect()),
-                ("recent", t("list.recent"), rest(&self.recents)),
-                ("messaging", t("list.messaging"), rest(&self.messaging)),
-                ("cron", t("list.cron"), rest(&self.cron)),
-            ];
-            for (id, label, rows) in sections {
-                if rows.is_empty() {
-                    continue;
-                }
-                lines.push(Line::Heading { id, label, count: rows.len() });
-                if !self.folded.contains(id) {
-                    lines.extend(rows.into_iter().map(|row| Line::Chat(Box::new(row))));
-                    if id == "recent" && self.has_more {
-                        lines.push(Line::More);
-                    }
-                }
-            }
+            lines = sections(&self.recents, &self.messaging, &self.cron, self.has_more, &self.folded);
             if lines.is_empty() {
                 let text = match (self.loaded, self.failed) {
                     (true, _) => t("list.empty"),
@@ -464,15 +460,18 @@ impl Sidebar {
                         };
                         let undo = std::rc::Rc::new(undo);
                         window.push_notification(
-                            Notification::info(t("list.archived_toast")).action(move |_, _, cx| {
-                                let undo = undo.clone();
-                                quiet_button("undo", cx).label(t("common.undo")).on_click(cx.listener(
-                                    move |note, _, window, cx| {
-                                        undo(window, cx);
-                                        note.dismiss(window, cx);
-                                    },
-                                ))
-                            }),
+                            Notification::info(t("list.archived_toast"))
+                                .action(move |_, _, cx| {
+                                    let undo = undo.clone();
+                                    quiet_button("undo", cx).label(t("common.undo")).on_click(cx.listener(
+                                        move |note, _, window, cx| {
+                                            undo(window, cx);
+                                            note.dismiss(window, cx);
+                                        },
+                                    ))
+                                })
+                                // A note with a button stays until it is closed by hand.
+                                .autohide(true),
                             cx,
                         );
                     }
@@ -522,8 +521,8 @@ impl Sidebar {
 
     // ---- drawing ----
 
-    fn height(&self) -> f32 {
-        if matches!(self.lines.get(1), Some(Line::Hit(_))) { HIT } else { ROW }
+    fn height(&self) -> Rems {
+        rems(if matches!(self.lines.get(1), Some(Line::Hit(_))) { HIT } else { ROW } / 16.)
     }
 
     fn render_line(&self, ix: usize, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
@@ -532,7 +531,7 @@ impl Sidebar {
                 let (id, folded) = (*id, self.folded.contains(id));
                 h_flex()
                     .id(("heading", ix))
-                    .h(px(self.height()))
+                    .h(self.height())
                     .px_3()
                     .pt_2()
                     .gap_1p5()
@@ -551,7 +550,7 @@ impl Sidebar {
                     .into_any_element()
             }
             Line::Note(text) => div()
-                .h(px(self.height()))
+                .h(self.height())
                 .px_3()
                 .pt_2()
                 .text_size(rems(0.8125))
@@ -560,7 +559,7 @@ impl Sidebar {
                 .child(text.clone())
                 .into_any_element(),
             Line::More => div()
-                .h(px(self.height()))
+                .h(self.height())
                 .px_1()
                 .child(quiet_button("more-chats", cx).label(t("list.more")).on_click(cx.listener(|this, _, _, cx| {
                     this.limit += PAGE;
@@ -600,12 +599,13 @@ impl Sidebar {
         let snippet = snippet.map(|s| one_line(&s.replace(">>>", "").replace("<<<", "")));
         let (this, menu_row, open_row) = (cx.entity().downgrade(), row.clone(), row.clone());
         div()
-            .h(px(self.height()))
+            .h(self.height())
             .px_1()
+            .pb(px(2.))
             .child(
                 h_flex()
                     .id(("chat", ix))
-                    .h(px(self.height() - 2.))
+                    .h_full()
                     .px_2()
                     .gap_2()
                     .rounded(px(6.))
@@ -680,8 +680,8 @@ impl Sidebar {
             .border_color(tk.line)
             .text_size(rems(0.78))
             .child(dot(color))
-            .child(div().flex_1().min_w_0().truncate().child(server.label.clone()))
-            .child(div().text_color(tk.text_faint).child(text))
+            .child(div().flex_1().min_w(rems(3.)).truncate().child(server.label.clone()))
+            .child(div().min_w_0().truncate().text_color(tk.text_faint).child(text))
             .child(
                 icon_button("settings", IconName::Settings2, t("set.title"), cx)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Settings))),
@@ -750,6 +750,64 @@ impl Render for Sidebar {
     }
 }
 
+/// The lines without a search.
+fn sections(
+    recents: &[SessionSummary],
+    messaging: &[SessionSummary],
+    cron: &[SessionSummary],
+    has_more: bool,
+    folded: &HashSet<&'static str>,
+) -> Vec<Line> {
+    let mut pinned: Vec<_> = recents.iter().chain(messaging).chain(cron).filter(|r| r.pinned).cloned().collect();
+    pinned.sort_by(|a, b| b.last_active.total_cmp(&a.last_active));
+    let rest = |rows: &[SessionSummary]| rows.iter().filter(|r| !r.pinned).cloned().collect::<Vec<_>>();
+    let sections = [
+        ("pinned", t("list.pinned"), pinned, false),
+        // The loaded part can consist of pinned chats only. The button for the next part must be there all the same.
+        ("recent", t("list.recent"), rest(recents), has_more),
+        ("messaging", t("list.messaging"), rest(messaging), false),
+        ("cron", t("list.cron"), rest(cron), false),
+    ];
+    let mut lines = Vec::new();
+    for (id, label, rows, more) in sections {
+        if rows.is_empty() && !more {
+            continue;
+        }
+        lines.push(Line::Heading { id, label, count: rows.len() });
+        if !folded.contains(id) {
+            lines.extend(rows.into_iter().map(|row| Line::Chat(Box::new(row))));
+            lines.extend(more.then_some(Line::More));
+        }
+    }
+    lines
+}
+
+/// Whether the next answer must hold the lists, also when they did not change on the server.
+struct Whole(bool);
+
+impl Whole {
+    /// For the request that goes out now. Until its answer is here the next one must be whole too: a later reload
+    /// can take its place, and the server would only say that nothing changed since.
+    fn ask(&mut self) -> bool {
+        std::mem::replace(&mut self.0, true)
+    }
+}
+
+/// What the server knows of running chats, except for those that said something `newer` themselves.
+fn merge(
+    mut answer: HashMap<SessionKey, Activity>,
+    now: &HashMap<SessionKey, Activity>,
+    newer: &HashSet<SessionKey>,
+) -> HashMap<SessionKey, Activity> {
+    for key in newer {
+        match now.get(key) {
+            Some(activity) => answer.insert(key.clone(), *activity),
+            None => answer.remove(key),
+        };
+    }
+    answer
+}
+
 pub fn key_of(row: &SessionSummary) -> SessionKey {
     SessionKey { profile: row.profile.clone(), id: row.id.clone() }
 }
@@ -775,4 +833,49 @@ fn taken(error: Error) -> Error {
 
 fn profile_label(profile: &hermes_client::api::Profile) -> String {
     if profile.label.trim().is_empty() { profile.name.clone() } else { profile.label.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn older_chats_stay_in_reach_behind_pinned_ones() {
+        let row = |id: &str, pinned| SessionSummary { id: id.into(), pinned, ..Default::default() };
+        let shape = |recents: &[SessionSummary], has_more, folded: &[&'static str]| -> String {
+            let lines = sections(recents, &[], &[], has_more, &folded.iter().copied().collect());
+            let letter = |line: &Line| match line {
+                Line::Heading { id, .. } => id.chars().next().unwrap(),
+                Line::Chat(_) => '.',
+                Line::More => '+',
+                Line::Hit(_) | Line::Note(_) => '?',
+            };
+            lines.iter().map(letter).collect()
+        };
+        assert_eq!(shape(&[row("a", true), row("b", true)], true, &[]), "p..r+");
+        assert_eq!(shape(&[row("a", true), row("b", false)], true, &[]), "p.r.+");
+        assert_eq!(shape(&[row("a", true)], false, &[]), "p.");
+        assert_eq!(shape(&[row("b", false)], true, &["recent"]), "r");
+        assert_eq!(shape(&[], false, &[]), "");
+    }
+
+    #[test]
+    fn a_lost_answer_is_asked_for_again() {
+        let mut whole = Whole(false);
+        assert!(!whole.ask());
+        assert!(whole.ask(), "another reload took the place of the first");
+        whole.0 = false;
+        assert!(!whole.ask());
+    }
+
+    #[test]
+    fn an_open_chat_knows_its_state_better() {
+        let key = |id: &str| SessionKey { profile: "default".into(), id: id.into() };
+        let answer = HashMap::from([(key("ended"), Activity::Running), (key("other"), Activity::Running)]);
+        let now = HashMap::from([(key("started"), Activity::Running), (key("old"), Activity::Waiting)]);
+        let newer = HashSet::from([key("ended"), key("started")]);
+        let expected = HashMap::from([(key("other"), Activity::Running), (key("started"), Activity::Running)]);
+        assert_eq!(merge(answer, &now, &newer), expected);
+    }
 }
