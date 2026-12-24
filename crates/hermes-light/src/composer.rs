@@ -188,14 +188,7 @@ impl Composer {
         if self.menu_dismissed || !text.starts_with('/') || text.contains(char::is_whitespace) {
             return Vec::new();
         }
-        let needle = text[1..].to_lowercase();
-        let mut hits: Vec<_> = self.commands.iter().filter(|c| c.name[1..].starts_with(&needle)).cloned().collect();
-        hits.extend(
-            self.commands.iter().filter(|c| !c.name[1..].starts_with(&needle) && c.name.contains(&needle)).cloned(),
-        );
-        hits.truncate(8);
-        // A fully typed command needs no menu.
-        if hits.len() == 1 && hits[0].name[1..] == needle { Vec::new() } else { hits }
+        matching(&self.commands, &text.to_lowercase())
     }
 
     fn accept(&mut self, command: &Command, window: &mut Window, cx: &mut Context<Self>) {
@@ -571,6 +564,17 @@ impl Render for Composer {
     }
 }
 
+/// The commands that begin with `typed`, then those that only contain it.
+fn matching(commands: &[Command], typed: &str) -> Vec<Command> {
+    let word = typed.trim_start_matches('/');
+    let bare = |command: &Command| command.name.trim_start_matches('/').to_lowercase();
+    let mut hits: Vec<_> = commands.iter().filter(|c| bare(c).starts_with(word)).cloned().collect();
+    hits.extend(commands.iter().filter(|c| !bare(c).starts_with(word) && bare(c).contains(word)).cloned());
+    hits.truncate(8);
+    // A fully typed command needs no menu.
+    if hits.len() == 1 && bare(&hits[0]) == word { Vec::new() } else { hits }
+}
+
 /// What of the clipboard to attach. Some apps offer a picture as a file and as pixels at once. The file has
 /// its name and its own format, unless it is gone already.
 fn attachable(entries: &[ClipboardEntry]) -> Vec<&ClipboardEntry> {
@@ -746,5 +750,17 @@ mod tests {
         // A document and a picture are two things.
         assert_eq!(kinds(&[pixels(), paths(&[here.join("Cargo.toml")])]), ["pixels", "file"]);
         assert_eq!(kinds(&[paths(&[here.join("gone.txt")])]), ["file"], "so that the user is told");
+    }
+
+    #[test]
+    fn commands_match_by_the_typed_word() {
+        let command = |name: &str| Command { name: name.into(), description: String::new() };
+        let commands = ["/model", "/remodel", "/한글", "", "모델"].map(command);
+        let names = |typed: &str| matching(&commands, typed).into_iter().map(|c| c.name).collect::<Vec<_>>();
+        assert_eq!(names("/mod"), ["/model", "/remodel"]);
+        assert_eq!(names("/한"), ["/한글"]);
+        assert_eq!(names("/모"), ["모델"]);
+        assert!(names("/한글").is_empty(), "typed in full");
+        assert_eq!(names("/").len(), 5);
     }
 }
