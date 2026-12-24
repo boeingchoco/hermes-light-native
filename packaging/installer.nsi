@@ -80,6 +80,7 @@ Section "Install"
   SetOutPath "$INSTDIR"
   File "/oname=${EXE_NAME}" "${APP_EXE}"
   File "..\assets\icon.ico"
+  File "..\assets\icon.png"
   SetOutPath "$INSTDIR\licenses"
   File "${LICENSE_DIR}\*.*"
   SetOutPath "$INSTDIR"
@@ -89,6 +90,8 @@ Section "Install"
   ; The same identity as the running app, so a pinned shortcut and the open window share one taskbar button.
   WinShell::SetLnkAUMI "$SMPROGRAMS\${APP_NAME}.lnk" "${APP_ID}"
   WinShell::SetLnkAUMI "$DESKTOP\${APP_NAME}.lnk" "${APP_ID}"
+  ; The picture in the head of its notifications. The app adds its name there.
+  WriteRegStr HKCU "Software\Classes\AppUserModelId\${APP_ID}" "IconUri" "$INSTDIR\icon.png"
   WriteRegStr HKCU "Software\${APP_ID}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINST_KEY}" "DisplayVersion" "${VERSION}"
@@ -106,6 +109,7 @@ Section "Uninstall"
   Call un.WaitForExit
   Delete "$INSTDIR\${EXE_NAME}"
   Delete "$INSTDIR\icon.ico"
+  Delete "$INSTDIR\icon.png"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\licenses"
   RMDir "$INSTDIR"
@@ -115,7 +119,7 @@ Section "Uninstall"
   Delete "$DESKTOP\${APP_NAME}.lnk"
   DeleteRegKey HKCU "${UNINST_KEY}"
   DeleteRegKey HKCU "Software\${APP_ID}"
-  ; The app registers this name for its notifications.
+  ; The name and the picture for its notifications.
   DeleteRegKey HKCU "Software\Classes\AppUserModelId\${APP_ID}"
   ; Silent uninstall keeps user data.
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 "$(KeepData)" /SD IDNO IDNO keep
