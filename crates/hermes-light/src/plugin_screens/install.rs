@@ -78,6 +78,7 @@ impl Screens {
                 dialogs::plugin_question(
                     ta("screen.review", &pin.name),
                     detail,
+                    None,
                     t("screen.install"),
                     window,
                     cx,

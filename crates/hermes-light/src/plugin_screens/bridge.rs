@@ -14,6 +14,8 @@ pub(crate) struct Action {
 
 pub(crate) enum Kind {
     Composer(composer::Request),
+    /// It wanted to write something of which the user would not have seen all.
+    Hidden,
     Notify(String),
     External(String),
 }
@@ -55,6 +57,9 @@ impl Screens {
                 if let Some(request) = composer::Request::parse(&args) {
                     cx.emit(action(Kind::Composer(request)));
                     return;
+                }
+                if args["text"].as_str().is_some_and(|text| !policy::all_visible(&composer::lines(text))) {
+                    cx.emit(action(Kind::Hidden));
                 }
             }
             "openExternal" if policy::take_click(click) => {

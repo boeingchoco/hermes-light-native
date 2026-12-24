@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -190,10 +191,11 @@ fn frame(
     )
 }
 
-/// A request from a plugin must also get an answer when the user cancels.
+/// A request from a plugin must also get an answer when the user cancels. `note` stays in sight below a long `body`.
 pub fn plugin_question(
     title: String,
     body: String,
+    note: Option<String>,
     ok: &'static str,
     window: &mut Window,
     cx: &mut App,
@@ -201,6 +203,7 @@ pub fn plugin_question(
 ) {
     let answer = Rc::new(answer);
     let replied = Rc::new(Cell::new(false));
+    let scroll = ScrollHandle::new();
     window.open_dialog(cx, move |dialog, _, cx| {
         let finish = {
             let replied = replied.clone();
@@ -219,11 +222,23 @@ pub fn plugin_question(
             .w(px(480.))
             .child(
                 div()
-                    .id("plugin-question")
-                    .max_h(rems(18.))
-                    .overflow_y_scroll()
-                    .text_size(rems(0.875))
-                    .child(body.clone()),
+                    .relative()
+                    .child(
+                        div()
+                            .id("plugin-question")
+                            .max_h(rems(18.))
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .pr_4()
+                            .text_size(rems(0.875))
+                            .child(body.clone()),
+                    )
+                    // Always there when there is more to read, not only while it moves.
+                    .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always)),
+            )
+            .children(
+                note.clone()
+                    .map(|note| div().pt_2().text_size(rems(0.8)).text_color(Tokens::get(cx).text_soft2).child(note)),
             )
             .on_close(move |_, w, cx| close(false, w, cx))
             .footer(

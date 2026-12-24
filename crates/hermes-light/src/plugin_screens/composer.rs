@@ -1,4 +1,10 @@
+use super::policy;
 use serde_json::Value;
+
+/// With the line ends of the editor.
+pub(super) fn lines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
 
 pub(crate) struct Request {
     target: Option<String>,
@@ -15,24 +21,17 @@ impl Request {
             v => Some(v.as_str()?.to_owned()),
         };
         let mode = args["mode"].as_str().unwrap_or("block");
-        let text = if verb == "focus" { "" } else { args["text"].as_str()? };
-        if text.len() > 65536 || text.contains('\0') {
+        let text = if verb == "focus" { String::new() } else { lines(args["text"].as_str()?) };
+        if text.len() > 65536 || !policy::all_visible(&text) {
             return None;
         }
         match verb {
-            "submit"
-                if text.len() <= 4096
-                    && !text.trim().is_empty()
-                    && !text.trim_start().starts_with('/')
-                    && !text.chars().any(|c| {
-                        (c.is_control() && !matches!(c, '\n' | '\t'))
-                            || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-                    }) => {}
+            "submit" if text.len() <= 4096 && !text.trim().is_empty() && !text.trim_start().starts_with('/') => {}
             "focus" | "setDraft" => {}
             "insertText" if !text.trim().is_empty() && matches!(mode, "block" | "inline" | "prefix") => {}
             _ => return None,
         }
-        Some(Self { target, verb: verb.into(), text: text.into(), mode: mode.into() })
+        Some(Self { target, verb: verb.into(), text, mode: mode.into() })
     }
 
     pub(crate) fn matches(&self, active: Option<&str>) -> bool {
@@ -79,6 +78,9 @@ mod tests {
             make("submit", ""),
             make("submit", "/clear"),
             make("submit", "a\u{202e}"),
+            make("submit", "a\u{e0061}"),
+            make("setDraft", "a\u{e0061}"),
+            make("insertText", &format!("a{}b", "\n".repeat(60))),
             make("setDraft", &"x".repeat(65537)),
             json!({"verb":"focus","target":false}),
         ] {

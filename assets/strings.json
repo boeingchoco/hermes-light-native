@@ -2451,6 +2451,14 @@
   "Send this message from {A} to this chat?",
   "{A}에서 요청한 이 메시지를 현재 채팅에 보낼까요?"
  ],
+ "screen.hidden_text": [
+  "{A} wanted to write a text with invisible characters or large gaps. It was refused.",
+  "{A}에서 보이지 않는 문자나 긴 빈칸이 든 글을 쓰려고 해서 막았어요."
+ ],
+ "screen.length": [
+  "Characters: {A} · Lines: {B}",
+  "글자 {A}개 · {B}줄"
+ ],
  "screen.open_link": [
   "Open a link from {A}?",
   "{A}에서 보낸 링크를 열까요?"

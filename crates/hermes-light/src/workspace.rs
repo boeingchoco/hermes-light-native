@@ -757,6 +757,7 @@ impl Workspace {
                     crate::dialogs::plugin_question(
                         ta("screen.submit", &action.name),
                         text.clone(),
+                        Some(tab("screen.length", text.chars().count(), text.split('\n').count())),
                         t("composer.send"),
                         window,
                         cx,
@@ -788,6 +789,9 @@ impl Workspace {
                     screens.update(cx, |s, _| s.respond(i, generation, id, Some(json!(applied))));
                 }
             }
+            Kind::Hidden => {
+                window.push_notification(Notification::warning(ta("screen.hidden_text", &action.name)), cx);
+            }
             Kind::Notify(text) => {
                 window.push_notification(Notification::info(format!("{} · {}", action.name, text)), cx);
             }
@@ -797,6 +801,7 @@ impl Workspace {
                 crate::dialogs::plugin_question(
                     ta("screen.open_link", &action.name),
                     url.clone(),
+                    None,
                     t("screen.open"),
                     window,
                     cx,
