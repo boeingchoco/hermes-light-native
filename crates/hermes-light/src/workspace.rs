@@ -3,7 +3,7 @@
 use crate::actions::*;
 use crate::chat::{Chat, ChatEvent, Unsent};
 use crate::i18n::{t, ta, tab};
-use crate::prefs::Env;
+use crate::prefs::{Env, Notify};
 use crate::server::Server;
 use crate::settings::Settings;
 use crate::sidebar::{Sidebar, SidebarEvent, key_of, label_of, one_line};
@@ -307,7 +307,10 @@ impl Workspace {
         chat.update(cx, |chat, cx| chat.set_visible(true, window, cx));
         self.forget_old(window, cx);
         let key = chat.read(cx).key.clone();
-        self.remember(key.clone(), cx);
+        // The next start could not tell that the chat is read-only.
+        if !self.is_read_only(&chat, cx) {
+            self.remember(key.clone(), cx);
+        }
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_active(key.clone(), cx));
         if let Some(key) = key {
             self.mark_read(key, cx);
@@ -339,6 +342,13 @@ impl Workspace {
             self.server.read(cx).client.close(&key);
         }
         chat.update(cx, |chat, cx| chat.release(window, cx));
+    }
+
+    /// Chats of Telegram and similar apps and of scheduled runs.
+    fn is_read_only(&self, chat: &Entity<Chat>, cx: &App) -> bool {
+        let chat = chat.read(cx);
+        let row = chat.key.as_ref().and_then(|key| self.sidebar.read(cx).find(key));
+        chat.read_only || row.is_some_and(|row| row.slice != Slice::Recent)
     }
 
     fn remember(&self, key: Option<SessionKey>, cx: &mut Context<Self>) {
@@ -472,20 +482,12 @@ impl Workspace {
             (Some("message.complete"), _) if payload["outcome"] == "failed" => Kind::Error,
             _ => return,
         };
-        let prefs = &Env::get(cx).prefs.notify;
-        let wanted = prefs.enabled
-            && match kind {
-                Kind::Approval => prefs.approval,
-                Kind::Input => prefs.input,
-                Kind::Done => prefs.done,
-                Kind::Error => prefs.error,
-            };
-        let focused = window.is_window_active();
-        let elsewhere = *chat != self.active && matches!(kind, Kind::Approval | Kind::Input);
-        if !wanted || (focused && !elsewhere) || Instant::now() < self.quiet_until {
+        let read_only = self.is_read_only(chat, cx);
+        let (focused, open) = (window.is_window_active(), *chat == self.active);
+        let now = Instant::now();
+        if !calls(kind, &Env::get(cx).prefs.notify, read_only, focused, open) || now < self.quiet_until {
             return;
         }
-        let now = Instant::now();
         self.notified.retain(|_, at| now.duration_since(*at) < Duration::from_secs(1));
         if self.notified.insert((kind, key.clone()), now).is_some() {
             return;
@@ -719,6 +721,40 @@ impl Render for Workspace {
     }
 }
 
+/// Whether an event of a chat becomes a notification. While the user is in the app, only a question of a chat that is
+/// not the `open` one does.
+fn calls(kind: Kind, prefs: &Notify, read_only: bool, focused: bool, open: bool) -> bool {
+    let wanted = match kind {
+        Kind::Approval => prefs.approval,
+        Kind::Input => prefs.input,
+        Kind::Done => prefs.done,
+        Kind::Error => prefs.error,
+    };
+    let elsewhere = !open && matches!(kind, Kind::Approval | Kind::Input);
+    // The app that a read-only chat belongs to tells about it. Here it would be one more for each scheduled run.
+    prefs.enabled && wanted && !read_only && (!focused || elsewhere)
+}
+
 fn chat_slot(connection: &str, profile: &str) -> String {
     format!("{connection}/{profile}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn only_own_chats_call() {
+        let all = Notify::default();
+        for kind in [Kind::Approval, Kind::Input, Kind::Done, Kind::Error] {
+            assert!(calls(kind, &all, false, false, true));
+            assert!(!calls(kind, &all, true, false, true), "a chat of another app");
+            assert!(!calls(kind, &all, false, true, true), "the user looks at it");
+            assert!(!calls(kind, &Notify { enabled: false, ..all.clone() }, false, false, false));
+        }
+        assert!(calls(Kind::Approval, &all, false, true, false));
+        assert!(!calls(Kind::Done, &all, false, true, false));
+        assert!(!calls(Kind::Done, &Notify { done: false, ..all }, false, false, true));
+    }
 }
