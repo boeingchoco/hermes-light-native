@@ -61,6 +61,10 @@ size_kb=$((($(stat -c %s "$exe") + $(du -sb "$work/licenses" | cut -f1)) / 1024)
 cd "$here"
 "$MAKENSIS" -V2 -WX "-DAPP_EXE=$exe" "-DOUT_FILE=$installer" "-DVERSION=$version" "-DVERSION4=${version%%[-+]*}.0" \
   "-DSIZE_KB=$size_kb" "-DLICENSE_DIR=$work/licenses" installer.nsi
-cp "$exe" "$out/hermes-light-native-$version-x64.exe"
-(cd "$out" && sha256sum "$(basename "$installer")" "hermes-light-native-$version-x64.exe" | tee SHA256SUMS)
+portable=hermes-light-native-$version-x64
+cp "$exe" "$out/$portable.exe"
+# The installer brings the licences along. The bare exe has them beside it.
+rm -f "$out/$portable-licenses.zip"
+(cd "$work" && python3 -Im zipfile -c "$out/$portable-licenses.zip" licenses/)
+(cd "$out" && sha256sum "$(basename "$installer")" "$portable.exe" "$portable-licenses.zip" | tee SHA256SUMS)
 ls -l "$out"
