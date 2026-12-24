@@ -39,6 +39,8 @@ pub enum ConnState {
 #[derive(Clone, Debug)]
 pub enum ClientEvent {
     State(ConnState),
+    /// The first words of the gateway on each new connection. They name the skins of its profiles.
+    Ready(Value),
     /// Ordered, gap-free, duplicate-free events of an open chat (the `params` of the wire event).
     Session {
         key: SessionKey,
