@@ -1048,8 +1048,8 @@
   "제거"
  ],
  "set.remove_title": [
-  "Remove {A}?",
-  "{A} 서버를 제거할까요?"
+  "Remove “{A}”?",
+  "“{A}” 서버를 제거할까요?"
  ],
  "set.remove_text": [
   "This app forgets the sign-in and any unsent text for this machine. Your chats stay there.",
