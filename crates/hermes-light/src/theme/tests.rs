@@ -3,8 +3,9 @@
 
 use super::color::{BLACK, Rgb};
 use super::model::{Colors, Theme};
-use super::registry::built_in;
-use super::{from_package, from_text, skin};
+use super::registry::{Themes, built_in};
+use super::saved::Saved;
+use super::{Place, State, from_package, from_text, skin};
 use hermes_client::marketplace::Package;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
@@ -97,4 +98,77 @@ fn a_theme_is_read_in_the_shape_of_the_desktop_app() {
     let mut broken = written;
     broken["colors"]["primary"] = json!("pink");
     assert!(serde_json::from_value::<Theme>(broken).is_err());
+}
+
+fn at(profile: &str) -> Place {
+    Place { connection: "home".into(), profile: profile.into() }
+}
+
+fn skin_of(name: &str) -> Value {
+    json!({"name": name, "colors": {"background": "#101020", "ui_accent": "#ff33aa", "banner_text": "#eeeeee"}})
+}
+
+/// The look of the profile on the screen.
+fn look(state: &State, saved: &Saved) -> String {
+    Themes::new(saved, &state.contributed, state.place.as_ref()).chosen().name.clone()
+}
+
+#[test]
+fn a_skin_of_the_server_takes_the_place_of_a_pick_only_when_it_changes() {
+    let (mut state, mut saved) = (State { place: Some(at("work")), ..State::default() }, Saved::default());
+    let greeting = |name: &str| json!({"skin": skin_of(name), "skin_profile": "work"});
+    assert!(state.on_ready(&mut saved, "home", &greeting("neon")));
+    assert_eq!(look(&state, &saved), "neon", "nothing was picked yet");
+    assert!(!state.on_ready(&mut saved, "home", &greeting("neon")), "nothing new");
+
+    state.pick(&mut saved, Some(&at("work")), "ember");
+    state.on_ready(&mut saved, "home", &greeting("forest"));
+    assert_eq!(look(&state, &saved), "ember", "a connection never replaces a pick");
+    assert!(state.on_skin(&mut saved, "home", "work", &skin_of("neon")));
+    assert_eq!(look(&state, &saved), "neon");
+    state.pick(&mut saved, Some(&at("work")), "ember");
+    assert!(!state.on_skin(&mut saved, "home", "work", &skin_of("neon")), "told twice");
+    assert_eq!(look(&state, &saved), "ember");
+    assert!(state.on_skin(&mut saved, "home", "work", &json!({"name": "default"})));
+    assert_eq!(look(&state, &saved), "portal");
+    assert!(!state.on_skin(&mut saved, "home", "work", &json!({"colors": {}})));
+}
+
+#[test]
+fn a_skin_of_a_profile_that_is_not_on_the_screen_changes_nothing_there() {
+    let (mut state, mut saved) = (State { place: Some(at("default")), ..State::default() }, Saved::default());
+    state.pick(&mut saved, Some(&at("play")), "slate");
+    state.pick(&mut saved, Some(&at("default")), "ember");
+    let mut told = skin_of("neon");
+    told["profile"] = json!(" play ");
+    assert!(state.on_skin(&mut saved, "home", "default", &told), "it is kept for later");
+    assert_eq!(look(&state, &saved), "ember");
+    state.place = Some(at("play"));
+    assert_eq!(look(&state, &saved), "slate", "nobody saw the change, so the pick stays");
+    assert!(state.on_skin(&mut saved, "home", "default", &told), "now it is a change of what is on the screen");
+    assert_eq!(look(&state, &saved), "neon");
+    state.place = Some(Place { connection: "away".into(), profile: "play".into() });
+    let before = look(&state, &saved);
+    state.on_skin(&mut saved, "home", "default", &skin_of("forest"));
+    assert_eq!(look(&state, &saved), before, "another server");
+}
+
+#[test]
+fn a_plugin_replaces_its_themes_and_can_take_them_back() {
+    let theme = |name: &str| skin::to_theme(&skin_of(name)).unwrap();
+    let (mut state, mut saved) = (State::default(), Saved::default());
+    assert!(state.contribute(&mut saved, "a", vec![theme("one"), theme("two")]));
+    assert!(state.contribute(&mut saved, "b", vec![theme("three")]));
+    assert!(saved.contributed.is_empty(), "only what is in use is saved");
+    state.pick(&mut saved, None, "two");
+    assert_eq!(saved.contributed, [("a".to_owned(), vec![theme("two")])].into());
+    assert!(!state.contribute(&mut saved, "a", vec![theme("one"), theme("two")]), "the same again");
+
+    assert!(state.contribute(&mut saved, "a", vec![theme("one")]));
+    assert_eq!((look(&state, &saved).as_str(), saved.contributed.len()), ("portal", 0));
+    assert!(state.contribute(&mut saved, "a", vec![theme("two")]));
+    assert_eq!(look(&state, &saved), "two", "the pick is still there when the theme comes back");
+    assert!(state.contribute(&mut saved, "a", Vec::new()));
+    assert_eq!((look(&state, &saved).as_str(), state.contributed.len()), ("portal", 1));
+    assert!(!state.contribute(&mut saved, "a", Vec::new()));
 }

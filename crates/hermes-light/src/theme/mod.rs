@@ -71,6 +71,68 @@ struct State {
 
 impl Global for State {}
 
+impl State {
+    /// `false` when nothing changed.
+    fn contribute(&mut self, saved: &mut Saved, source: &str, themes: Vec<Theme>) -> bool {
+        if self.contributed.get(source).map_or(&[][..], Vec::as_slice) == themes {
+            return false;
+        }
+        match themes.is_empty() {
+            true => drop(self.contributed.remove(source)),
+            false => drop(self.contributed.insert(source.to_owned(), themes)),
+        }
+        saved.keep_contributed(&self.contributed);
+        true
+    }
+
+    /// Takes in what a server said about the skin of a profile. Only a change (`changed`) of the profile on the screen
+    /// takes the place of a pick. `false` when there was nothing new.
+    fn hear(&mut self, saved: &mut Saved, place: &Place, skin: &Value, changed: bool) -> bool {
+        let Some(report) = sync::Report::read(skin) else { return false };
+        let here = self.place.as_ref() == Some(place);
+        let apply = self.heard.entry(place.key()).or_default().hear(&report.name, changed && here);
+        // Every connection repeats what is known already.
+        let new = !saved.skins.get(&place.key()).cloned().unwrap_or_default().has(&report);
+        if new {
+            saved.skins.entry(place.key()).or_default().take(&report);
+        }
+        if apply {
+            self.pick(saved, Some(place), registry::name_of(&report.name));
+        }
+        new || apply
+    }
+
+    fn on_ready(&mut self, saved: &mut Saved, connection: &str, payload: &Value) -> bool {
+        let mut new = false;
+        for (profile, skin) in sync::reported(payload, &saved.profiles_of(connection)) {
+            new |= self.hear(saved, &Place { connection: connection.to_owned(), profile }, &skin, false);
+        }
+        new
+    }
+
+    fn on_skin(&mut self, saved: &mut Saved, connection: &str, profile: &str, payload: &Value) -> bool {
+        let named = payload["profile"].as_str().map(str::trim).filter(|name| !name.is_empty());
+        let profile = named.unwrap_or(profile).to_owned();
+        self.hear(saved, &Place { connection: connection.to_owned(), profile }, payload, true)
+    }
+
+    fn pick(&mut self, saved: &mut Saved, place: Option<&Place>, name: &str) {
+        self.preview = None;
+        saved.pick(place, name);
+        saved.keep_contributed(&self.contributed);
+        saved.drop_unused_accents();
+    }
+}
+
+/// Changes the state and what is saved of it together, and draws the result. `change` tells whether there is one.
+fn change(cx: &mut App, change: impl FnOnce(&mut State, &mut Saved) -> bool) {
+    let mut saved = Env::get(cx).prefs.themes.clone();
+    if change(cx.global_mut::<State>(), &mut saved) {
+        Env::edit(cx, |prefs| prefs.themes = saved);
+        paint(cx);
+    }
+}
+
 /// Before the first window: its first frame has the colours of the profile that comes on the screen.
 pub fn start(place: Option<Place>, cx: &mut App) {
     // The plugins that brought them are read later.
@@ -134,14 +196,10 @@ pub fn is_installed(name: &str, cx: &App) -> bool {
 
 pub fn pick(name: &str, cx: &mut App) {
     let place = place(cx);
-    let contributed = cx.global::<State>().contributed.clone();
-    cx.global_mut::<State>().preview = None;
-    Env::edit(cx, |prefs| {
-        prefs.themes.pick(place.as_ref(), name);
-        prefs.themes.keep_contributed(&contributed);
-        prefs.themes.drop_unused_accents();
+    change(cx, |state, saved| {
+        state.pick(saved, place.as_ref(), name);
+        true
     });
-    paint(cx);
 }
 
 pub fn set_mode(mode: Appearance, cx: &mut App) {
@@ -199,48 +257,17 @@ pub fn preview(theme: Option<Theme>, cx: &mut App) {
 /// gone by then has to be called with an empty list.
 #[allow(dead_code, reason = "for plugins, which this app does not run yet")]
 pub fn contribute(source: &str, themes: Vec<Theme>, cx: &mut App) {
-    let state = cx.global_mut::<State>();
-    if state.contributed.get(source).map_or(&[][..], Vec::as_slice) == themes {
-        return;
-    }
-    if themes.is_empty() {
-        state.contributed.remove(source);
-    } else {
-        state.contributed.insert(source.to_owned(), themes);
-    }
-    let contributed = state.contributed.clone();
-    Env::edit(cx, |prefs| prefs.themes.keep_contributed(&contributed));
-    paint(cx);
+    change(cx, |state, saved| state.contribute(saved, source, themes));
 }
 
 /// The server told which skins its profiles have, right after a connection was made. That never overrides a pick.
 pub fn on_ready(connection: &str, payload: &Value, cx: &mut App) {
-    for (profile, skin) in sync::reported(payload, &Env::get(cx).prefs.themes.profiles_of(connection)) {
-        hear(Place { connection: connection.to_owned(), profile }, &skin, false, cx);
-    }
+    change(cx, |state, saved| state.on_ready(saved, connection, payload));
 }
 
 /// The user or Hermes itself changed the skin of a profile. `profile` is for a server that does not say which one.
 pub fn on_skin(connection: &str, profile: &str, payload: &Value, cx: &mut App) {
-    let profile = payload["profile"].as_str().map(str::trim).filter(|name| !name.is_empty()).unwrap_or(profile);
-    hear(Place { connection: connection.to_owned(), profile: profile.to_owned() }, payload, true, cx);
-}
-
-fn hear(place: Place, skin: &Value, changed: bool, cx: &mut App) {
-    let Some(report) = sync::Report::read(skin) else { return };
-    let key = place.key();
-    let state = cx.global_mut::<State>();
-    let here = state.place.as_ref() == Some(&place);
-    let apply = state.heard.entry(key.clone()).or_default().hear(&report.name, changed && here);
-    let known = Env::get(cx).prefs.themes.skins.get(&key).cloned().unwrap_or_default();
-    // Every connection repeats what is known already.
-    if !known.has(&report) {
-        Env::edit(cx, |prefs| prefs.themes.skins.entry(key).or_default().take(&report));
-        paint(cx);
-    }
-    if apply {
-        pick(registry::name_of(&report.name), cx);
-    }
+    change(cx, |state, saved| state.on_skin(saved, connection, profile, payload));
 }
 
 /// The font that the user chose for the profile on the screen, as it was written.
@@ -299,7 +326,12 @@ fn apply(t: &Tokens, family: SharedString, percent: u32, cx: &mut App) {
     theme.mono_font_size = px(12. * scale);
     theme.radius = px(6.);
     theme.radius_lg = px(10.);
-    let k = &mut theme.colors;
+    color_components(t, &mut theme.colors);
+    // Buttons and dialogs read this second copy of the palette.
+    theme.tokens = (&theme.colors).into();
+}
+
+fn color_components(t: &Tokens, k: &mut component::ThemeColor) {
     k.background = t.chat;
     k.foreground = t.text;
     k.border = t.line;
@@ -336,6 +368,4 @@ fn apply(t: &Tokens, family: SharedString, percent: u32, cx: &mut App) {
     k.overlay = t.scrim;
     k.scrollbar_thumb = t.fill_strong;
     k.scrollbar_thumb_hover = t.line_field;
-    // Buttons and dialogs read this second copy of the palette.
-    theme.tokens = (&theme.colors).into();
 }
