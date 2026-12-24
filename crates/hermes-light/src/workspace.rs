@@ -125,6 +125,11 @@ impl Workspace {
         for unsent in unsent {
             this.give_unsent(unsent, window, cx);
         }
+        for unsent in crate::chat::left_behind(&this.connection.id, cx) {
+            if !this.chats.iter().any(|chat| Some(chat.read(cx).request()) == unsent.request()) {
+                this.give_unsent(unsent, window, cx);
+            }
+        }
         this
     }
 
@@ -142,7 +147,7 @@ impl Workspace {
             self.chats.insert(0, chat.clone());
             chat
         });
-        chat.update(cx, |chat, cx| chat.give_unsent(unsent, cx));
+        chat.update(cx, |chat, cx| chat.give_unsent(unsent, window, cx));
     }
 
     fn make_chat(
@@ -401,6 +406,7 @@ impl Workspace {
                     }
                     self.drop_chat(&chat, window, cx);
                 }
+                crate::chat::forget(&self.connection.id, key, cx);
             }
             // Its unsent words stay until the chat has to make room, in case it comes back.
             SidebarEvent::Archived(key) => {

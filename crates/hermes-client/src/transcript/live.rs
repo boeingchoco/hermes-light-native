@@ -345,7 +345,7 @@ impl Transcript {
         }
     }
 
-    fn turn_end(&self) -> usize {
+    pub(super) fn turn_end(&self) -> usize {
         self.rows
             .iter()
             .rposition(|row| !matches!(&row.kind, RowKind::User(user) if user.delivery == Delivery::Queued))

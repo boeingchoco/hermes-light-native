@@ -1,6 +1,6 @@
 //! Settings of this app and small bits of state that survive a restart. Nothing here is secret.
 
-use crate::{i18n::Language, theme::Appearance};
+use crate::{i18n::Language, outbox::Kept, theme::Appearance};
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -24,6 +24,8 @@ pub struct Prefs {
     pub last_chat: HashMap<String, String>,
     /// Unsent text by `connection/profile/chat`.
     pub drafts: HashMap<String, String>,
+    /// Messages the server has not taken, by the same key.
+    pub unsent: HashMap<String, Kept>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,6 +58,7 @@ impl Default for Prefs {
             last_profile: HashMap::new(),
             last_chat: HashMap::new(),
             drafts: HashMap::new(),
+            unsent: HashMap::new(),
         }
     }
 }

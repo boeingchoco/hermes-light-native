@@ -13,6 +13,7 @@ use crate::wire::{
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
 use reqwest::Method;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -84,8 +85,10 @@ pub fn is_picture(mime: &str) -> bool {
     matches!(mime, "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/heic" | "image/avif")
 }
 
-/// Parameters of a new chat. Keep them unchanged, `request_id` included, when trying again.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Parameters of a new chat. Keep them unchanged, `request_id` included, when trying again, also after a
+/// restart of the app.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct NewSession {
     pub request_id: String,
     pub profile: String,

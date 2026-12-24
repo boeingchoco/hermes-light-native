@@ -10,6 +10,7 @@ mod i18n;
 mod ime;
 mod log_file;
 mod model_menu;
+mod outbox;
 mod prefs;
 mod prompts;
 mod rows;

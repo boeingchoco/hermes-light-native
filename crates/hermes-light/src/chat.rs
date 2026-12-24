@@ -3,6 +3,7 @@
 use crate::composer::{Command, Composer, ComposerEvent, LocalFile, Status};
 use crate::i18n::{t, ta};
 use crate::model_menu::{ModelMenu, ModelMenuEvent, Pick};
+use crate::outbox::{Kept, Message, Mode, Outgoing, Refused, not_sent, refused};
 use crate::prefs::Env;
 use crate::prompts::PromptUi;
 use crate::rows::Group;
@@ -17,16 +18,14 @@ use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use hermes_client::api::{
-    Applied, Attachment, NewSession, Opened, Page, SlashCommand, SlashResult, Submit, SubmitMode,
-};
+use hermes_client::api::{Applied, Attachment, NewSession, Opened, Page, SlashCommand, SlashResult, Submit};
 use hermes_client::client::{Client, ConnState};
 use hermes_client::error::Error;
 use hermes_client::model::*;
 use hermes_client::transcript::Transcript;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Parsed answers kept for scrolling back without a new parse.
@@ -72,68 +71,46 @@ enum Picture {
 /// Decoded pictures kept per chat, up to 8 MB each. Older ones load again when they come into view.
 const KEEP_PICTURES: usize = 24;
 
-/// A message this window sent and may have to send again.
-#[derive(Clone)]
-struct Outgoing {
-    text: String,
-    files: Vec<LocalFile>,
-    /// Attachments of an earlier message that are on the server already.
-    stored: Vec<AttachmentChip>,
-    mode: Mode,
-    /// The turn that `Mode::Interrupt` meant when the message was sent. A later one is not its business.
-    interrupts: Option<String>,
-    /// Belongs to a continued goal. The server drops the message when that goal is gone by then.
-    goal: Option<Value>,
-    /// Files that are on the server, by their place in `files`. Another upload would get another name,
-    /// and the server takes a second try only with the same content.
-    uploaded: Arc<Mutex<HashMap<usize, Attachment>>>,
-    failed: Option<String>,
-    at: Instant,
-}
-
-impl Outgoing {
-    fn text(text: String, mode: Mode) -> Self {
-        Self {
-            text,
-            files: Vec::new(),
-            stored: Vec::new(),
-            mode,
-            interrupts: None,
-            goal: None,
-            uploaded: Arc::default(),
-            failed: None,
-            at: Instant::now(),
-        }
-    }
-
-    async fn upload(&self, client: &Client, key: &SessionKey) -> Result<Vec<Attachment>, Error> {
-        let mut attachments = Vec::new();
-        for chip in &self.stored {
-            attachments.push(again(client, key, chip).await?);
-        }
-        for (n, file) in self.files.iter().enumerate() {
-            let done = self.uploaded.lock().unwrap().get(&n).cloned();
-            let attachment = match done {
-                Some(attachment) => attachment,
-                None => client.upload(key, &file.name, file.mime, file.bytes.to_vec()).await?,
-            };
-            // The server moves a picture away when it takes the message, so that one is sent each time.
-            if !attachment.image {
-                self.uploaded.lock().unwrap().insert(n, attachment.clone());
-            }
-            attachments.push(attachment);
-        }
-        Ok(attachments)
-    }
-}
-
 /// What a chat holds that is nowhere else. Survives a new sign-in and a visit to another server.
 pub struct Unsent {
     pub key: Option<SessionKey>,
     pub profile: String,
     creating: Option<NewSession>,
     files: Vec<LocalFile>,
-    outbox: HashMap<String, Outgoing>,
+    outbox: Vec<Outgoing>,
+}
+
+impl Unsent {
+    /// Names the chat that the server has not made yet.
+    pub fn request(&self) -> Option<&str> {
+        self.creating.as_ref().map(|new| new.request_id.as_str())
+    }
+}
+
+/// New chats of an earlier run that did not get to the server with their first message.
+pub fn left_behind(server: &str, cx: &App) -> Vec<Unsent> {
+    let of_server = format!("{server}/");
+    let unsent = Env::get(cx).prefs.unsent.iter().filter(|(slot, _)| slot.starts_with(&of_server));
+    unsent
+        .filter_map(|(_, kept)| {
+            let creating = kept.create.clone()?;
+            let profile = creating.profile.clone();
+            let outbox = kept.clone().outbox();
+            Some(Unsent { key: None, profile, creating: Some(creating), files: Vec::new(), outbox })
+        })
+        .collect()
+}
+
+/// The chat was deleted, and what was written for it goes with it.
+pub fn forget(server: &str, key: &SessionKey, cx: &mut App) {
+    let slot = slot(server, &key.profile, &key.id);
+    let prefs = &Env::get(cx).prefs;
+    if prefs.drafts.contains_key(&slot) || prefs.unsent.contains_key(&slot) {
+        Env::edit(cx, |prefs| {
+            prefs.drafts.remove(&slot);
+            prefs.unsent.remove(&slot);
+        });
+    }
 }
 
 async fn bytes_of(client: &Client, profile: &str, reference: &str) -> Result<Vec<u8>, Error> {
@@ -146,7 +123,7 @@ async fn bytes_of(client: &Client, profile: &str, reference: &str) -> Result<Vec
 }
 
 /// The attachment behind a drawn chip, to send it once more.
-async fn again(client: &Client, key: &SessionKey, chip: &AttachmentChip) -> Result<Attachment, Error> {
+pub async fn again(client: &Client, key: &SessionKey, chip: &AttachmentChip) -> Result<Attachment, Error> {
     let path = &chip.reference;
     if !chip.image {
         let mime = "application/octet-stream".into();
@@ -193,14 +170,6 @@ fn still_news(held: Vec<Value>, opened: &Opened, before: usize) -> Vec<Value> {
         })
         .collect();
     held.into_iter().zip(keep).filter_map(|(event, keep)| keep.then_some(event)).collect()
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Now,
-    Queue,
-    /// Stop the running answer first.
-    Interrupt,
 }
 
 /// A choice that is shown before the server has confirmed it, or before there is a session.
@@ -301,7 +270,10 @@ pub struct Chat {
     groups: Vec<Span>,
     pictures: HashMap<String, Picture>,
     picture_tick: u64,
-    outbox: HashMap<String, Outgoing>,
+    /// In the order they were sent.
+    outbox: Vec<Outgoing>,
+    /// Where the settings keep the draft and the outbox of this chat.
+    kept_at: String,
     stopping: bool,
     /// What Enter does while an answer runs: `interrupt`, `steer` or `queue`.
     busy_mode: String,
@@ -328,8 +300,10 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let draft_key = draft_key(&server.read(cx).id, &profile, key.as_ref());
-        let draft = Env::get(cx).prefs.drafts.get(&draft_key).cloned().unwrap_or_default();
+        let kept_at = slot(&server.read(cx).id, &profile, key.as_ref().map_or(NEW, |key| &key.id));
+        let prefs = &Env::get(cx).prefs;
+        let draft = prefs.drafts.get(&kept_at).cloned().unwrap_or_default();
+        let outbox = prefs.unsent.get(&kept_at).cloned().unwrap_or_default().outbox();
         let agent = server.read(cx).agent_name(&profile);
         let composer = cx.new(|cx| Composer::new(ta("composer.ask", agent), draft, window, cx));
         let scroller = cx.new(|cx| MessageScrollerState::new(1, cx));
@@ -374,7 +348,8 @@ impl Chat {
             groups: Vec::new(),
             pictures: HashMap::new(),
             picture_tick: 0,
-            outbox: HashMap::new(),
+            outbox,
+            kept_at,
             stopping: false,
             busy_mode: "interrupt".into(),
             fast: false,
@@ -422,7 +397,7 @@ impl Chat {
 
     /// A new chat the server never made. No list shows it.
     pub fn is_stranded(&self) -> bool {
-        self.key.is_none() && self.outbox.values().any(|message| message.failed.is_some())
+        self.key.is_none() && self.outbox.iter().any(|outgoing| outgoing.failed.is_some())
     }
 
     pub fn running(&self) -> bool {
@@ -567,27 +542,67 @@ impl Chat {
     /// A load only knows what the server has. Messages that did not get there are drawn again. Call it
     /// right after a load: before it, their own rows look like rows of the server.
     fn redraw_unsent(&mut self, cx: &mut Context<Self>) {
-        self.settle_outbox();
-        let drawn = |id: &String| {
-            let user = |r: &Row| matches!(&r.kind, RowKind::User(u) if u.submission_id.as_ref() == Some(id));
+        self.settle_outbox(cx);
+        let drawn = |id: &str| {
+            let user = |r: &Row| matches!(&r.kind, RowKind::User(u) if u.submission_id.as_deref() == Some(id));
             self.transcript.rows().iter().any(user)
         };
-        let mut missing: Vec<_> = self.outbox.keys().filter(|id| !drawn(id)).cloned().collect();
-        missing.sort_by_key(|id| self.outbox[id].at);
-        for id in missing {
-            let message = self.outbox[&id].clone();
-            self.draw_sending(&id, &message, cx);
-            if let Some(reason) = message.failed {
-                let changes = self.transcript.local_failed(&id, reason);
+        let missing: Vec<_> = self.outbox.iter().filter(|outgoing| !drawn(&outgoing.message.id)).cloned().collect();
+        for outgoing in missing {
+            self.draw_sending(&outgoing, cx);
+            if let Some(line) = outgoing.failed {
+                let changes = self.transcript.local_failed(&outgoing.message.id, line);
                 self.apply_changes(changes, cx);
             }
         }
     }
 
     /// Sometimes the answer of the server gets lost and not the message. Then there is nothing to send again.
-    fn settle_outbox(&mut self) {
+    fn settle_outbox(&mut self, cx: &mut Context<Self>) {
+        let before = self.outbox.len();
         let transcript = &self.transcript;
-        self.outbox.retain(|id, message| message.failed.is_none() || !transcript.delivered(id));
+        let mut stored = Vec::new();
+        self.outbox.retain(|Outgoing { message, failed, .. }| {
+            if message.mode.corrects() {
+                let arrived = transcript.has_steer(&message.text, message.mark);
+                stored.extend(arrived.then(|| message.id.clone()));
+                return !arrived;
+            }
+            failed.is_none() || !transcript.delivered(&message.id)
+        });
+        for id in stored {
+            // Its stored row is on the screen.
+            let changes = self.transcript.local_remove(&id);
+            self.apply_changes(changes, cx);
+        }
+        if self.outbox.len() < before {
+            self.keep(cx);
+        }
+    }
+
+    fn outgoing(&mut self, id: &str) -> Option<&mut Outgoing> {
+        self.outbox.iter_mut().find(|outgoing| outgoing.message.id == id)
+    }
+
+    /// The server has it, or the user took it back.
+    fn forget_sent(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.outbox.retain(|outgoing| outgoing.message.id != id);
+        self.keep(cx);
+    }
+
+    /// The message stays on the screen with its buttons, under this line.
+    fn fail(&mut self, id: &str, line: String, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(outgoing) = self.outgoing(id) {
+            outgoing.failed = Some(line.clone());
+        }
+        let changes = self.transcript.local_failed(id, &line);
+        self.apply_changes(changes, cx);
+        // Some of its files may be on the server now.
+        self.keep(cx);
+        // On the screen the message itself says it, and a note would cover its buttons.
+        if !self.visible {
+            window.push_notification(Notification::error(line), cx);
+        }
     }
 
     /// The connection is back.
@@ -610,30 +625,54 @@ impl Chat {
         if files.is_empty() && outbox.is_empty() {
             return None;
         }
-        for message in outbox.values_mut() {
-            // It may have arrived. Sending it again under its id is safe in any case.
-            message.failed.get_or_insert_with(|| t("conn.not_connected").to_owned());
+        for outgoing in &mut outbox {
+            let corrects = outgoing.message.mode.corrects();
+            // It may have arrived.
+            outgoing.failed.get_or_insert_with(|| match corrects {
+                true => t("thread.maybe_sent").to_owned(),
+                false => not_sent(&Error::Offline),
+            });
         }
-        let creating = (self.key.is_none() && self.asked_to_create).then(|| self.creating.clone());
+        let creating = self.key.is_none().then(|| self.creating.clone());
         Some(Unsent { key: self.key.clone(), profile: self.profile.clone(), creating, files, outbox })
     }
 
-    pub fn give_unsent(&mut self, unsent: Unsent, cx: &mut Context<Self>) {
+    pub fn give_unsent(&mut self, unsent: Unsent, window: &mut Window, cx: &mut Context<Self>) {
         self.composer.update(cx, |composer, cx| composer.put_files(unsent.files, cx));
-        self.outbox.extend(unsent.outbox);
-        if let Some(creating) = unsent.creating {
+        if let Some(creating) = unsent.creating.filter(|_| !unsent.outbox.is_empty()) {
+            self.kept_at = slot(&self.server.read(cx).id, &self.profile, &creating.request_id);
             self.creating = creating;
             self.asked_to_create = true;
+            // What was typed after the message is kept beside it.
+            let draft = Env::get(cx).prefs.drafts.get(&self.kept_at).cloned().unwrap_or_default();
+            self.composer.update(cx, |composer, cx| composer.set_text(&draft, window, cx));
         }
+        self.merge_outbox(unsent.outbox);
+        self.keep(cx);
         // An existing chat draws them after its load.
         if self.key.is_none() {
             self.redraw_unsent(cx);
         }
     }
 
+    /// Those that are here already may lack their files.
+    fn merge_outbox(&mut self, more: Vec<Outgoing>) {
+        self.outbox.retain(|old| !more.iter().any(|new| new.message.id == old.message.id));
+        self.outbox.extend(more);
+    }
+
+    /// Names the request that makes this chat.
+    pub fn request(&self) -> &str {
+        &self.creating.request_id
+    }
+
     fn adopt(&mut self, key: SessionKey, cx: &mut Context<Self>) {
-        self.move_draft(&key, cx);
+        let there = slot(&self.server.read(cx).id, &self.profile, &key.id);
+        let kept = Env::get(cx).prefs.unsent.get(&there).cloned().unwrap_or_default().outbox();
+        let ours = std::mem::replace(&mut self.outbox, kept);
+        self.merge_outbox(ours);
         self.key = Some(key.clone());
+        self.keep(cx);
         cx.emit(ChatEvent::Adopted(key));
     }
 
@@ -714,7 +753,7 @@ impl Chat {
                         }
                         let changes = this.transcript.reconcile(page.rows);
                         this.apply_changes(changes, cx);
-                        this.settle_outbox();
+                        this.settle_outbox(cx);
                     }
                     Err(error) => {
                         this.stale = true;
@@ -778,7 +817,7 @@ impl Chat {
             self.turn_started = None;
             self.reconcile(window, cx);
         }
-        self.settle_outbox();
+        self.settle_outbox(cx);
         if self.running() {
             self.turn_started.get_or_insert_with(Instant::now);
             self.start_ticker(cx);
@@ -1143,7 +1182,8 @@ impl Chat {
         // During a load the server may be a turn ahead of the screen, so nothing is aimed at "the" turn.
         let aim = self.running() && !queue && !waiting && !self.loading;
         if aim && files.is_empty() && self.busy_mode != "queue" {
-            self.correct(text, self.busy_mode == "steer", window, cx);
+            let mode = if self.busy_mode == "steer" { Mode::Steer } else { Mode::Redirect };
+            self.send(Outgoing::text(text, mode), window, cx);
             return;
         }
         let mode = match self.running() {
@@ -1151,49 +1191,61 @@ impl Chat {
             true if queue || waiting || self.busy_mode != "interrupt" => Mode::Queue,
             true => Mode::Interrupt,
         };
-        self.send(Outgoing { files, ..Outgoing::text(text, mode) }, window, cx);
+        let mut outgoing = Outgoing::text(text, mode);
+        outgoing.files = files;
+        self.send(outgoing, window, cx);
     }
 
-    fn send(&mut self, mut message: Outgoing, window: &mut Window, cx: &mut Context<Self>) {
-        let pictures = message.files.iter().any(LocalFile::is_image) || message.stored.iter().any(|chip| chip.image);
+    fn send(&mut self, mut outgoing: Outgoing, window: &mut Window, cx: &mut Context<Self>) {
+        let message = &mut outgoing.message;
+        let pictures = outgoing.files.iter().any(LocalFile::is_image) || message.stored.iter().any(|chip| chip.image);
         if message.text.trim().is_empty() && pictures {
             // Kept in the message: sending it again must send the same words.
             message.text = t("composer.image_only").to_owned();
         }
-        if message.mode == Mode::Interrupt {
-            message.interrupts = self.running_admission();
+        match message.mode {
+            Mode::Interrupt => message.interrupts = self.running_admission(),
+            Mode::Steer | Mode::Redirect => message.mark = self.transcript.mark(&message.text),
+            _ => {}
         }
-        let submit = Submit::new(message.text.clone());
-        self.outbox.insert(submit.submission_id.clone(), message);
-        self.deliver(submit, window, cx);
+        let id = message.id.clone();
+        self.outbox.push(outgoing);
+        self.deliver(&id, window, cx);
         self.focus(window, cx);
     }
 
     /// Sends again under the same id, so the server cannot take it twice.
     pub(crate) fn resend(&mut self, submission: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(message) = self.outbox.get_mut(submission) else { return };
-        message.failed = None;
-        let mut submit = Submit::new(message.text.clone());
-        submit.submission_id = submission.to_owned();
-        self.deliver(submit, window, cx);
+        let Some(message) = self.failed(submission).map(|outgoing| outgoing.message) else { return };
+        if !message.lost.is_empty() {
+            // Without its files it is not the same message.
+            self.take_back(submission, window, cx);
+        } else if message.mode.corrects() && !self.running() {
+            self.send_as_prompt(submission, window, cx);
+        } else {
+            self.deliver(submission, window, cx);
+        }
+    }
+
+    fn failed(&self, id: &str) -> Option<Outgoing> {
+        self.outbox.iter().find(|outgoing| outgoing.message.id == id && outgoing.failed.is_some()).cloned()
     }
 
     /// Gives a message that could not be sent back to the message box.
     pub(crate) fn take_back(&mut self, submission: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let failed = |this: &Self, id: &str| this.outbox.get(id).filter(|message| message.failed.is_some()).cloned();
-        let Some(message) = failed(self, submission) else { return };
+        let Some(Outgoing { message, files: local, .. }) = self.failed(submission) else { return };
         let (client, profile, id) = (self.client(cx), self.profile.clone(), submission.to_owned());
         cx.spawn_in(window, async move |this, cx| {
             let stored = message.stored.clone();
             let typed = cx.background_spawn(async move { as_typed(&client, &profile, &stored).await }).await;
             let _ = this.update_in(cx, |this, window, cx| match typed {
-                Ok((mut files, lines)) if failed(this, &id).is_some() => {
-                    this.outbox.remove(&id);
+                Ok((mut files, lines)) if this.failed(&id).is_some() => {
                     let changes = this.transcript.local_remove(&id);
                     this.apply_changes(changes, cx);
-                    files.extend(message.files);
+                    files.extend(local);
                     let text = lines + &message.text;
                     this.composer.update(cx, |c, cx| c.restore(&text, files, window, cx));
+                    this.forget_sent(&id, cx);
                     this.focus(window, cx);
                 }
                 Ok(_) => {}
@@ -1203,68 +1255,117 @@ impl Chat {
         .detach();
     }
 
-    fn deliver(&mut self, mut submit: Submit, window: &mut Window, cx: &mut Context<Self>) {
-        let id = submit.submission_id.clone();
-        let Some(message) = self.outbox.get(&id).cloned() else { return };
-        self.draw_sending(&id, &message, cx);
+    /// Sends a message of the outbox, for the first time or again.
+    fn deliver(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(outgoing) = self.outgoing(id) else { return };
+        outgoing.failed = None;
+        let outgoing = outgoing.clone();
+        self.draw_sending(&outgoing, cx);
         self.scroller.update(cx, |list, cx| list.scroll_to_end(cx));
-        self.save_draft(cx);
-        submit.goal_resume = message.goal.clone();
+        if outgoing.message.mode.corrects() {
+            self.deliver_correction(outgoing.message, window, cx);
+        } else {
+            self.deliver_prompt(outgoing, window, cx);
+        }
+        // Not later: a new chat that is opened now must not show these words again.
+        self.keep(cx);
+    }
+
+    fn deliver_prompt(&mut self, outgoing: Outgoing, window: &mut Window, cx: &mut Context<Self>) {
+        let message = &outgoing.message;
+        let id = message.id.clone();
+        let mut submit = Submit {
+            text: message.text.clone(),
+            submission_id: id.clone(),
+            attachments: Vec::new(),
+            mode: message.submit_mode(),
+            goal_resume: message.goal.clone(),
+        };
         let client = self.client(cx);
         let ensure = self.ensure_session(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let sent = async {
                 let key = ensure.await?;
-                submit.mode = match (message.mode, message.interrupts.clone()) {
-                    (Mode::Interrupt, Some(admission_id)) => SubmitMode::Interrupt { admission_id },
-                    (Mode::Queue | Mode::Interrupt, _) => SubmitMode::Queue,
-                    (Mode::Now, _) => SubmitMode::Now,
-                };
                 // Encoding a large file takes long enough to stop the window.
                 let (uploader, to) = (client.clone(), key.clone());
-                let upload = cx.background_spawn(async move { message.upload(&uploader, &to).await });
+                let upload = cx.background_spawn(async move { outgoing.upload(&uploader, &to).await });
                 submit.attachments = upload.await?;
                 client.submit(&key, submit).await
             };
             let result: Result<_, Error> = sent.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(_) => {
-                    this.outbox.remove(&id);
-                }
+                Ok(_) => this.forget_sent(&id, cx),
                 // Only the answer was lost.
-                Err(_) if this.transcript.delivered(&id) => {
-                    this.outbox.remove(&id);
-                }
+                Err(_) if this.transcript.delivered(&id) => this.forget_sent(&id, cx),
                 Err(error) => {
-                    let reason = explain(&error);
-                    if let Some(message) = this.outbox.get_mut(&id) {
-                        message.failed = Some(reason.clone());
-                        if error.reason() == "session_busy" {
-                            // Refused for good under this kind. Next time it waits for its turn.
-                            message.mode = Mode::Queue;
-                        }
+                    if error.reason() == "session_busy"
+                        && let Some(outgoing) = this.outgoing(&id)
+                    {
+                        // Refused for good under this kind. Next time it waits for its turn.
+                        outgoing.message.mode = Mode::Queue;
                     }
-                    let changes = this.transcript.local_failed(&id, reason);
-                    this.apply_changes(changes, cx);
-                    // On the screen the message itself says it, and a note would cover its buttons.
-                    if !this.visible {
-                        toast(&error, t("thread.send_failed"), window, cx);
-                    }
+                    this.fail(&id, not_sent(&error), window, cx);
                 }
             });
         })
         .detach();
     }
 
-    fn draw_sending(&mut self, submission: &str, message: &Outgoing, cx: &mut Context<Self>) {
-        let chips = message.files.iter().enumerate().map(|(n, file)| AttachmentChip {
+    /// Text typed while an answer runs changes that answer. The server has no id for it, so a second try is
+    /// up to the user.
+    fn deliver_correction(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.key.clone() else { return };
+        let client = self.client(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Message { id, text, mode, .. } = message;
+            let result = match mode {
+                Mode::Steer => client.steer(&key, &text).await,
+                _ => client.redirect(&key, &text).await,
+            };
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.outgoing(&id).is_none() {
+                    return; // Its stored row came first.
+                }
+                let Err(error) = result else {
+                    let changes = this.transcript.local_steered(&id);
+                    this.apply_changes(changes, cx);
+                    return this.forget_sent(&id, cx);
+                };
+                match refused(&error) {
+                    Refused::TooLate => this.send_as_prompt(&id, window, cx),
+                    Refused::Unknown => this.fail(&id, t("thread.maybe_sent").to_owned(), window, cx),
+                    Refused::NotSent => this.fail(&id, not_sent(&error), window, cx),
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The answer that these words were for is over: an ordinary message then.
+    fn send_as_prompt(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = if self.running() { Mode::Queue } else { Mode::Now };
+        let Some(outgoing) = self.outgoing(id) else { return };
+        outgoing.message.mode = mode;
+        let changes = self.transcript.local_remove(id);
+        self.apply_changes(changes, cx);
+        self.deliver(id, window, cx);
+    }
+
+    fn draw_sending(&mut self, outgoing: &Outgoing, cx: &mut Context<Self>) {
+        let Outgoing { message, files, .. } = outgoing;
+        if message.mode.corrects() {
+            let changes = self.transcript.local_steer(&message.id, &message.text);
+            self.apply_changes(changes, cx);
+            return;
+        }
+        let chips = files.iter().enumerate().map(|(n, file)| AttachmentChip {
             name: file.name.clone(),
             image: file.is_image(),
             // Two pasted pictures have the same name.
-            reference: format!("local:{submission}:{n}"),
+            reference: format!("local:{}:{n}", message.id),
         });
         let chips = message.stored.iter().cloned().chain(chips).collect::<Vec<_>>();
-        for (chip, file) in chips[message.stored.len()..].iter().zip(&message.files) {
+        for (chip, file) in chips[message.stored.len()..].iter().zip(files) {
             if chip.image && !self.pictures.contains_key(&chip.reference) {
                 self.pictures.insert(chip.reference.clone(), Picture::Loading);
                 let (reference, bytes) = (chip.reference.clone(), file.bytes.clone());
@@ -1279,7 +1380,7 @@ impl Chat {
                 .detach();
             }
         }
-        let changes = self.transcript.local_send(submission, &message.text, chips);
+        let changes = self.transcript.local_send(&message.id, &message.text, chips);
         self.apply_changes(changes, cx);
         cx.notify();
     }
@@ -1342,32 +1443,6 @@ impl Chat {
             Some(fast) => (self.fast, self.picks.fast) = (fast, None),
             None => {}
         }
-    }
-
-    /// Text typed while an answer runs changes that answer.
-    fn correct(&mut self, text: String, steer: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(key) = self.key.clone() else { return };
-        let client = self.client(cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let result = if steer { client.steer(&key, &text).await } else { client.redirect(&key, &text).await };
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok(_) => {
-                    let changes = this.transcript.local_steer(&text);
-                    this.apply_changes(changes, cx);
-                    this.scroller.update(cx, |list, cx| list.scroll_to_end(cx));
-                }
-                // The answer ended a moment ago: an ordinary message then.
-                Err(error) if error.is_transient() => {
-                    this.composer.update(cx, |c, cx| c.restore(&text, Vec::new(), window, cx));
-                    toast(&error, t("thread.send_failed"), window, cx);
-                }
-                Err(_) => {
-                    let mode = if this.running() { Mode::Queue } else { Mode::Now };
-                    this.send(Outgoing::text(text, mode), window, cx);
-                }
-            });
-        })
-        .detach();
     }
 
     pub fn stop(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1434,7 +1509,9 @@ impl Chat {
                 self.send(Outgoing::text(rest, mode), window, cx);
             }
             // Whatever Enter does during an answer: this command says it.
-            "/steer" if !rest.is_empty() && self.running() => self.correct(rest, true, window, cx),
+            "/steer" if !rest.is_empty() && self.running() => {
+                self.send(Outgoing::text(rest, Mode::Steer), window, cx);
+            }
             _ => self.run_slash(trimmed.to_owned(), 0, window, cx),
         }
         self.save_draft(cx);
@@ -1453,7 +1530,9 @@ impl Chat {
                         window.push_notification(Notification::info(notice), cx);
                     }
                     let mode = if this.running() { Mode::Queue } else { Mode::Now };
-                    this.send(Outgoing { goal: goal_resume, ..Outgoing::text(text, mode) }, window, cx);
+                    let mut outgoing = Outgoing::text(text, mode);
+                    outgoing.message.goal = goal_resume;
+                    this.send(outgoing, window, cx);
                 }
                 Ok(SlashResult::Prefill(text)) => {
                     this.composer.update(cx, |c, cx| c.restore(&text, Vec::new(), window, cx));
@@ -1550,6 +1629,13 @@ impl Chat {
         }})
     }
 
+    /// A new message in place of one that had these attachments.
+    fn send_with(&mut self, text: String, stored: Vec<AttachmentChip>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut outgoing = Outgoing::text(text, Mode::Now);
+        outgoing.message.stored = stored;
+        self.send(outgoing, window, cx);
+    }
+
     /// Takes the last message back into the message box, with its attachments.
     fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((row, user)) = self.last_user() else { return };
@@ -1578,7 +1664,7 @@ impl Chat {
         if let Some((row, UserRow { text, attachments: stored, .. })) = self.last_user() {
             let known = self.transcript.user_rows();
             self.rewind(row, known, window, cx, move |this, window, cx| {
-                this.send(Outgoing { stored, ..Outgoing::text(text, Mode::Now) }, window, cx);
+                this.send_with(text, stored, window, cx);
             });
         } else {
             // The server did not store the failed turn, so there is nothing to take back.
@@ -1612,7 +1698,7 @@ impl Chat {
                 let (stored, known) = (user.attachments.clone(), known.clone());
                 let _ = this.update(cx, |this, cx| {
                     this.rewind(row, known, window, cx, move |this, window, cx| {
-                        this.send(Outgoing { stored, ..Outgoing::text(text, Mode::Now) }, window, cx);
+                        this.send_with(text, stored, window, cx);
                     });
                 });
             },
@@ -1922,34 +2008,45 @@ impl Chat {
 
     /// Writes a draft that still waits for its pause in typing.
     fn flush_draft(&mut self, cx: &mut App) {
-        if self.draft_task.take().is_none() {
-            return;
+        if self.draft_task.is_some() {
+            self.keep(cx);
         }
-        let text = self.composer.read(cx).text(cx);
-        let key = draft_key(&self.server.read(cx).id, &self.profile, self.key.as_ref());
-        if Env::get(cx).prefs.drafts.get(&key).map(String::as_str).unwrap_or_default() == text {
+    }
+
+    /// A new chat has a place of its own only while messages of it are on their way.
+    fn slot(&self, cx: &App) -> String {
+        let id = match &self.key {
+            Some(key) => &key.id,
+            None if self.outbox.is_empty() => NEW,
+            None => &self.creating.request_id,
+        };
+        slot(&self.server.read(cx).id, &self.profile, id)
+    }
+
+    /// Writes down what exists only here: the words in the box and the messages the server has not taken.
+    fn keep(&mut self, cx: &mut App) {
+        self.draft_task = None;
+        let text = Some(self.composer.read(cx).text(cx)).filter(|text| !text.trim().is_empty());
+        let create = self.key.is_none().then_some(&self.creating);
+        let kept = Some(Kept::new(create, &self.outbox)).filter(|kept| !kept.is_empty());
+        let now = self.slot(cx);
+        let before = std::mem::replace(&mut self.kept_at, now.clone());
+        let prefs = &Env::get(cx).prefs;
+        if before == now && prefs.drafts.get(&now) == text.as_ref() && prefs.unsent.get(&now) == kept.as_ref() {
             return;
         }
         Env::edit(cx, |prefs| {
-            if text.trim().is_empty() {
-                prefs.drafts.remove(&key);
-            } else {
-                prefs.drafts.insert(key, text);
-            }
+            prefs.drafts.remove(&before);
+            prefs.unsent.remove(&before);
+            match text {
+                Some(text) => prefs.drafts.insert(now.clone(), text),
+                None => prefs.drafts.remove(&now),
+            };
+            match kept {
+                Some(kept) => prefs.unsent.insert(now, kept),
+                None => prefs.unsent.remove(&now),
+            };
         });
-    }
-
-    fn move_draft(&mut self, to: &SessionKey, cx: &mut Context<Self>) {
-        let server = self.server.read(cx).id.clone();
-        let from = draft_key(&server, &self.profile, self.key.as_ref());
-        let to = draft_key(&server, &to.profile, Some(to));
-        if from != to && Env::get(cx).prefs.drafts.contains_key(&from) {
-            Env::edit(cx, |prefs| {
-                if let Some(text) = prefs.drafts.remove(&from) {
-                    prefs.drafts.insert(to, text);
-                }
-            });
-        }
     }
 
     // ---- drawing ----
@@ -2335,8 +2432,12 @@ fn flip<T: std::hash::Hash + Eq + Copy>(set: &mut HashSet<T>, item: T) {
     }
 }
 
-fn draft_key(server: &str, profile: &str, key: Option<&SessionKey>) -> String {
-    format!("{server}/{profile}/{}", key.map_or("new", |k| k.id.as_str()))
+/// The place of the chats that have nothing on their way yet.
+const NEW: &str = "new";
+
+/// Names a chat in the settings.
+fn slot(server: &str, profile: &str, id: &str) -> String {
+    format!("{server}/{profile}/{id}")
 }
 
 /// The server will not let this app write there, however often it asks.

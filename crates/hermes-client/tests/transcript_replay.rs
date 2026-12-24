@@ -567,7 +567,9 @@ fn late_reasoning_and_steer_are_single_rows() {
     let mut s = Shadow::default();
     s.apply(&e("message.start", json!({"turn_id":"one"})));
     s.apply(&e("message.delta", json!({"text":"before"})));
-    let changes = s.transcript.local_steer("change");
+    let changes = s.transcript.local_steer("s", "change");
+    s.check(&changes);
+    let changes = s.transcript.local_steered("s");
     s.check(&changes);
     s.apply(&e("message.interim", json!({"already_streamed":true,"text":"","segment":0})));
     s.apply(&e("message.delta", json!({"text":"after","segment":1,"offset":0})));
@@ -575,6 +577,62 @@ fn late_reasoning_and_steer_are_single_rows() {
     assert_eq!(s.texts(), ["before", "after"]);
     assert!(matches!(&s.rows[1].kind,RowKind::User(u) if u.steer));
     assert!(matches!(&s.rows[2].kind,RowKind::Reasoning{text,..} if text=="think"));
+}
+
+#[test]
+fn words_for_the_running_turn_are_found_again_among_the_stored_rows() {
+    let words = "중간에 방향을 바꿔줘";
+    let stored = page("transcript-steer", 1);
+    let mut s = Shadow::default();
+    s.load(stored[..1].to_vec(), &json!({"running": true}), &[]);
+    let mark = s.transcript.mark(words);
+    let changes = s.transcript.local_steer("s", words);
+    s.check(&changes);
+    let delivery = |s: &Shadow| match &s.rows.last().unwrap().kind {
+        RowKind::User(user) if user.steer => user.delivery.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(delivery(&s), Delivery::Sending, "on the screen before the server answers");
+    assert!(!s.transcript.has_steer(words, mark));
+
+    // The answer got lost. Whether the words did too is in the stored rows.
+    let changes = s.transcript.local_failed("s", "maybe");
+    s.check(&changes);
+    assert_eq!(delivery(&s), Delivery::Failed("maybe".into()));
+    s.load(stored.clone(), &Value::Null, &[]);
+    assert!(s.transcript.has_steer(words, mark));
+    assert!(!s.transcript.has_steer("바꿔줘", mark), "part of a line is not the same message");
+    assert!(!s.transcript.has_steer(words, s.transcript.mark(words)), "an older remark is not this one");
+}
+
+#[test]
+fn the_same_words_twice_need_two_stored_rows() {
+    let row = |id: i64, text: &str| json!({"id": id, "role": "user", "content": text, "display_kind": "steer"});
+    let mut s = Shadow::default();
+    s.load(vec![], &json!({"running": true}), &[]);
+    let first = s.transcript.mark("더 짧게");
+    let changes = s.transcript.local_steer("a", "더 짧게");
+    s.check(&changes);
+    let second = s.transcript.mark("더 짧게");
+    s.load(vec![row(5, "더 짧게")], &Value::Null, &[]);
+    assert!(s.transcript.has_steer("더 짧게", first));
+    assert!(!s.transcript.has_steer("더 짧게", second));
+    // The server joins remarks that wait for the same step.
+    s.load(vec![row(5, "더 짧게\n더 짧게")], &Value::Null, &[]);
+    assert!(s.transcript.has_steer("더 짧게", second));
+}
+
+#[test]
+fn a_prompt_with_the_same_words_is_not_a_remark() {
+    let row = |id: i64, meta: Value| json!({"id": id, "role": "user", "content": "계속", "display_metadata": meta});
+    let mut s = Shadow::default();
+    s.load(vec![], &json!({"running": true}), &[]);
+    let mark = s.transcript.mark("계속");
+    s.load(vec![row(5, json!({"submission_id": "p"}))], &Value::Null, &[]);
+    assert!(!s.transcript.has_steer("계속", mark));
+    // The server stores a redirect like a prompt, but without an id.
+    s.load(vec![row(6, Value::Null)], &Value::Null, &[]);
+    assert!(s.transcript.has_steer("계속", mark));
 }
 
 #[test]
