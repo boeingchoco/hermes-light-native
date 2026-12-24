@@ -287,8 +287,15 @@ fn import_row(row: &Value, tokens: &Value, open: Opener) -> Option<Connection> {
     // One that cannot be sent must not cost the others.
     endpoint.headers = headers.filter_map(|(name, value)| header(name, &open(value)?).ok()).collect();
     let credential = if row["authMode"] == "oauth" {
-        let bound = row["id"].as_str().and_then(|id| tokens["tokens"].get(id));
-        bound.or_else(|| tokens["unbound"].get(&endpoint.base)).and_then(import_login)
+        // A connection may name another server by now than the one that gave out its login.
+        let issued_here = |login: &&Value| {
+            let issuer = login["baseUrl"].as_str().and_then(|url| Endpoint::parse(url).ok());
+            issuer.is_some_and(|issuer| issuer.base == endpoint.base)
+        };
+        match row["id"].as_str().and_then(|id| tokens["tokens"].get(id)) {
+            Some(login) => Some(login).filter(issued_here).and_then(import_login),
+            None => tokens["unbound"].get(&endpoint.base).and_then(import_login),
+        }
     } else {
         open(&row["token"]).filter(|token| !token.is_empty()).map(Credential::Token)
     };
@@ -502,7 +509,8 @@ mod tests {
                 {"id":"behind-access","kind":"remote","label":"Behind Access","url":"https://hln.test:18773/hermes","authMode":"oauth",
                  "headers":{"CF-Access-Client-Id":{"value":"id.access"},"Host":{"value":"other"},"no name":{"value":"x"}}}]}));
         folder.write("Local/hermes/gateway-connection-tokens.json", &json!({
-            "tokens":{"behind-access":{"accessToken":"AT","refreshToken":"RT","expiresAt":1798094483,"provider":"basic","userId":"tester"}},
+            "tokens":{"behind-access":{"accessToken":"AT","refreshToken":"RT","expiresAt":1798094483,"provider":"basic","userId":"tester",
+                "baseUrl":"HTTPS://hln.test:18773/hermes/"}},
             "unbound":{"https://sso.example":{"accessToken":"A","refreshToken":"R","provider":"nous"}}}));
         let found = importable(&folder.0.join("Roaming"));
         let labels: Vec<_> = found.iter().map(|c| c.label.as_str()).collect();
@@ -511,6 +519,24 @@ mod tests {
         assert_eq!(found[0].endpoint.headers, [("CF-Access-Client-Id".to_owned(), "id.access".to_owned())]);
         assert_eq!(found[1].credential, Credential::Token("tok".into()));
         assert_eq!(found[2].credential, Credential::None); // a rotating login is not shared
+    }
+
+    #[test]
+    fn a_login_stays_with_the_server_that_gave_it_out() {
+        let row = json!({"id":"moved","kind":"remote","url":"https://new.example","authMode":"oauth"});
+        let import = |login: Value| {
+            let tokens = json!({"tokens":{"moved":login},"unbound":{"https://new.example":{"accessToken":"A","refreshToken":"R","provider":"basic"}}});
+            import_row(&row, &tokens, &|_| None).unwrap().credential
+        };
+        let login = json!({"accessToken":"AT","refreshToken":"RT","provider":"basic"});
+        assert_eq!(import(login.clone()), Credential::None, "the server is not known");
+        for (issuer, fits) in
+            [("https://old.example", false), ("http://new.example", false), ("https://new.example/", true)]
+        {
+            let mut login = login.clone();
+            login["baseUrl"] = issuer.into();
+            assert_eq!(import(login) != Credential::None, fits, "{issuer}");
+        }
     }
 
     #[cfg(not(windows))] // `unprotect` is the identity here, so a test can wrap the key itself
