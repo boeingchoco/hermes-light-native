@@ -114,7 +114,8 @@ pub enum Delivery {
 pub struct AttachmentChip {
     pub name: String,
     pub image: bool,
-    /// Path on the server, or a `data:` URL. Never a local path.
+    /// Path of a picture on the server, or a `data:` URL. For a file what follows `@file:`, with its quotes.
+    /// Never a local path.
     pub reference: String,
 }
 

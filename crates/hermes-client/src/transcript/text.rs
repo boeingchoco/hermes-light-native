@@ -13,15 +13,38 @@ pub(super) fn content(value: &Value, chips: &mut Vec<AttachmentChip>) -> String 
         } else if let Some(url) =
             field(&part["image_url"], "url").or_else(|| field(part, "image_url")).or_else(|| field(part, "url"))
         {
-            chip(chips, url, true);
+            chip(chips, url, url, true);
         }
     }
     lines.join("\n")
 }
 
-fn chip(chips: &mut Vec<AttachmentChip>, path: &str, image: bool) {
-    let path = path.trim();
-    if path.is_empty() || chips.iter().any(|c| c.reference == path) {
+const QUOTES: [char; 3] = ['`', '"', '\''];
+
+/// Splits `"a name"rest`. The server and other clients put quotes around a path with spaces or brackets.
+fn unquote(value: &str) -> Option<(&str, &str)> {
+    let quote = value.chars().next().filter(|c| QUOTES.contains(c))?;
+    value[1..].split_once(quote).filter(|(path, _)| !path.is_empty())
+}
+
+fn quote(path: &str) -> String {
+    let special = |c: char| c.is_whitespace() || "()[]{}<>".contains(c) || QUOTES.contains(&c);
+    match QUOTES.iter().find(|quote| !path.contains(**quote)) {
+        Some(quote) if path.contains(special) => format!("{quote}{path}{quote}"),
+        _ => path.into(),
+    }
+}
+
+/// The path in what follows `@file:`, or `None` when the line goes on with other words.
+fn file_path(value: &str) -> Option<&str> {
+    let (path, rest) = unquote(value).unwrap_or((value, ""));
+    let lines = |c: char| c.is_ascii_digit() || matches!(c, ':' | '-');
+    let whole = if value.starts_with(QUOTES) { rest.chars().all(lines) } else { !value.contains(char::is_whitespace) };
+    whole.then_some(path)
+}
+
+fn chip(chips: &mut Vec<AttachmentChip>, path: &str, reference: &str, image: bool) {
+    if path.is_empty() || chips.iter().any(|c| c.reference == reference) {
         return;
     }
     let name = if path.starts_with("data:") {
@@ -37,7 +60,7 @@ fn chip(chips: &mut Vec<AttachmentChip>, path: &str, image: bool) {
         }
         name
     };
-    chips.push(AttachmentChip { name: name.into(), reference: path.into(), image });
+    chips.push(AttachmentChip { name: name.into(), reference: reference.into(), image });
 }
 
 pub(super) fn user(text: &str, id: Option<&str>, mut chips: Vec<AttachmentChip>, steer: bool) -> UserRow {
@@ -50,18 +73,20 @@ pub(super) fn user(text: &str, id: Option<&str>, mut chips: Vec<AttachmentChip>,
         if s.starts_with("[OUT-OF-BAND USER MESSAGE") || s == "[/OUT-OF-BAND USER MESSAGE]" {
             continue;
         }
-        if let Some(path) = s.strip_prefix("@image:") {
-            chip(&mut chips, path, true);
-        } else if let Some(path) = s.strip_prefix("MEDIA:") {
+        let bare = |value| unquote(str::trim(value)).map_or(value.trim(), |(path, _)| path);
+        if let Some(path) = s.strip_prefix("@image:").map(bare) {
+            chip(&mut chips, path, path, true);
+        } else if let Some(path) = s.strip_prefix("MEDIA:").map(bare) {
             let image = matches!(
                 path.rsplit('.').next().map(str::to_ascii_lowercase).as_deref(),
                 Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "heic")
             );
-            chip(&mut chips, path, image);
+            chip(&mut chips, path, &if image { path.into() } else { quote(path) }, image);
         } else if lines.is_empty()
-            && let Some(path) = s.strip_prefix("@file:")
+            && let Some(value) = s.strip_prefix("@file:")
+            && let Some(path) = file_path(value)
         {
-            chip(&mut chips, path, false);
+            chip(&mut chips, path, value, false);
         } else if !lines.is_empty() || !s.is_empty() {
             lines.push(line);
         }

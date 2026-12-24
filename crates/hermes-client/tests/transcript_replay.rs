@@ -700,6 +700,42 @@ fn a_subagent_that_failed_shows_what_it_left() {
 }
 
 #[test]
+fn attachments_of_other_clients_keep_their_whole_names() {
+    let user = |content: &str| {
+        let mut s = Shadow::default();
+        s.load(vec![json!({"id": 1, "role": "user", "content": content})], &Value::Null, &[]);
+        let RowKind::User(user) = &s.rows[0].kind else { panic!("{:?}", s.rows) };
+        user.clone()
+    };
+    let chip =
+        |name: &str, reference: &str, image| AttachmentChip { name: name.into(), reference: reference.into(), image };
+
+    // The path of a picture is asked for as it is.
+    let row = user("이거 봐\n@image:`/srv/Screenshot (1).png`");
+    assert_eq!(row.attachments, [chip("Screenshot (1).png", "/srv/Screenshot (1).png", true)]);
+    assert_eq!(row.text, "이거 봐");
+    let old = user("@image:C:\\Users\\John Doe\\photo.png");
+    assert_eq!(old.attachments[0].name, "photo.png");
+
+    // A file is named to the server again, so it keeps the quotes.
+    let row = user("@file:`up/최종 보고서 (1).pdf`\n@file:\"b`c.md\":3-9\n@file:notes.md\n\n요약해 줘");
+    let files = [
+        chip("최종 보고서 (1).pdf", "`up/최종 보고서 (1).pdf`", false),
+        chip("b`c.md", "\"b`c.md\":3-9", false),
+        chip("notes.md", "notes.md", false),
+    ];
+    assert_eq!(row.attachments, files);
+    assert_eq!(row.text, "요약해 줘");
+    let voice = user("들어 봐\nMEDIA:/srv/voice note.ogg");
+    assert_eq!(voice.attachments, [chip("voice note.ogg", "`/srv/voice note.ogg`", false)]);
+
+    // A file named in a sentence is not an attachment.
+    let row = user("@file:src/main.rs 이 파일 설명해 줘");
+    assert_eq!(row.text, "@file:src/main.rs 이 파일 설명해 줘");
+    assert!(row.attachments.is_empty());
+}
+
+#[test]
 fn an_approval_without_a_command_shows_its_description() {
     let mut s = Shadow::default();
     s.apply(&e(
