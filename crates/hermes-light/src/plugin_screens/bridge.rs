@@ -50,6 +50,9 @@ fn refusal(error: &Error) -> Value {
 fn busy() -> Value {
     json!({"status": 429, "detail": "too many requests at once"})
 }
+fn too_large() -> Value {
+    json!({"status": 413, "detail": "the answer is too large"})
+}
 
 /// A request after its check, before it goes out.
 enum Reading {
@@ -95,7 +98,10 @@ impl Screens {
         if self.alive(i, generation) {
             self.rows[i].calls.remove(&id);
             let ok = answer.is_ok();
-            self.rows[i].send(Event::Reply { id, ok, value: answer.unwrap_or_else(|why| why) })
+            let value = answer.unwrap_or_else(|why| why);
+            if !self.rows[i].offer(Event::Reply { id, ok, value }) {
+                self.rows[i].send(Event::Reply { id, ok: false, value: too_large() })
+            }
         }
     }
     pub(crate) fn signal(&mut self, kind: &str) {
