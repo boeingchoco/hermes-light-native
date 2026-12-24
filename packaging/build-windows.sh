@@ -45,12 +45,21 @@ fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+
+# An exe without its resources still starts, but blurred on a scaled screen, without an icon and without a version.
+"$LLVM_MINGW/llvm-objcopy" --dump-section ".rsrc=$work/resources" "$exe" /dev/null
+tr -d '\0' <"$work/resources" >"$work/texts" # They are UTF-16.
+types=$("$LLVM_MINGW/llvm-readobj" --coff-resources "$exe" | grep -o 'Type: [A-Z_]*')
+[[ $types == *GROUP_ICON* ]] || { echo "the exe has no icon" >&2; exit 1; }
+grep -aqF "FileVersion$version" "$work/texts" || { echo "the exe is not marked as version $version" >&2; exit 1; }
+grep -aqF PerMonitorV2 "$work/texts" || { echo "the exe has no manifest for scaled screens" >&2; exit 1; }
+
 python3 -I "$here/licenses.py" "$work/licenses"
 mkdir -p "$out"
 installer=$out/Hermes-Light-Native-Setup-$version-x64.exe
 size_kb=$((($(stat -c %s "$exe") + $(du -sb "$work/licenses" | cut -f1)) / 1024))
 cd "$here"
-"$MAKENSIS" -V2 -WX "-DAPP_EXE=$exe" "-DOUT_FILE=$installer" "-DVERSION=$version" "-DVERSION4=$version.0" \
+"$MAKENSIS" -V2 -WX "-DAPP_EXE=$exe" "-DOUT_FILE=$installer" "-DVERSION=$version" "-DVERSION4=${version%%[-+]*}.0" \
   "-DSIZE_KB=$size_kb" "-DLICENSE_DIR=$work/licenses" installer.nsi
 cp "$exe" "$out/hermes-light-native-$version-x64.exe"
 (cd "$out" && sha256sum "$(basename "$installer")" "hermes-light-native-$version-x64.exe" | tee SHA256SUMS)
