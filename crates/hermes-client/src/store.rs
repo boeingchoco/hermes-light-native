@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,22 +59,43 @@ struct Secret {
 }
 
 fn seal(connection: &Connection) -> Result<Saved> {
-    let secret = Secret { credential: connection.credential.clone(), headers: connection.endpoint.headers.clone() };
-    let secret = serde_json::to_vec(&secret).map_err(|e| Error::Storage(e.to_string()))?;
-    let secret = protect(&secret).ok_or_else(|| Error::Storage("Windows could not encrypt the sign-in".into()))?;
     Ok(Saved {
         id: connection.id.clone(),
         label: connection.label.clone(),
         base: connection.endpoint.base.clone(),
         accept_invalid_certs: connection.endpoint.accept_invalid_certs,
         profile: connection.profile.clone(),
-        secret: BASE64_STANDARD.encode(secret),
+        secret: seal_secret(&Secret {
+            credential: connection.credential.clone(),
+            headers: connection.endpoint.headers.clone(),
+        })?,
     })
 }
 
+fn seal_secret(secret: &Secret) -> Result<String> {
+    let secret = serde_json::to_vec(secret).map_err(|e| Error::Storage(e.to_string()))?;
+    let secret = protect(&secret).ok_or_else(|| Error::Storage("Windows could not encrypt the sign-in".into()))?;
+    Ok(BASE64_STANDARD.encode(secret))
+}
+
+/// Empty when it cannot be opened on this PC.
+fn open_secret(saved: &Saved) -> Secret {
+    let bytes = BASE64_STANDARD.decode(&saved.secret).ok().and_then(|bytes| unprotect(&bytes));
+    bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+/// How long a renewed sign-in waits for its next chance to be written.
+const LATER: Duration = if cfg!(test) { Duration::from_millis(50) } else { Duration::from_secs(20) };
+
 pub struct Store {
     path: PathBuf,
-    file: Mutex<File>,
+    list: Mutex<List>,
+}
+
+struct List {
+    file: File,
+    /// A renewed sign-in is not on the disk yet.
+    unsaved: bool,
 }
 
 impl Store {
@@ -90,11 +112,11 @@ impl Store {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => File::default(),
             Err(error) => return Err(failed(error)),
         };
-        Ok(Store { path, file: Mutex::new(file) })
+        Ok(Store { path, list: Mutex::new(List { file, unsaved: false }) })
     }
 
     pub fn list(&self) -> Vec<Connection> {
-        self.file.lock().connections.iter().filter_map(open_saved).collect()
+        self.list.lock().file.connections.iter().filter_map(open_saved).collect()
     }
 
     /// Adds the connection, or replaces the one with the same id.
@@ -106,14 +128,40 @@ impl Store {
         })
     }
 
-    /// Writes a renewed sign-in. A connection that was removed in the meantime stays removed.
-    pub fn renew(&self, connection: &Connection) -> Result<()> {
-        let saved = seal(connection)?;
-        self.edit(|file| {
-            if let Some(old) = file.connections.iter_mut().find(|c| c.id == saved.id) {
-                old.secret = saved.secret;
+    /// Puts the sign-in `new` in the place of `old`, which it was renewed from. A connection that was removed or
+    /// signed in again in the meantime stays as it is.
+    ///
+    /// The server may not take `old` again, so this change counts at once. While the file cannot be written, a
+    /// thread keeps trying.
+    pub fn renew(self: &Arc<Self>, id: &str, old: &Credential, new: &Credential) -> Result<()> {
+        let mut list = self.list.lock();
+        let Some(saved) = list.file.connections.iter_mut().find(|c| c.id == id) else { return Ok(()) };
+        let secret = open_secret(saved);
+        if secret.credential != *old {
+            return Ok(());
+        }
+        saved.secret = seal_secret(&Secret { credential: new.clone(), ..secret })?;
+        let written = self.write(&list.file);
+        if written.is_err() && !std::mem::replace(&mut list.unsaved, true) {
+            self.write_later();
+        }
+        written
+    }
+
+    fn write_later(self: &Arc<Self>) {
+        let store = Arc::downgrade(self);
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(LATER);
+                let Some(store) = store.upgrade() else { return };
+                let mut list = store.list.lock();
+                // Another change may have written everything.
+                if !list.unsaved || store.write(&list.file).is_ok() {
+                    list.unsaved = false;
+                    return;
+                }
             }
-        })
+        });
     }
 
     pub fn remove(&self, id: &str) -> Result<()> {
@@ -124,7 +172,7 @@ impl Store {
     }
 
     pub fn last_used(&self) -> Option<String> {
-        self.file.lock().last_used.clone()
+        self.list.lock().file.last_used.clone()
     }
 
     pub fn set_last_used(&self, id: &str) -> Result<()> {
@@ -133,14 +181,18 @@ impl Store {
 
     /// Changes the list on disk first, so memory never claims something that was not saved.
     fn edit(&self, change: impl FnOnce(&mut File)) -> Result<()> {
-        let mut file = self.file.lock();
-        let mut next = file.clone();
+        let mut list = self.list.lock();
+        let mut next = list.file.clone();
         change(&mut next);
         next.version = 1;
-        let json = serde_json::to_vec_pretty(&next).map_err(|e| Error::Storage(e.to_string()))?;
-        write_private(&self.path, &json).map_err(failed)?;
-        *file = next;
+        self.write(&next)?;
+        *list = List { file: next, unsaved: false };
         Ok(())
+    }
+
+    fn write(&self, file: &File) -> Result<()> {
+        let json = serde_json::to_vec_pretty(file).map_err(|e| Error::Storage(e.to_string()))?;
+        write_private(&self.path, &json).map_err(failed)
     }
 }
 
@@ -190,8 +242,7 @@ fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 fn open_saved(saved: &Saved) -> Option<Connection> {
     let mut endpoint = Endpoint::parse(&saved.base).ok()?;
     endpoint.accept_invalid_certs = saved.accept_invalid_certs;
-    let bytes = BASE64_STANDARD.decode(&saved.secret).ok().and_then(|bytes| unprotect(&bytes));
-    let secret: Secret = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let secret = open_secret(saved);
     Some(Connection {
         id: saved.id.clone(),
         label: saved.label.clone(),
@@ -482,15 +533,15 @@ mod tests {
         first.label = "Home server".into();
         store.save(&first).unwrap();
 
-        let again = Store::open(&folder.0).unwrap();
+        let again = Arc::new(Store::open(&folder.0).unwrap());
         assert_eq!(again.list(), [first.clone(), second.clone()]);
         assert_eq!(again.last_used(), Some(second.id.clone()));
         again.remove(&second.id).unwrap();
         assert_eq!((again.list().len(), again.last_used()), (1, None));
-        again.renew(&second).unwrap();
+        again.renew(&second.id, &second.credential, &login()).unwrap();
         assert_eq!(again.list().len(), 1, "a renewed sign-in does not bring a removed server back");
-        first.credential = Credential::Token("new".into());
-        again.renew(&first).unwrap();
+        let old = std::mem::replace(&mut first.credential, Credential::Token("new".into()));
+        again.renew(&first.id, &old, &first.credential).unwrap();
         assert_eq!(again.list(), [first.clone()]);
 
         #[cfg(unix)]
@@ -505,6 +556,44 @@ mod tests {
             let saved: File = serde_json::from_slice(&file).unwrap();
             let sealed = BASE64_STANDARD.decode(&saved.connections[0].secret).unwrap();
             assert!(!sealed.windows(6).any(|part| part == b"tester"));
+        }
+    }
+
+    #[test]
+    fn a_late_renewal_does_not_undo_a_new_sign_in() {
+        let folder = Folder::new();
+        let store = Arc::new(Store::open(&folder.0).unwrap());
+        let mut server = Connection::new("Home", Endpoint::parse("home:9119").unwrap(), login());
+        store.save(&server).unwrap();
+        server.credential = Credential::Token("signed in again".into());
+        server.endpoint = server.endpoint.with_headers(vec![("X-Proxy".into(), "new secret".into())]).unwrap();
+        store.save(&server).unwrap();
+        store.renew(&server.id, &login(), &Credential::Token("renewed too late".into())).unwrap();
+        assert_eq!(store.list(), [server]);
+    }
+
+    #[test]
+    fn a_renewed_sign_in_is_written_as_soon_as_possible() {
+        let folder = Folder::new();
+        let store = Arc::new(Store::open(&folder.0).unwrap());
+        let mut server = Connection::new("Home", Endpoint::parse("home:9119").unwrap(), login());
+        store.save(&server).unwrap();
+        let on_disk = || Store::open(&folder.0).unwrap().list().remove(0).credential;
+
+        // A folder of that name keeps the file from being written.
+        fs::create_dir(folder.0.join("connections.tmp")).unwrap();
+        let (second, third) = (Credential::Token("second".into()), Credential::Token("third".into()));
+        assert!(store.renew(&server.id, &login(), &second).is_err());
+        assert!(store.renew(&server.id, &second, &third).is_err());
+        server.credential = third.clone();
+        assert_eq!(store.list(), [server], "the app goes on with the newest one");
+        assert_eq!(on_disk(), login());
+
+        fs::remove_dir(folder.0.join("connections.tmp")).unwrap();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while on_disk() != third {
+            assert!(std::time::Instant::now() < end, "it was never written");
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 

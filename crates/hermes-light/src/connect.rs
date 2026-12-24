@@ -346,7 +346,9 @@ impl Connect {
             return;
         }
         if saved && connection.credential != Credential::None {
-            self.done(connection, cx);
+            // Its sign-in may have been renewed after this list was read.
+            let newest = self.store.list().into_iter().find(|c| c.id == connection.id);
+            self.done(newest.unwrap_or(connection), cx);
             return;
         }
         self.fill(&connection, window, cx);

@@ -80,10 +80,12 @@ impl Workspace {
         let profile = env.prefs.last_profile.get(&connection.id).cloned().unwrap_or_else(|| "default".into());
         let last_chat = env.prefs.last_chat.get(&chat_slot(&connection.id, &profile)).cloned();
         let renewed = {
-            let (store, connection) = (store.clone(), connection.clone());
+            let (store, id) = (store.clone(), connection.id.clone());
+            let newest = parking_lot::Mutex::new(connection.credential.clone());
             move |credential: &Credential| {
-                if let Err(error) = store.renew(&Connection { credential: credential.clone(), ..connection.clone() }) {
-                    log::warn!("could not save the refreshed sign-in: {error}");
+                let old = std::mem::replace(&mut *newest.lock(), credential.clone());
+                if let Err(error) = store.renew(&id, &old, credential) {
+                    log::warn!("could not save the refreshed sign-in yet: {error}");
                 }
             }
         };
