@@ -60,18 +60,20 @@ Plugins (Ctrl+Shift+P) lists local screens. Settings → Plugins shows their set
 A screen found there starts off. Changed code needs your permission again. Run only plugins you trust.
 A separate process protects the window from a stuck plugin. It has no operating system sandbox.
 
-The window draws supported controls natively, including settings pages, status chips and title accessories.
-A screen can add themes, routes, commands and controls around the message box. Sending a message requires
-confirmation. Opening a card shares the selected directive and session ID with its plugin. Simple SVG shapes
-and embedded PNG and JPEG images are supported.
+The window draws the pages, panes, menus and dialogs of a plugin natively, with its own styles and the colours of your
+theme. A screen can add themes, pages in the sidebar, commands, settings, status chips and controls around the message box.
+Sending a message requires confirmation. An enabled plugin sees the lists of your chats, projects, agents and scheduled
+jobs, but not what was written. Opening a card shares the selected directive and session ID with its plugin.
 
-There is no browser or audio player. In Radio you can search the presets and pin stations without sound.
+There is no browser inside: video, sound, canvas, embedded web pages and pictures from the web do not work. The page about
+plugins lists what a plugin asked for and did not get.
 
 ## Known limits
 
 - Not code-signed, no automatic update, no support for PAC proxy scripts.
 - A theme sets colours only. Fonts that a theme would load from the web and the style sheet of a server skin are ignored.
-- Local plugin screens support a subset of the desktop SDK. Plugin commands open with Ctrl+Shift+J.
+- Local plugin screens support what most plugins use of the desktop SDK, but no web page and none of the full app's own
+  views. Some layouts differ. Plugin commands open with Ctrl+Shift+J.
 - Notifications come from chats that were opened since the start. The list marks the others when they wait for an answer.
 - Built and tested on Linux and on Windows Server in CI. Input methods, notifications and mixed monitor scaling are
   checked by hand, see [the Windows checklist](docs/windows-checklist.md).

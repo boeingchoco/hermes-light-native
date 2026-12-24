@@ -28,10 +28,13 @@ The app has the version of the Hermes Agent release it is made for.
 - Updates for one plugin or all, automatic updates, uninstall, and the settings of a plugin with its keys.
 - When a plugin needs a restart of the gateway, the page says so and offers it. It names the other agents it would stop.
 - Install a pinned desktop screen separately from the catalogue. Enabled screens can add themes.
-- Enable local desktop plugin screens in Plugins, with native controls, status chips and title accessories.
-- Open plugin routes, panes and commands (Ctrl+Shift+J). Plugins can use their own gateway API.
-- Use composer controls, empty chat views and transcript cards. Sending a plugin message requires confirmation.
-- Show simple SVG shapes and embedded PNG and JPEG images in plugin views.
+- Enable local desktop plugin screens in Plugins: pages in the sidebar, panes, settings, commands (Ctrl+Shift+J), menus,
+  dialogs, status chips and controls around the message box, drawn natively with the plugin's styles and your theme.
+- A part of a plugin that breaks shows a note in its place. The rest of the plugin and the window go on.
+- Enabled screens can use their own gateway API and see the lists of chats, projects, agents and scheduled jobs. The
+  question before the switch says so. They never see what was written in a chat.
+- Transcript cards and views for an empty chat. Sending a plugin message requires confirmation.
+- SVG shapes, charts and embedded PNG and JPEG images in plugin views.
 
 ## [1.1.0] - not released yet
 

@@ -118,49 +118,101 @@ before logging, the Windows instance check, GPUI or the client. It loads the com
 only React, its JSX runtimes, the SDK and its status module. There is no Node, OS module or HTTP client in the host
 crate. To regenerate the bundle, see `crates/hermes-plugin-host/js/rebuild.sh`.
 
-The parent owns up to twelve children. Each pipe starts a frame with a little-endian u32 length. The source is
-limited to 16 MiB, other frames to 512 KiB. At most one turn is in flight. The parent sleeps between events and
-timer deadlines. It allows ten seconds for startup and two seconds for a turn. QuickJS interrupts a turn after one second.
-The next turn begins only when the window has taken the last frame, so a busy window slows a plugin down and
-loses nothing. The parent coalesces pending edits and keeps shutdown independent of queue capacity. QuickJS separately limits heap, stack
-and execution time. This is crash and hang isolation plus "no doors". It is not an operating system sandbox.
-Only plugins on the user's own computer may run.
+The parent owns up to twelve children. Each pipe starts a frame with a little-endian u32 length. The source is limited
+to 16 MiB, other frames to 1 MiB. At most one turn is in flight. The parent sleeps between events and timer deadlines.
+It allows ten seconds for startup and two seconds for a turn. QuickJS interrupts a turn after one second. The next turn
+begins only when the window has taken the last frame, so a busy window slows a plugin down and loses nothing. The parent
+coalesces pending edits and keeps shutdown independent of queue capacity. QuickJS separately limits heap, stack and
+execution time. This is crash and hang isolation plus "no doors". It is not an operating system sandbox. Only plugins on
+the user's own computer may run.
 
 The workspace owns `plugin_screens`. `hermes-client::screen::local` holds the files and rules, so that the tests of the
 client run them on Windows too. It discovers the app's own `desktop-plugins` before the read-only one of the full app.
 That lies in the data folder `store::desktop_home` finds: `HERMES_HOME` without a profile, else `%LOCALAPPDATA%\hermes`
-on Windows and `~/.hermes` elsewhere. A duplicate stays inactive. Settings remembers the source, folder name and SHA-256.
-Discovery reads bytes without evaluating them. Before starting a worker the app reads the source again and checks
-the digest. Switching profiles drops the workers. JSON storage is limited to 128 KiB (bytes of UTF-8) per plugin,
+on Windows and `~/.hermes` elsewhere. A duplicate stays inactive. Settings remembers the source, folder name and
+SHA-256. Discovery reads bytes without evaluating them. Before starting a worker the app reads the source again and
+checks the digest. Switching profiles drops the workers. JSON storage is limited to 128 KiB (bytes of UTF-8) per plugin,
 connection and profile under `plugin-data`. The window's thread only keeps the newest values; `plugin_screens/values.rs`
 writes them beside it, at most twice a second, and once more when the app ends. When that fails the plugin goes on and
-its row says so. Plugin code cannot pick a filename. Settings and accessory views use the same React
-tree. Native fields belong to the window, keyed by worker and node.
+its row says so. Plugin code cannot pick a filename. Settings and accessory views use the same React tree. Native fields
+belong to the window, keyed by worker and node.
+
+### A page without a browser
+
+The child runs React with a renderer of its own (`js/render.js`). The plugin gets elements with parents, classes,
+listeners and a measured box (`js/dom.js`), but only its own ones: there is no document of the app behind them. Timers,
+`localStorage`, `URL`, `crypto`, observers, `BroadcastChannel` and `Intl` for English and Korean are written for this
+(`js/window.js`, `js/intl.js`) and end with the plugin. What cannot work, such as `fetch` or `AudioContext`, is
+`undefined`, so a plugin that asks first finds its other way. An `Audio` refuses to play and a canvas has no context, as in
+a browser that does not know the format. The row of the plugin lists what it asked for and did not get, and the errors in
+it. Of the SDK there is what published plugins use. Views of the desktop app itself, portraits of agents, its colour
+arithmetic, the model catalogue and the web page in a frame are missing. Every contribution has an error boundary: when one throws, a note with the name of the plugin
+stands in its place and the others go on. The same holds for timers, listeners and promises.
+
+A frame is a tree of plain nodes. Styles come along as looks: the classes of an element, and what its inline style and
+the style sheets of the plugin (`js/sheet.js`: simple selectors, variables, `@media` widths, `:hover`) come to. The
+window turns both into one typed `Style` (`plugin_screens/style`). A utility class becomes the declarations it stands
+for and goes through the same parser, family by family instead of by a list of names. Unknown values are left out,
+numbers are bounded, colours follow the theme: the variables of the desktop app and the names of shadcn are read from
+`Tokens` at the time of drawing. Lucide and Codicon names map to the packaged icons, unknown ones to a neutral shape.
+
+These are approximations, not a layout engine for the web:
+
+- `em`, `ch` and percentages of a font size count from 13 px text. One colour for all edges of a border.
+- A grid of columns that share the width, of fixed ones, or of as many as fit. The last line of the latter stretches.
+  Columns as wide as their content are estimated from the length of the text.
+- Gradients have two colours. Transitions, animations except a spinning icon, letter spacing and transforms are ignored.
+- The colours of the Tailwind palette are mixed from its middle tone.
+- `Intl` knows English and Korean, UTC and the zone of the computer. Some spacing and rarer styles differ.
+- `requestAnimationFrame` runs up to 30 times a second. A box is known one frame after an element is drawn.
+- A plugin can scroll to a place, to the end or to an element. It does not hear where the user has scrolled to. One that
+  follows its newest line does so until the user scrolls up.
+
+A field belongs to the window, with its caret and the text in composition. It counts its edits. A value of the plugin
+replaces the text only when it answers the last edit, so typing never jumps back, and never during a composition. Escape
+goes to the field first and leads out of the page the second time.
+
+### What a plugin sees and may do
+
+The window tells a plugin its look (size, colours, language, theme names) and the facts of `host.state`: the connection,
+the profile, the ID, folder, model and token counts of the open chat, and whether it runs. Events arrive by name,
+without payload.
+
+`host.request` takes the reading methods in `hermes-client::lists`: the lists of chats, projects, agents, subagents and
+scheduled jobs, and `session.info` and `session.usage`. Each has a list of parameters with their types; an unknown one
+is refused. Each answer is built anew from a list of fields. Previews of messages, prompts of jobs, full goals of
+subagents and the text of chats are not among them. `session.usage` is answered from `session.info`, because gateways
+refuse the old name. `ping`, `gateway.ping` and a narrowed `model.options` work as well. The question before a plugin is
+switched on says that it sees these lists.
 
 A child can request JSON below its own plugin path. The client builds the path from checked segments, supplies
 the profile, caps writes at 64 KiB and replies at 256 KiB, and sends once, even on 401. The reply reaches the plugin
-as it is: hiding fields by name took token counts from plugins and could not stop a server part anyway. Only ping, gateway.ping
-and a narrowed model.options are available over RPC. The window sends selected event types without payloads.
-The parent checks a recent click on the matching pipe before clipboard writes and link prompts. The prompt
-shows the browser address. Notifications stay in the window. Worker generations fence asynchronous results.
+as it is, and an error with its status: hiding fields by name took token counts from plugins and could not stop a server
+part anyway. Up to four requests of a plugin run at a time and ten start in a second; 32 more wait in the child.
 
-The window keeps routes separate from the active chat. Panes, workspaces and popovers share a closable sheet.
-A plugin gets the centre or the sheet only with a frame that answers a click of the user or within a second after one of
-its key bindings (`policy::place`). Anything else is refused and the plugin is told that its page is closed. While it
-has the place, it may change what it shows there. The page about plugins lies above every route, so a plugin can always
-be switched off. A route covers the chat: a turn that ends below it stays unread, questions become notifications, and a
-bar above the route leads back to a chat that waits for an answer.
+`Event::cause` says what a frame answers. Only a click, a command, a key binding, a choice in a list or Enter in a field
+gives a plugin the centre, the sheet (`policy::place`) or a popup over the window (`Kept::take`). A right click gives it
+a menu. For everything else the plugin is told that its page is closed, and a popup is drawn in its place inside the
+surface of the plugin. While a plugin has a place, it may change what it shows there. Popups carry the name of their
+owner, close with Escape or a click beside them, and are not drawn while a question of the app is open. Clipboard
+writes, links, theme changes, opening a chat and starting one need a click as well, one of them per click. A link shows
+its address first. Notifications stay in the window. Worker generations fence asynchronous results.
+
+The page about plugins lies above every route, so a plugin can always be switched off. A route covers the chat: a turn
+that ends below it stays unread, questions become notifications, and a bar above the route leads back to a chat that
+waits for an answer. Entries of plugins stand below "Plugins" in the sidebar. The strip at the lower edge is one line;
+it shows the name of a plugin under the pointer. In a window narrower than 56 rem the sheet lies over the chat.
+
 Ctrl+Shift+J searches commands. Plugins may use Ctrl+Alt+letter outside composition. Theme contributions go
 through the same registry as other themes and are removed when a worker stops.
 
-The two composer strips share the same worker. Draft reads always return null. A write requires a fresh click,
-a matching visible editor and no active input composition. Submit returns a promise for the native decision.
-The window rechecks the worker and chat before sending exactly the displayed text. A text for the draft or for sending
-is refused when the user would not see all of it (`policy::all_visible`): characters that Unicode calls default ignorable
-or format characters, joiners and variation selectors outside an emoji, more than four empty lines in a row or a gap of
-more than 80 columns. That also refuses the zero-width characters that Persian and some Indian scripts use. The window
-says when it refuses one. It takes no local attachments,
-never interprets a slash command and queues behind a running turn.
+The two composer strips share the same worker. Draft reads always return null. A write requires a fresh click, a
+matching visible editor and no active input composition. Submit returns a promise for the native decision. The window
+rechecks the worker and chat before sending exactly the displayed text. A text for the draft or for sending is refused
+when the user would not see all of it (`policy::all_visible`): characters that Unicode calls default ignorable or format
+characters, joiners and variation selectors outside an emoji, more than four empty lines in a row or a gap of more than
+80 columns. That also refuses the zero-width characters that Persian and some Indian scripts use. The window says when
+it refuses one. It takes no local attachments, never interprets a slash command and queues behind a running turn.
 
 The chat offers a contribution for an empty transcript (the fresh draft uses the address `new`).
 Only finished assistant text can offer a directive. The original markdown stays visible. A named button
@@ -168,9 +220,10 @@ sends the chosen directive, its parsed attributes and this session ID to the fir
 There is one open card per worker. A ticket binds its result to that source, session and row.
 Parsing skips fenced blocks and lines containing backticks, and caps bodies at 2048 bytes.
 
-The native renderer reconstructs SVG from basic geometry, numeric coordinates, bounded path data and flat
-paint values. Current colour follows the active theme. No plugin XML or external references reach the SVG
-loader. A frame may show at most twelve pictures. They are decoded beside the window's thread, one at a time per element.
+`plugin_screens/shapes.rs` writes an SVG anew from known shapes, gradients and text with checked numbers and colours. No
+XML, address or script of a plugin reaches the SVG reader; unknown parts are left out. A picture is drawn for the size
+the layout gives it. All pictures of a plugin together may take 1.5 million points. They are decoded beside the window's
+thread, one at a time per element.
 GPUI keeps every picture until it is told to drop it, so each row owns its decoded pictures and drops them when they
 change, when their element leaves the tree and when the plugin stops.
 

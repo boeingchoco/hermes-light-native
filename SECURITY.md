@@ -18,17 +18,24 @@ Problems in the agent or the server belong to [Hermes Agent](https://github.com/
 
 ## Desktop plugins
 
-Enable only local plugins you trust. Each runs in a separate QuickJS process with only Windows system paths in its environment,
-bounded pipes and no direct access from JavaScript to files, processes or the network. This is crash and
-hang isolation plus "no doors". It is not an operating system sandbox. An engine vulnerability could give
-a plugin the privileges of your account. The app never executes plugin code served by a gateway or web app.
+Enable only local plugins you trust. Each runs in a separate QuickJS process with only Windows system paths in its
+environment, bounded pipes and no direct access from JavaScript to files, processes or the network. This is crash and
+hang isolation plus "no doors". It is not an operating system sandbox. An engine vulnerability could give a plugin the
+privileges of your account. The app never executes plugin code served by a gateway or web app.
 
 An enabled screen can use its own backend API on the connected profile, including writes. That backend can
 run powerful code. Do not put credentials in plugin storage. It is ordinary local JSON. Plugin responses are
 size limited and otherwise passed on as they are, with whatever the backend puts into them. The question before
 an installation names that backend when its name differs from the catalogue entry.
 
-A plugin can edit a draft after a click. It cannot read the draft. Sending a proposed message needs confirmation
-each time, and a text with invisible characters or large gaps is refused. A plugin opens a page or a sheet only when
-you click or press its key, and never above the page where you switch it off. Empty views can see the session ID. Opening a transcript card shares its directive, including any
-attributes, and the current session ID with the named plugin. Check the visible text before opening it.
+An enabled screen sees the lists of your chats, projects, agents, subagents and scheduled jobs, with titles, folders,
+models and token counts, and which chat is open. It does not get the text of a chat, previews, prompts of jobs or paths
+of profiles, and it cannot change any of them. There is no way for it to approve something, change settings of the
+agent or run a command. After a click it can change the theme and light or dark mode. It could pass on what it sees through its own backend.
+
+A plugin can edit a draft after a click. It cannot read the draft. Sending a proposed message needs confirmation each
+time, and a text with invisible characters or large gaps is refused. A plugin opens a page, a sheet, a menu or a dialog
+only when you click or press its key, and never above the page where you switch it off or a question of the app. Each of
+them shows the name of the plugin, and Escape closes it. Empty views can see the session ID. Opening a transcript card
+shares its directive, including any attributes, and the current session ID with the named plugin. Check the visible text
+before opening it.

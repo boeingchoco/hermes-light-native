@@ -58,6 +58,12 @@ To go through by hand on a real PC before a release. CI covers installing, start
 - [ ] Open Plugins with Ctrl+Shift+P and commands with Ctrl+Shift+J. Toggle the theme with Ctrl+Shift+X.
 - [ ] With the Board fixture enabled, try Ctrl+Alt+D during Korean composition and again after committing the text.
       Only the second press opens Details. Check that closing the sheet returns to the same chat.
+- [ ] In the text field of the Gallery fixture, compose 한글 slowly and quickly. No letter is lost or doubled, although the
+      plugin writes back every change. In Planner, type a task in Korean and press Enter during the last syllable: the task has
+      it, and the field is empty.
+- [ ] Open the card of Planner in the strip at the lower edge, the menu of a task with the right button, and the dialog of
+      Gallery. Each closes with Escape and with a click beside it. The next Escape leaves the page.
+- [ ] Gallery at 100, 150 and 200 % scaling: letters, icons and shapes are sharp.
 - [ ] Without `HERMES_HOME`, plugins in `%LOCALAPPDATA%\hermes\desktop-plugins` of the full app are listed, switched off.
 - [ ] With twelve plugins on, press Rescan screens three times. All twelve run again within a few seconds.
 - [ ] Leave the Chart fixture and a plugin with a live chart open for ten minutes. The memory of the app does not grow.
