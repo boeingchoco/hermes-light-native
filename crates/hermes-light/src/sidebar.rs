@@ -424,11 +424,12 @@ impl Sidebar {
                     cx.spawn_in(window, async move |this, cx| {
                         let result = client.delete(&key).await;
                         let _ = this.update_in(cx, |this, window, cx| match result {
-                            Ok(_) => {
+                            Err(error) if error.reason() != "not_found" => toast(&error, t("error.title"), window, cx),
+                            // Or it was deleted elsewhere before.
+                            _ => {
                                 this.remove(&key, cx);
                                 cx.emit(SidebarEvent::Gone(key));
                             }
-                            Err(error) => toast(&error, t("error.title"), window, cx),
                         });
                     })
                     .detach();

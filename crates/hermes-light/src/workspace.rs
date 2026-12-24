@@ -165,9 +165,16 @@ impl Workspace {
             });
         }
         for chat in new {
-            self.note_unsent(chat.read(cx).request().to_owned(), window, cx, move |this, window, cx| {
-                this.use_profile(chat.read(cx).profile.clone(), window, cx);
-                this.show(chat.clone(), window, cx);
+            let (id, chat) = (chat.read(cx).request().to_owned(), chat.downgrade());
+            self.note_unsent(id, window, cx, move |this, window, cx| {
+                let Some(chat) = chat.upgrade() else { return };
+                let (profile, key) = (chat.read(cx).profile.clone(), chat.read(cx).key.clone());
+                this.use_profile(profile, window, cx);
+                match key {
+                    // It was made in the meantime, and this view of it may be closed already.
+                    Some(key) => this.open(key, false, window, cx),
+                    None => this.show(chat, window, cx),
+                }
             });
         }
     }
@@ -383,6 +390,13 @@ impl Workspace {
         chat.update(cx, |chat, cx| chat.set_visible(true, window, cx));
         self.forget_old(window, cx);
         let key = chat.read(cx).key.clone();
+        let notes = [Some(chat.read(cx).request().to_owned()), key.as_ref().map(|key| key.id.clone())];
+        // Later: this may be the click on the note.
+        window.defer(cx, move |window, cx| {
+            for id in notes.into_iter().flatten() {
+                window.remove_notification1::<Unsent>(SharedString::from(id), cx);
+            }
+        });
         // The next start could not tell that the chat is read-only.
         if !self.is_read_only(&chat, cx) {
             self.remember(key.clone(), cx);

@@ -1075,6 +1075,10 @@
   "Hermes Light Native cannot read its saved connections.\n\n{A}\n\nFolder: {B}",
   "Hermes Light Native가 저장된 연결을 읽지 못했어요.\n\n{A}\n\n폴더: {B}"
  ],
+ "start.no_settings": [
+  "Hermes Light Native cannot read its settings.\n\n{A}\n\nAnother program may be using the file. Try again in a moment.\n\nFolder: {B}",
+  "Hermes Light Native가 설정 파일을 읽지 못했어요.\n\n{A}\n\n다른 프로그램이 파일을 쓰고 있을 수 있어요. 잠시 뒤에 다시 실행하세요.\n\n폴더: {B}"
+ ],
  "start.no_window": [
   "Hermes Light Native cannot open its window.\n\n{A}\n\nIt needs Direct3D 11. Updating the graphics driver usually helps.",
   "Hermes Light Native 창을 열지 못했어요.\n\n{A}\n\nDirect3D 11이 필요해요. 그래픽 드라이버를 업데이트하면 대부분 해결돼요."

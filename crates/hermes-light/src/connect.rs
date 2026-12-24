@@ -175,16 +175,20 @@ impl Connect {
             self.insecure = false;
             self.headers.update(cx, |field, cx| field.set_value("", window, cx));
         }
-        self.guard_headers(cx);
+        // Without the scheme it may be half of a private address, which goes on as `http`.
+        if self.address.read(cx).value().trim_start().starts_with("https://") {
+            self.guard_headers(cx);
+        }
     }
 
-    /// Headers next to an `https` address are meant for it, also before the first try.
+    /// Headers next to an `https` address are meant for it, also before the first try and next to a line with a mistake.
     fn guard_headers(&mut self, cx: &App) {
-        if let Ok(endpoint) = self.endpoint(cx)
-            && endpoint.base.starts_with("https://")
-            && !endpoint.headers.is_empty()
+        if let Ok(address) = self.address(cx)
+            && address.base.starts_with("https://")
         {
-            self.tried = Some(endpoint);
+            let text = self.headers.read(cx).value();
+            let headers = text.lines().filter_map(|line| read_headers(line).ok()).flatten().collect();
+            self.tried = Some(Endpoint { headers, ..address });
         }
     }
 

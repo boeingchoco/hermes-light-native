@@ -108,7 +108,7 @@ impl Store {
         let dir = dir.into();
         fs::create_dir_all(&dir).map_err(failed)?;
         let path = dir.join("connections.json");
-        let file = match fs::read(&path) {
+        let file = match patiently(|| fs::read(&path)) {
             Ok(bytes) => serde_json::from_slice(&bytes).or_else(|_| {
                 // Keep a damaged file for a look at it, and start again.
                 fs::rename(&path, path.with_extension("damaged")).map_err(failed)?;

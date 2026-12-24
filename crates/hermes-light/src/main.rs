@@ -168,6 +168,8 @@ impl Root {
             };
             let connection = this.store.list().into_iter().find(|c| Some(&c.id) == target.as_ref());
             window.close_all_dialogs_now(cx);
+            // They lead to chats of the workspace that ends here.
+            gpui_kit::component::WindowExt::remove_notification::<Unsent>(window, cx);
             (this.screen, this._screen) = match connection {
                 Some(connection) if !again && has_sign_in(&connection) => {
                     if let Err(error) = this.store.set_last_used(&connection.id) {
@@ -244,7 +246,10 @@ fn main() {
     };
     log_file::start(&dir);
     // Read again: a copy that was about to end has saved its last drafts by now.
-    let prefs = prefs::take(&dir);
+    let prefs = match prefs::take(&dir) {
+        Ok(prefs) => prefs,
+        Err(error) => fatal::quit(&tab("start.no_settings", error, dir.display())),
+    };
     let store = match Store::open(&dir) {
         Ok(store) => Arc::new(store),
         Err(error) => fatal::quit(&tab("start.no_store", error, dir.display())),
