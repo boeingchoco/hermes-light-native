@@ -254,7 +254,10 @@ impl Workspace {
             }
             ClientEvent::CredentialChanged(credential) => self.connection.credential = credential,
             ClientEvent::Global(params)
-                if matches!(params["type"].as_str(), Some("skills.changed" | "commands.changed")) =>
+                if matches!(
+                    params["type"].as_str(),
+                    Some("skills.changed" | "commands.changed" | "model_catalog.changed")
+                ) =>
             {
                 let profile = self.sidebar.read(cx).profile.clone();
                 self.server.update(cx, |server, cx| server.load_profile(&profile, false, cx));
