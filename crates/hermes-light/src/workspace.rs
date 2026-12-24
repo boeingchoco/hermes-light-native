@@ -652,10 +652,16 @@ impl Render for Workspace {
         let prefs = &Env::get(cx).prefs;
         let (open, width) = (prefs.sidebar_open, prefs.sidebar_width);
         // Shortcuts need a focused element. A closed menu or dialog can leave none.
-        if !self.focus.contains_focused(window, cx) && !window.has_active_dialog(cx) {
-            let active = self.active.downgrade();
+        let lost = |focus: &FocusHandle, window: &mut Window, cx: &mut App| {
+            !focus.contains_focused(window, cx) && !window.has_active_dialog(cx)
+        };
+        if lost(&self.focus, window, cx) {
+            let (focus, active) = (self.focus.clone(), self.active.downgrade());
             window.defer(cx, move |window, cx| {
-                let _ = active.update(cx, |chat, cx| chat.focus(window, cx));
+                // A menu that opens with this frame has the focus and is only found once the frame is drawn.
+                if lost(&focus, window, cx) {
+                    let _ = active.update(cx, |chat, cx| chat.focus(window, cx));
+                }
             });
         }
         v_flex()

@@ -242,7 +242,8 @@ impl Composer {
                 self.accept(&command, window, cx);
             }
             "escape" if !menu.is_empty() => self.menu_dismissed = true,
-            "escape" if self.status.running && !self.status.waiting => cx.emit(ComposerEvent::Stop),
+            // Held since it closed a menu or a dialog, it does not mean the answer.
+            "escape" if self.status.running && !self.status.waiting && !event.is_held => cx.emit(ComposerEvent::Stop),
             "up" if self.input.read(cx).value().is_empty() => cx.emit(ComposerEvent::Recall),
             _ => return,
         }
