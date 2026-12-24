@@ -42,6 +42,7 @@ pub struct Tokens {
     pub ok: Hsla,
     pub warn: Hsla,
     pub bad: Hsla,
+    /// Fill with white on it.
     pub bad_solid: Hsla,
     pub error_fill: Hsla,
     pub error_line: Hsla,
@@ -248,6 +249,10 @@ impl Tokens {
             glass(text, steps.find(clear).unwrap_or(1.))
         };
         let accent = accent_text(colors.primary, &grounds, pole);
+        // An item of a menu that destroys something has a tint of its own colour under the pointer.
+        let red = readable(one(0xff7373, 0xa22a20), &grounds);
+        let mut reds = (0..20).map(|step| red.mix(pole, f64::from(step) * 0.05));
+        let bad = reds.find(|red| red.contrast(menu.mix(*red, 0.12)) >= 4.5).unwrap_or(pole);
         let fill = Fill::new(colors.primary, colors.primary_foreground, text);
         let button = chat.mix(text, 0.9);
         Self {
@@ -282,7 +287,7 @@ impl Tokens {
             cta_ink: [menu, WHITE].into_iter().find(|ink| ink.contrast(button) >= 4.5).unwrap_or(BLACK).into(),
             ok: readable(one(0x4fd69b, 0x0f6d4a), &grounds).into(),
             warn: readable(one(0xf2c230, 0x8a4b00), &grounds).into(),
-            bad: readable(one(0xff7373, 0xa22a20), &grounds).into(),
+            bad: bad.into(),
             bad_solid: c(0xa22a20),
             error_fill: glass(error, error_fill),
             error_line: glass(one(0xf0949e, 0xb4283c), 0.4),
@@ -349,6 +354,7 @@ mod tests {
     use super::*;
     use crate::theme::accent::SWATCHES;
     use crate::theme::registry::BUILT_IN;
+    use gpui_kit::component::ThemeColor;
     use std::prelude::v1::test;
 
     /// What is seen when `color` lies over `ground`.
@@ -410,7 +416,21 @@ mod tests {
             [("accent", solid(t.accent)), ("hover", solid(t.accent_hover)), ("pressed", solid(t.accent_pressed))];
         check("ink", &accent, t.accent_ink, 4.5);
         check("cta", &[("cta", over(chat, t.cta))], t.cta_ink, 4.5);
-        check("white", &[("danger", solid(t.bad_solid))], c(0xffffff), 4.5);
+        // gpui-component draws these from its own palette.
+        let mut k = *if t.dark { ThemeColor::dark() } else { ThemeColor::light() };
+        crate::theme::color_components(t, &mut k);
+        let menu = solid(k.popover);
+        let tinted = over(menu, Hsla { a: k.danger.a * 0.12, ..k.danger });
+        check("delete", &[("menu", menu), ("menu under the pointer", tinted)], k.danger, 4.5);
+        let button = |fill| over(menu, fill);
+        let remove = [
+            ("button", button(k.button_danger)),
+            ("button under the pointer", button(k.button_danger_hover)),
+            ("pressed button", button(k.button_danger_active)),
+        ];
+        check("remove", &remove, k.button_danger_foreground, 4.5);
+        let close = [("under the pointer", solid(k.danger)), ("pressed", solid(k.danger_active))];
+        check("close the window", &close, k.danger_foreground, 3.);
         check(
             "selected text",
             &[("selection", over(chat, t.selection))],

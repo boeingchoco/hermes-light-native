@@ -349,8 +349,14 @@ fn color_components(t: &Tokens, k: &mut component::ThemeColor) {
     k.button_primary_hover = k.primary_hover;
     k.button_primary_active = k.primary_active;
     k.button_primary_foreground = k.primary_foreground;
-    k.danger = t.bad_solid;
-    k.danger_foreground = gpui_kit::white();
+    // Text in a menu, the mark of a note, and what lies under the cross that closes the window.
+    k.danger = t.bad;
+    k.danger_foreground = tokens::solid(t.bad).ink().into();
+    let red = tokens::solid(t.bad_solid);
+    k.button_danger = red.into();
+    k.button_danger_hover = red.mix(color::WHITE, 0.12).into();
+    k.button_danger_active = red.mix(color::BLACK, 0.18).into();
+    k.button_danger_foreground = gpui_kit::white();
     k.link = t.accent_text;
     k.link_hover = t.accent_text;
     k.link_active = t.accent_text;
