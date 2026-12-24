@@ -5,6 +5,9 @@ The app has the version of the Hermes Agent release it is made for.
 
 ## [Unreleased]
 
+- Files that an answer names with `MEDIA:` appear where they are named: pictures in the text, other files as a chip that
+  saves the file where you choose. Before, the path was shown as text.
+
 ## [1.1.0] - not released yet
 
 The first version, for Hermes Agent 1.1.0.

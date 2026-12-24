@@ -3,6 +3,7 @@
 use crate::{
     chat::Chat,
     i18n::{t, ta},
+    media::Files,
     theme::{FONT_MONO, Tokens},
     ui::{self, icon, icon_button, quiet_button},
 };
@@ -216,20 +217,25 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let RowKind::Text { markdown, .. } = &row.kind else { return Empty.into_any_element() };
-        let state = self.markdown_state(row.id, markdown, cx);
+        let state = self.answer_state(row.id, markdown, streaming, cx);
         let last = self.is_last_of_turn(ix) && !streaming;
         let branch = self.transcript.stored_id(row.id).filter(|_| last && !self.read_only);
         let group: SharedString = format!("text-{}", row.id.0).into();
         let after = &self.transcript.rows()[ix + 1..];
         let latest = after.iter().all(|r| matches!(r.kind, RowKind::Notice { .. } | RowKind::Stopped));
         let code_color = *tk;
+        let (files, chat) = (Files(cx.weak_entity()), cx.weak_entity());
         v_flex()
+            .on_children_prepainted(move |parts, _, cx| {
+                let width = parts.first().map_or(0., |text| f32::from(text.size.width));
+                let _ = chat.update(cx, |chat, cx| chat.set_column(width, cx));
+            })
             .group(group.clone())
             .w_full()
             .py_1p5()
             .text_size(rems(0.9375))
             .line_height(relative(1.65))
-            .child(ui::text_view(&state).style(text_style(tk)).code_block_actions(move |block, _, cx| {
+            .child(ui::text_view(&state).style(text_style(tk)).plugin(files).code_block_actions(move |block, _, cx| {
                 let code = block.code();
                 icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
                     .xsmall()

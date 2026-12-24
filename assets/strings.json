@@ -1323,6 +1323,26 @@
   "Close anyway",
   "그래도 닫기"
  ],
+ "file.save": [
+  "Save on this computer",
+  "이 컴퓨터에 저장"
+ ],
+ "file.saved": [
+  "Saved {A}",
+  "{A} 파일을 저장했어요"
+ ],
+ "file.not_saved": [
+  "Could not save {A}",
+  "{A} 파일을 저장하지 못했어요"
+ ],
+ "file.failed": [
+  "Not received",
+  "받지 못했어요"
+ ],
+ "file.no_dialog": [
+  "The dialog to pick a folder did not open.",
+  "저장할 곳을 고르는 창을 열지 못했어요."
+ ],
  "composer.image_only": [
   "What do you see in this image?",
   "이 이미지에 뭐가 보여?"
@@ -1458,6 +1478,10 @@
  "fail.unreachable": [
   "The server cannot be reached.",
   "서버에 연결할 수 없어요."
+ ],
+ "fail.disk": [
+  "The file cannot be written there. Pick another folder, or check the free space.",
+  "그곳에 파일을 쓸 수 없어요. 다른 폴더를 고르거나 남은 공간을 확인하세요."
  ],
  "fail.starting": [
   "Hermes is still starting on the server. It connects by itself in a moment.",

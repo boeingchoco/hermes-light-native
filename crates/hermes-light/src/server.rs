@@ -159,6 +159,7 @@ pub fn explain(error: &Error) -> String {
         "starting" => t("fail.starting").into(),
         "tls" => t("fail.tls").into(),
         "proxy_sign_in" => t("fail.proxy_sign_in").into(),
+        "disk" => t("fail.disk").into(),
         _ => error.to_string(),
     }
 }

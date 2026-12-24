@@ -204,8 +204,8 @@ fn web_address(link: &str) -> Option<String> {
     web.then(|| url.into())
 }
 
-/// The address letter by letter: characters without a shape, or that turn the direction of the text, are spelled out.
-fn visible(link: &str) -> String {
+/// An address or a name letter by letter: characters without a shape, or that turn the direction of the text, are spelled out.
+pub fn visible(link: &str) -> String {
     const LONGEST: usize = 600;
     let mut out = String::new();
     for (n, c) in link.chars().enumerate() {

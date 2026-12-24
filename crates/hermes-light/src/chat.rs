@@ -24,8 +24,9 @@ use hermes_client::api::{Applied, Attachment, NewSession, Opened, Page, SlashCom
 use hermes_client::client::{Client, ConnState};
 use hermes_client::error::Error;
 use hermes_client::model::*;
-use hermes_client::transcript::Transcript;
+use hermes_client::transcript::{Transcript, with_media};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -62,18 +63,23 @@ enum Phase {
 
 struct Parsed {
     state: Entity<TextViewState>,
-    len: usize,
+    /// Tells whether the text is another one: its length, and whether it still grows.
+    seen: (usize, bool),
     used: u64,
 }
 
-enum Picture {
+pub(crate) enum Picture {
     Loading,
     /// The number is the last draw that used it.
     Ready(Arc<RenderImage>, u64),
+    /// The file did not come.
     Failed,
+    /// It came and is no picture this app knows.
+    Unknown,
 }
 
-/// Decoded pictures kept per chat, up to 8 MB each. Older ones load again when they come into view.
+/// Decoded pictures kept per chat, up to 8 MB each. Older ones load again when they come into view. More are kept only
+/// while all of them are drawn.
 const KEEP_PICTURES: usize = 24;
 
 /// What a chat holds that is nowhere else. Survives a new sign-in and a visit to another server.
@@ -294,8 +300,14 @@ pub struct Chat {
     tick: u64,
     open_groups: HashSet<RowId>,
     groups: Vec<Span>,
-    pictures: HashMap<String, Picture>,
+    pub(crate) pictures: HashMap<String, Picture>,
+    /// Counts the draws.
     picture_tick: u64,
+    /// Files of answers that are on their way to this computer, and those that did not get there.
+    pub(crate) saving: HashSet<String>,
+    pub(crate) unsaved: HashSet<String>,
+    /// The width of an answer in pixels.
+    pub(crate) column: f32,
     /// In the order they were sent.
     outbox: Vec<Outgoing>,
     /// Words that are neither in the box nor in the outbox while the server works on them: a slash command, an edit.
@@ -383,6 +395,9 @@ impl Chat {
             groups: Vec::new(),
             pictures: HashMap::new(),
             picture_tick: 0,
+            saving: HashSet::new(),
+            unsaved: HashSet::new(),
+            column: 0.,
             outbox,
             held_words: Vec::new(),
             last_sent: None,
@@ -567,6 +582,7 @@ impl Chat {
         let changes = self.transcript.load(rows, &opened.snapshot, &opened.replay);
         self.phase = Phase::Ready;
         self.apply_changes(changes, cx);
+        self.forget_failed(cx);
     }
 
     fn try_again_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -650,6 +666,7 @@ impl Chat {
 
     /// The connection is back.
     pub fn online(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_failed(cx);
         if self.stale && !self.loading {
             self.load(window, cx);
         }
@@ -1060,13 +1077,35 @@ impl Chat {
     }
 
     pub(crate) fn markdown_state(&mut self, id: RowId, text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        self.parsed_state(id, (text.len(), false), || text.into(), cx)
+    }
+
+    /// An answer with its files. Looking for them takes a while in a long one, so it is only done when the text is new.
+    pub(crate) fn answer_state(
+        &mut self,
+        id: RowId,
+        text: &str,
+        streaming: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
+        self.parsed_state(id, (text.len(), streaming), || with_media(text, streaming), cx)
+    }
+
+    fn parsed_state<'a>(
+        &mut self,
+        id: RowId,
+        seen: (usize, bool),
+        text: impl FnOnce() -> Cow<'a, str>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
         self.tick += 1;
         let tick = self.tick;
+        let dirty = self.dirty.remove(&id);
         if let Some(parsed) = self.parsed.get_mut(&id) {
             parsed.used = tick;
-            if parsed.len != text.len() || self.dirty.remove(&id) {
-                parsed.len = text.len();
-                parsed.state.update(cx, |state, cx| state.set_text(text, cx));
+            if parsed.seen != seen || dirty {
+                parsed.seen = seen;
+                parsed.state.update(cx, |state, cx| state.set_text(&text(), cx));
             }
             return parsed.state.clone();
         }
@@ -1076,9 +1115,8 @@ impl Chat {
             let oldest = used[used.len() - KEEP_PARSED];
             self.parsed.retain(|_, p| p.used >= oldest);
         }
-        self.dirty.remove(&id);
-        let state = cx.new(|cx| TextViewState::markdown(text, cx));
-        self.parsed.insert(id, Parsed { state: state.clone(), len: text.len(), used: tick });
+        let state = cx.new(|cx| TextViewState::markdown(&text(), cx));
+        self.parsed.insert(id, Parsed { state: state.clone(), seen, used: tick });
         state
     }
 
@@ -1129,7 +1167,6 @@ impl Chat {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
-        self.picture_tick += 1;
         match self.pictures.get_mut(reference) {
             Some(Picture::Ready(image, used)) => {
                 *used = self.picture_tick;
@@ -1143,7 +1180,7 @@ impl Chat {
         let (client, profile, reference) = (self.client(cx), self.profile.clone(), reference.to_owned());
         cx.spawn(async move |this, cx| {
             let source = reference.clone();
-            let read = async move { decode(&bytes_of(&client, &profile, &source).await.ok()?) };
+            let read = async move { bytes_of(&client, &profile, &source).await.ok().map(|bytes| decode(&bytes)) };
             let picture = cx.background_spawn(read).await;
             let _ = this.update(cx, |this, cx| {
                 this.keep_picture(reference, picture);
@@ -1156,9 +1193,21 @@ impl Chat {
         None
     }
 
-    fn keep_picture(&mut self, reference: String, image: Option<Arc<RenderImage>>) {
-        let picture = image.map_or(Picture::Failed, |image| Picture::Ready(image, self.picture_tick));
+    /// `None` when the file did not come, `Some(None)` when it is no picture.
+    fn keep_picture(&mut self, reference: String, image: Option<Option<Arc<RenderImage>>>) {
+        let picture = match image {
+            Some(Some(image)) => Picture::Ready(image, self.picture_tick),
+            Some(None) => Picture::Unknown,
+            None => Picture::Failed,
+        };
         self.pictures.insert(reference, picture);
+    }
+
+    /// What did not come is asked for once more, as the server may have it now or be back.
+    fn forget_failed(&mut self, cx: &mut Context<Self>) {
+        self.pictures.retain(|_, picture| !matches!(picture, Picture::Failed));
+        self.unsaved.clear();
+        cx.notify();
     }
 
     fn drop_old_pictures(&mut self, window: &mut Window, cx: &mut App) {
@@ -1184,7 +1233,9 @@ impl Chat {
             let (count, oldest) = ready.fold((0, None), |(count, oldest): (usize, Option<(u64, &String)>), next| {
                 (count + 1, Some(oldest.map_or(next, |old| old.min(next))))
             });
-            let Some((_, name)) = oldest.filter(|_| count >= KEEP_PICTURES) else { return };
+            // One of the last draw would be asked for again at once, and push out the next one.
+            let unseen = |used: u64| used + 1 < self.picture_tick;
+            let Some((_, name)) = oldest.filter(|(used, _)| count >= KEEP_PICTURES && unseen(*used)) else { return };
             let name = name.clone();
             if let Some(Picture::Ready(image, _)) = self.pictures.remove(&name) {
                 cx.drop_image(image, Some(window));
@@ -1459,7 +1510,7 @@ impl Chat {
                 self.pictures.insert(chip.reference.clone(), Picture::Loading);
                 let (reference, bytes) = (chip.reference.clone(), file.bytes.clone());
                 cx.spawn(async move |this, cx| {
-                    let picture = cx.background_spawn(async move { decode(&bytes) }).await;
+                    let picture = cx.background_spawn(async move { Some(decode(&bytes)) }).await;
                     let _ = this.update(cx, |this, cx| {
                         this.keep_picture(reference, picture);
                         this.scroller.update(cx, |list, cx| list.remeasure(cx));
@@ -2500,6 +2551,7 @@ impl Chat {
 
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.picture_tick += 1;
         let tk = Tokens::get(cx);
         let landing = self.phase == Phase::New && self.transcript.rows().is_empty();
         let body = match &self.phase {
