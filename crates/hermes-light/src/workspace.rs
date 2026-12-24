@@ -53,6 +53,8 @@ pub struct Workspace {
     notified: HashMap<(Kind, SessionKey), Instant>,
     notes: VecDeque<SharedString>,
     ready: bool,
+    /// The title that Windows shows.
+    window_title: String,
     focus: FocusHandle,
     _pump: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -122,6 +124,7 @@ impl Workspace {
             notified: HashMap::new(),
             notes: VecDeque::new(),
             ready: false,
+            window_title: String::new(),
             focus: cx.focus_handle(),
             _pump: Self::pump(events, window, cx),
             _subscriptions: subscriptions,
@@ -592,10 +595,15 @@ impl Workspace {
         )
     }
 
-    fn render_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tk = Tokens::get(cx);
         let title = self.title(&self.active, cx);
-        window.set_window_title(&format!("{title} · Hermes Light"));
+        let window_title = format!("{title} · Hermes Light");
+        // Windows tells the taskbar and screen readers about each call, also with the same title.
+        if self.window_title != window_title {
+            window.set_window_title(&window_title);
+            self.window_title = window_title;
+        }
         let open = Env::get(cx).prefs.sidebar_open;
         let row = self.active.read(cx).key.as_ref().map(|key| {
             self.sidebar.read(cx).find(key).cloned().unwrap_or_else(|| SessionSummary {
