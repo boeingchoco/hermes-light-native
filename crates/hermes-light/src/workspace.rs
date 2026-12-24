@@ -17,6 +17,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Sizable as _, TitleBar, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use hermes_client::api::Profile;
 use hermes_client::auth::Credential;
 use hermes_client::client::{Client, ClientEvent, ConnState};
 use hermes_client::model::*;
@@ -96,7 +97,10 @@ impl Workspace {
         let subscriptions = vec![
             cx.subscribe_in(&sidebar, window, Self::on_sidebar),
             cx.subscribe_in(&active, window, Self::on_chat),
-            cx.observe(&server, |_, _, cx| cx.notify()),
+            cx.observe_in(&server, window, |this, _, window, cx| {
+                this.leave_lost_profile(window, cx);
+                cx.notify();
+            }),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.server.read(cx).client.reconnect_now();
@@ -267,12 +271,13 @@ impl Workspace {
             self.quiet_until = Instant::now() + QUIET;
             let profile = self.sidebar.read(cx).profile.clone();
             self.sidebar.update(cx, |sidebar, cx| sidebar.reload(true, Duration::ZERO, cx));
-            if !std::mem::replace(&mut self.ready, true) {
-                self.server.update(cx, |server, cx| {
-                    server.load_profiles(cx);
+            let first = !std::mem::replace(&mut self.ready, true);
+            self.server.update(cx, |server, cx| {
+                server.load_profiles(cx);
+                if first {
                     server.load_profile(&profile, false, cx);
-                });
-            }
+                }
+            });
         }
         if sign_in {
             cx.emit(WorkspaceEvent::SignIn);
@@ -449,6 +454,13 @@ impl Workspace {
         self.server.update(cx, |server, cx| server.load_profile(&profile, false, cx));
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_profile(profile, window, cx));
         true
+    }
+
+    /// The agent in use can be deleted on the server. With one agent left there is no menu to pick another.
+    fn leave_lost_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(profile) = home(&self.server.read(cx).profiles, &self.sidebar.read(cx).profile) {
+            self.switch_profile(profile, window, cx);
+        }
     }
 
     pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -735,6 +747,14 @@ fn calls(kind: Kind, prefs: &Notify, read_only: bool, focused: bool, open: bool)
     prefs.enabled && wanted && !read_only && (!focused || elsewhere)
 }
 
+/// Where to go when the server no longer has the `current` profile. An empty list only means that it is not loaded.
+fn home(profiles: &[Profile], current: &str) -> Option<String> {
+    if profiles.iter().any(|profile| profile.name == current) {
+        return None;
+    }
+    profiles.iter().find(|profile| profile.is_default).or(profiles.first()).map(|profile| profile.name.clone())
+}
+
 fn chat_slot(connection: &str, profile: &str) -> String {
     format!("{connection}/{profile}")
 }
@@ -743,6 +763,22 @@ fn chat_slot(connection: &str, profile: &str) -> String {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    #[test]
+    fn a_deleted_agent_is_left() {
+        let profile = |name: &str| Profile {
+            name: name.into(),
+            label: String::new(),
+            is_default: name == "default",
+            model: None,
+            provider: None,
+        };
+        let home = |names: &[&str], current| home(&names.iter().map(|name| profile(name)).collect::<Vec<_>>(), current);
+        assert_eq!(home(&["work", "default"], "work"), None);
+        assert_eq!(home(&["work", "default"], "gone"), Some("default".into()));
+        assert_eq!(home(&["work"], "default"), Some("work".into()), "a server that serves one agent only");
+        assert_eq!(home(&[], "work"), None, "not loaded yet");
+    }
 
     #[test]
     fn only_own_chats_call() {
