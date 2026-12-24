@@ -30,6 +30,8 @@ The app has the version of the Hermes Agent release it is made for.
 - Install a pinned desktop screen separately from the catalogue. Enabled screens can add themes.
 - Enable local desktop plugin screens in Plugins, with native controls, status chips and title accessories.
 - Open plugin routes, panes and commands (Ctrl+Shift+J). Plugins can use their own gateway API.
+- Use composer controls, empty chat views and transcript cards. Sending a plugin message requires confirmation.
+- Show simple SVG shapes and embedded PNG and JPEG images in plugin views.
 
 ## [1.1.0] - not released yet
 

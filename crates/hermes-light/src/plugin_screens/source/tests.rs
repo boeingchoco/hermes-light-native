@@ -77,3 +77,37 @@ fn linked_folders_are_never_write_targets() {
     assert!(install(&app, &pin, "test", true).is_err());
     assert!(!home.join("desktop-plugins/new").exists());
 }
+
+#[test]
+fn a_reinstall_gets_the_new_decision_but_keeps_plugin_data() {
+    let (app, _) = folders();
+    let pin = Pin { name: "sample".into(), repo: "org/project".into(), sha: "a".repeat(40), subdir: String::new() };
+    let current = || discover(&app, None).remove(0);
+    for (code, on) in [("first", true), ("first", true), ("second", false), ("third", true)] {
+        install(&app, &pin, code, on).unwrap();
+        let item = current();
+        assert_eq!(item.on, on);
+        assert!(!item.changed);
+        let data = item.store("server", "profile");
+        if !data.get().as_object().unwrap().is_empty() {
+            assert_eq!(data.get()["n"], 3);
+        }
+        data.set(&json!({"n":3})).unwrap();
+        let path = item.folder.join("plugin.js");
+        fs::write(&path, "other").unwrap();
+        assert!(!current().on);
+        assert!(current().changed);
+        fs::write(&path, code).unwrap();
+        item.remove().unwrap();
+    }
+    // The origin file alone does not prove consent on another computer.
+    let (other, _) = folders();
+    install(&app, &pin, "copy", true).unwrap();
+    let target = other.join("desktop-plugins/sample");
+    fs::create_dir_all(&target).unwrap();
+    for name in ["plugin.js", "origin.json"] {
+        fs::copy(current().folder.join(name), target.join(name)).unwrap();
+    }
+    assert!(!discover(&other, None)[0].on);
+    assert_eq!(current().store("server", "profile").get()["n"], 3);
+}

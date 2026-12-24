@@ -54,7 +54,13 @@ impl Screens {
                 };
                 let declared = match info.capabilities {
                     Some(list) if list.is_empty() => t("screen.none").to_owned(),
-                    Some(list) => list.join(", "),
+                    Some(list)
+                        if list.len() <= 32
+                            && list.iter().all(|v| v.len() <= 96 && v.bytes().all(|b| b.is_ascii_graphic())) =>
+                    {
+                        list.join(", ")
+                    }
+                    Some(_) => t("screen.unknown").to_owned(),
                     None => t("screen.unknown").to_owned(),
                 };
                 let enabled = info.enabled && info.id.as_deref() == Some(&pin.name);
@@ -68,14 +74,16 @@ impl Screens {
                     if enabled { t("screen.auto") } else { t("screen.off") }
                 );
                 let this = this.clone();
-                dialogs::confirm(
+                dialogs::plugin_question(
                     ta("screen.review", &pin.name),
                     detail,
                     t("screen.install"),
-                    false,
                     window,
                     cx,
-                    move |window, cx| {
+                    move |accepted, window, cx| {
+                        if !accepted {
+                            return;
+                        }
                         let _ = this.update(cx, |s, cx| {
                             if source::install(&Env::get(cx).dir, &pin, &body, enabled).is_ok() {
                                 s.reload(cx)

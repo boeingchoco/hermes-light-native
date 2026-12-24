@@ -214,9 +214,12 @@ impl Screens {
         let launch = Env::get(cx).rt.spawn_blocking(move || {
             let config =
                 json!({"id":item.name,"profile":profile,"gateway":gateway,"language":language(),"values":store.get()});
-            let worker = Worker::launch(&std::env::current_exe().ok()?, item.source().ok()?, config, move |frame| {
-                tx.try_send(frame).is_ok()
-            })
+            let worker = Worker::launch_from(
+                &std::env::current_exe().ok()?,
+                || item.source(),
+                config,
+                move |frame| tx.try_send(frame).is_ok(),
+            )
             .ok()?;
             Some((worker, store))
         });

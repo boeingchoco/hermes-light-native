@@ -127,7 +127,9 @@ impl PluginPage {
     }
 
     pub fn composing(&self, cx: &App) -> bool {
-        self.own_search.read(cx).is_composing() || self.search.read(cx).is_composing()
+        self.own_search.read(cx).is_composing()
+            || self.search.read(cx).is_composing()
+            || self.form.as_ref().is_some_and(|form| form.read(cx).composing(cx))
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {

@@ -60,6 +60,10 @@ A screen found there starts off. Changed code needs your permission again. Run o
 A separate process protects the window from a stuck plugin. It has no operating system sandbox.
 
 The window draws supported controls natively, including settings pages, status chips and title accessories.
+A screen can add themes, routes, commands and controls around the message box. Sending a message requires
+confirmation. Opening a card shares the selected directive and session ID with its plugin. Simple SVG shapes
+and embedded PNG and JPEG images are supported.
+
 There is no browser or audio player. In Radio you can search the presets and pin stations without sound.
 
 ## Known limits

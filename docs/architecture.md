@@ -159,3 +159,8 @@ loader. A frame may show at most twelve pictures.
 An image must be an embedded PNG or JPEG. Its media type must match its bytes. The app checks the encoded
 length (128 KiB), dimensions (1024 per axis) and pixel count (262144) before handing it to GPUI.
 The renderer cannot retrieve a file or fetch a URL supplied as an image source.
+
+The installer gives each copy a fresh installation ID. It records consent against that ID, folder and digest
+outside the plugin directory before publishing the directory by rename. Copying an origin file alone grants
+nothing. A new install gets a fresh decision and can still use the data left by a removed version.
+The host reserves one of its twelve slots before loading source bytes for a worker.

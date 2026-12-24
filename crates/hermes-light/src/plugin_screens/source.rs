@@ -21,6 +21,7 @@ pub struct Item {
     pub on: bool,
     pub digest: String,
     key: String,
+    approval: String,
     app: PathBuf,
     folder: PathBuf,
 }
@@ -113,7 +114,15 @@ fn code(folder: &Path) -> io::Result<String> {
 struct Origin {
     pin: Pin,
     digest: String,
-    enabled: bool,
+    installation: String,
+}
+
+fn source_key(owned: bool, root: &Path, name: &str) -> String {
+    hash(format!("{owned}:{}:{name}", root.to_string_lossy()).as_bytes())
+}
+
+fn approval_key(source: &str, installation: &str) -> String {
+    hash(format!("{source}:{installation}").as_bytes())
 }
 
 pub fn install(app: &Path, pin: &Pin, body: &str, enabled: bool) -> io::Result<()> {
@@ -126,11 +135,16 @@ pub fn install(app: &Path, pin: &Pin, body: &str, enabled: bool) -> io::Result<(
     if target.try_exists()? {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    let stage = root.join(format!(".install-{}", Uuid::new_v4()));
+    let installation = Uuid::new_v4().to_string();
+    let stage = root.join(format!(".install-{installation}"));
     fs::create_dir(&stage)?;
-    let origin = Origin { pin: pin.clone(), digest: hash(body.as_bytes()), enabled };
+    let origin = Origin { pin: pin.clone(), digest: hash(body.as_bytes()), installation };
     fs::write(stage.join("plugin.js"), body)?;
     fs::write(stage.join("origin.json"), serde_json::to_vec(&origin)?)?;
+    // Publish one complete directory. An origin copied in from elsewhere
+    // carries no authority. The decision lives in our separate data store.
+    let approval = approval_key(&source_key(true, &root, &pin.name), &origin.installation);
+    Store::new(app, &approval).set(&json!({"digest":origin.digest,"on":enabled}))?;
     fs::rename(stage, target)
 }
 
@@ -151,16 +165,18 @@ pub fn discover(app: &Path, home: Option<&Path>) -> Vec<Item> {
             let folder = entry.path();
             let Ok(src) = code(&folder) else { continue };
             let digest = hash(src.as_bytes());
-            let key = hash(format!("{owned}:{}:{name}", root.to_string_lossy()).as_bytes());
-            let choice = Store::new(app, &key).get();
-            let changed = choice.get("digest").is_some() && choice["digest"] != digest;
-            let origin = owned
+            let key = source_key(owned, &root, &name);
+            let approval = owned
                 .then(|| read(&folder.join("origin.json"), 4096).ok())
                 .flatten()
-                .and_then(|s| serde_json::from_str::<Origin>(&s).ok());
-            let default = origin.is_some_and(|o| o.pin.name == name && o.digest == digest && o.enabled);
-            let on = !changed && choice["on"].as_bool().unwrap_or(default);
-            out.push(Item { name, owned, folder, digest, key, app: app.to_owned(), on, changed });
+                .and_then(|s| serde_json::from_str::<Origin>(&s).ok())
+                .filter(|o| o.pin.name == name)
+                .map(|o| approval_key(&key, &o.installation))
+                .unwrap_or_else(|| key.clone());
+            let choice = Store::new(app, &approval).get();
+            let changed = choice.get("digest").is_some() && choice["digest"] != digest;
+            let on = choice["digest"] == digest && choice["on"] == true;
+            out.push(Item { name, owned, folder, digest, key, approval, app: app.to_owned(), on, changed });
         }
     }
     out.sort_by(|a, b| (!a.owned, &a.name).cmp(&(!b.owned, &b.name)));
@@ -169,7 +185,7 @@ pub fn discover(app: &Path, home: Option<&Path>) -> Vec<Item> {
 
 impl Item {
     pub fn choose(&self, on: bool) -> io::Result<()> {
-        Store::new(&self.app, &self.key).set(&json!({"digest":self.digest,"on":on}))
+        Store::new(&self.app, &self.approval).set(&json!({"digest":self.digest,"on":on}))
     }
     pub fn source(&self) -> io::Result<String> {
         if !self.on {

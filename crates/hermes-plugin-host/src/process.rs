@@ -104,12 +104,24 @@ impl Worker {
         exe: &Path,
         source: String,
         config: Value,
+        deliver: impl FnMut(Frame) -> bool + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::launch_from(exe, || Ok(source), config, deliver)
+    }
+
+    /// Reserve the slot before reading a potentially large module. A large
+    /// set of enabled plugins must not allocate all their sources at startup.
+    pub fn launch_from(
+        exe: &Path,
+        source: impl FnOnce() -> io::Result<String>,
+        config: Value,
         mut deliver: impl FnMut(Frame) -> bool + Send + 'static,
     ) -> io::Result<Self> {
         COUNT
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| (n < 12).then_some(n + 1))
             .map_err(|_| io::ErrorKind::WouldBlock)?;
         let slot = Slot;
+        let source = source()?;
         let config = serde_json::to_vec(&config)?;
         if source.len() > MAX_SOURCE || config.len() > LIMIT {
             return Err(io::ErrorKind::InvalidInput.into());
