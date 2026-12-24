@@ -484,10 +484,18 @@ impl Screens {
         let tk = Tokens::get(cx);
         let row = &self.rows[i];
         let source = if row.item.owned { t("screen.local") } else { t("screen.desktop") };
+        // Like the rows of the agent's plugins on the same page.
+        let name = h_flex()
+            .flex_1()
+            .min_w(px(130.))
+            .flex_wrap()
+            .gap_2()
+            .text_size(rems(0.875))
+            .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(row.item.name.clone()))
+            .child(crate::plugins::badge(source, tk.text_soft2, &tk));
         let actions = h_flex()
             .gap_2()
-            .child(div().flex_1().truncate().child(row.item.name.clone()))
-            .child(div().text_xs().text_color(tk.text_soft2).child(source))
+            .child(name)
             .when(row.item.owned, |d| {
                 d.child(
                     quiet_button(("remove-screen", i), cx)
@@ -500,7 +508,8 @@ impl Screens {
                     move |s, on: &bool, w, cx| if *on { s.consent(i, w, cx) } else { s.choose(i, false, cx) },
                 )))
             });
-        let mut card = v_flex().p_2().gap_2().border_1().border_color(tk.line).rounded_md().child(actions);
+        let mut card = v_flex().p_3().gap_1p5().rounded(px(8.)).border_1().border_color(tk.line).bg(tk.card);
+        card = card.text_size(rems(0.8125)).child(actions);
         if row.duplicate {
             return card.child(t("screen.duplicate"));
         }

@@ -978,7 +978,7 @@ fn render_name(plugin: &Plugin, tk: &Tokens) -> Div {
         .when(plugin.pinned_sha.is_some(), |d| d.child(badge(t("plug.pinned_badge"), tk.text_soft2, tk)))
 }
 
-fn badge(text: &'static str, color: Hsla, tk: &Tokens) -> Div {
+pub(crate) fn badge(text: &'static str, color: Hsla, tk: &Tokens) -> Div {
     div().flex_none().px_1p5().rounded(px(4.)).bg(tk.fill_strong).text_size(rems(0.7)).text_color(color).child(text)
 }
 
