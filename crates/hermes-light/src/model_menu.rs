@@ -153,7 +153,7 @@ impl ModelMenu {
                     .text_size(rems(0.78))
                     .cursor_pointer()
                     .bg(if on { tk.accent } else { tk.fill })
-                    .text_color(if on { white() } else { tk.text_soft })
+                    .text_color(if on { tk.accent_ink } else { tk.text_soft })
                     .when(!on, |d| d.hover(|d| d.bg(tk.fill_strong)))
                     .child(ui::effort_name(effort))
                     .on_click(cx.listener(move |this, _, _, cx| {

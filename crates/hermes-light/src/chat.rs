@@ -8,7 +8,7 @@ use crate::prefs::Env;
 use crate::prompts::PromptUi;
 use crate::rows::Group;
 use crate::server::{Server, explain, is_fast, text as text_of};
-use crate::theme::Tokens;
+use crate::theme::{self, Tokens};
 use crate::ui::{self, icon, icon_button, quiet_button};
 use base64::Engine as _;
 use futures::channel::oneshot;
@@ -24,8 +24,9 @@ use hermes_client::api::{Applied, Attachment, NewSession, Opened, Page, SlashCom
 use hermes_client::client::{Client, ConnState};
 use hermes_client::error::Error;
 use hermes_client::model::*;
-use hermes_client::transcript::Transcript;
+use hermes_client::transcript::{Transcript, with_media};
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -62,19 +63,29 @@ enum Phase {
 
 struct Parsed {
     state: Entity<TextViewState>,
-    len: usize,
+    /// Tells whether the text is another one: its length, and whether it still grows.
+    seen: (usize, bool),
     used: u64,
 }
 
-enum Picture {
+pub(crate) enum Picture {
     Loading,
     /// The number is the last draw that used it.
     Ready(Arc<RenderImage>, u64),
+    /// The file did not come.
     Failed,
+    /// It is no picture this app knows, or a very large one.
+    Unknown,
 }
 
-/// Decoded pictures kept per chat, up to 8 MB each. Older ones load again when they come into view.
+/// A file by its path. One of an answer has its row too: the agent writes the same path again with other content.
+pub(crate) type FileKey = (Option<RowId>, String);
+
+/// Decoded pictures kept per chat, up to 8 MB each. Older ones load again when they come into view. More are kept only
+/// while all of them are drawn.
 const KEEP_PICTURES: usize = 24;
+/// Pictures of a chat that are on their way at the same time.
+const LOAD_PICTURES: usize = 4;
 
 /// What a chat holds that is nowhere else. Survives a new sign-in and a visit to another server.
 pub struct Unsent {
@@ -250,6 +261,7 @@ struct Span {
 }
 
 pub struct Chat {
+    pub(crate) screens: Entity<crate::plugin_screens::Screens>,
     pub key: Option<SessionKey>,
     pub profile: String,
     pub(crate) read_only: bool,
@@ -294,8 +306,14 @@ pub struct Chat {
     tick: u64,
     open_groups: HashSet<RowId>,
     groups: Vec<Span>,
-    pictures: HashMap<String, Picture>,
+    pub(crate) pictures: HashMap<FileKey, Picture>,
+    /// Counts the draws.
     picture_tick: u64,
+    /// Files of answers that are on their way to this computer, and those that did not get there.
+    pub(crate) saving: HashSet<FileKey>,
+    pub(crate) unsaved: HashSet<FileKey>,
+    /// The width of an answer in pixels.
+    pub(crate) column: f32,
     /// In the order they were sent.
     outbox: Vec<Outgoing>,
     /// Words that are neither in the box nor in the outbox while the server works on them: a slash command, an edit.
@@ -323,6 +341,7 @@ impl EventEmitter<ChatEvent> for Chat {}
 
 impl Chat {
     pub fn new(
+        screens: Entity<crate::plugin_screens::Screens>,
         server: Entity<Server>,
         profile: String,
         key: Option<SessionKey>,
@@ -339,6 +358,11 @@ impl Chat {
         let scroller = cx.new(|cx| MessageScrollerState::new(1, cx));
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, Self::on_composer),
+            cx.observe(&screens, |this, _, cx| {
+                if this.visible {
+                    cx.notify()
+                }
+            }),
             cx.observe(&server, |this, _, cx| this.sync_composer(cx)),
             cx.observe_global_in::<Spoken>(window, |this, window, cx| {
                 let ask = ta("composer.ask", this.server.read(cx).agent_name(&this.profile));
@@ -347,6 +371,7 @@ impl Chat {
             cx.on_release(|this, cx| this.flush_draft(cx)),
         ];
         let mut this = Self {
+            screens,
             phase: if key.is_some() { Phase::Loading } else { Phase::New },
             key,
             creating: NewSession::new(profile.clone()),
@@ -383,6 +408,9 @@ impl Chat {
             groups: Vec::new(),
             pictures: HashMap::new(),
             picture_tick: 0,
+            saving: HashSet::new(),
+            unsaved: HashSet::new(),
+            column: 0.,
             outbox,
             held_words: Vec::new(),
             last_sent: None,
@@ -567,6 +595,7 @@ impl Chat {
         let changes = self.transcript.load(rows, &opened.snapshot, &opened.replay);
         self.phase = Phase::Ready;
         self.apply_changes(changes, cx);
+        self.forget_failed(cx);
     }
 
     fn try_again_later(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -650,6 +679,7 @@ impl Chat {
 
     /// The connection is back.
     pub fn online(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.forget_failed(cx);
         if self.stale && !self.loading {
             self.load(window, cx);
         }
@@ -1060,13 +1090,35 @@ impl Chat {
     }
 
     pub(crate) fn markdown_state(&mut self, id: RowId, text: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
+        self.parsed_state(id, (text.len(), false), || text.into(), cx)
+    }
+
+    /// An answer with its files. Looking for them takes a while in a long one, so it is only done when the text is new.
+    pub(crate) fn answer_state(
+        &mut self,
+        id: RowId,
+        text: &str,
+        streaming: bool,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
+        self.parsed_state(id, (text.len(), streaming), || with_media(text, streaming), cx)
+    }
+
+    fn parsed_state<'a>(
+        &mut self,
+        id: RowId,
+        seen: (usize, bool),
+        text: impl FnOnce() -> Cow<'a, str>,
+        cx: &mut Context<Self>,
+    ) -> Entity<TextViewState> {
         self.tick += 1;
         let tick = self.tick;
+        let dirty = self.dirty.remove(&id);
         if let Some(parsed) = self.parsed.get_mut(&id) {
             parsed.used = tick;
-            if parsed.len != text.len() || self.dirty.remove(&id) {
-                parsed.len = text.len();
-                parsed.state.update(cx, |state, cx| state.set_text(text, cx));
+            if parsed.seen != seen || dirty {
+                parsed.seen = seen;
+                parsed.state.update(cx, |state, cx| state.set_text(&text(), cx));
             }
             return parsed.state.clone();
         }
@@ -1076,9 +1128,8 @@ impl Chat {
             let oldest = used[used.len() - KEEP_PARSED];
             self.parsed.retain(|_, p| p.used >= oldest);
         }
-        self.dirty.remove(&id);
-        let state = cx.new(|cx| TextViewState::markdown(text, cx));
-        self.parsed.insert(id, Parsed { state: state.clone(), len: text.len(), used: tick });
+        let state = cx.new(|cx| TextViewState::markdown(&text(), cx));
+        self.parsed.insert(id, Parsed { state: state.clone(), seen, used: tick });
         state
     }
 
@@ -1115,22 +1166,23 @@ impl Chat {
         let parts: Vec<_> = rows[start..]
             .iter()
             .filter_map(|r| match &r.kind {
-                RowKind::Text { markdown, .. } => Some(markdown.trim()),
+                RowKind::Text { markdown, .. } => Some(without_edges(markdown)),
                 _ => None,
             })
             .collect();
         parts.join("\n\n")
     }
 
-    /// A decoded picture, or `None` while it loads.
+    /// A decoded picture, or `None` while it loads or waits for others. `row` is that of an answer.
     pub(crate) fn image(
         &mut self,
+        row: Option<RowId>,
         reference: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
-        self.picture_tick += 1;
-        match self.pictures.get_mut(reference) {
+        let file = (row, reference.to_owned());
+        match self.pictures.get_mut(&file) {
             Some(Picture::Ready(image, used)) => {
                 *used = self.picture_tick;
                 return Some(image.clone());
@@ -1138,15 +1190,27 @@ impl Chat {
             Some(_) => return None,
             None => {}
         }
+        let loading = self.pictures.values().filter(|picture| matches!(picture, Picture::Loading));
+        if loading.count() >= LOAD_PICTURES {
+            // The next draw asks again. There is one as soon as a picture is here.
+            return None;
+        }
         self.drop_old_pictures(window, cx);
-        self.pictures.insert(reference.to_owned(), Picture::Loading);
-        let (client, profile, reference) = (self.client(cx), self.profile.clone(), reference.to_owned());
+        self.pictures.insert(file.clone(), Picture::Loading);
+        let (client, profile) = (self.client(cx), self.profile.clone());
+        let session = row.and_then(|_| self.session());
         cx.spawn(async move |this, cx| {
-            let source = reference.clone();
-            let read = async move { decode(&bytes_of(&client, &profile, &source).await.ok()?) };
+            let source = file.1.clone();
+            let read = async move {
+                let bytes = match source.starts_with("data:") {
+                    true => bytes_of(&client, &profile, &source).await.map(Some),
+                    false => client.picture(&profile, session.as_deref(), &source).await,
+                };
+                bytes.ok().map(|bytes| decode(&bytes?))
+            };
             let picture = cx.background_spawn(read).await;
             let _ = this.update(cx, |this, cx| {
-                this.keep_picture(reference, picture);
+                this.keep_picture(file, picture);
                 // The row grew, wherever it is.
                 this.scroller.update(cx, |list, cx| list.remeasure(cx));
                 cx.notify();
@@ -1156,9 +1220,26 @@ impl Chat {
         None
     }
 
-    fn keep_picture(&mut self, reference: String, image: Option<Arc<RenderImage>>) {
-        let picture = image.map_or(Picture::Failed, |image| Picture::Ready(image, self.picture_tick));
-        self.pictures.insert(reference, picture);
+    /// The stored id of this chat, once it has one.
+    pub(crate) fn session(&self) -> Option<String> {
+        self.key.as_ref().map(|key| key.id.clone())
+    }
+
+    /// `None` when the file did not come, `Some(None)` when it cannot be shown.
+    fn keep_picture(&mut self, file: FileKey, image: Option<Option<Arc<RenderImage>>>) {
+        let picture = match image {
+            Some(Some(image)) => Picture::Ready(image, self.picture_tick),
+            Some(None) => Picture::Unknown,
+            None => Picture::Failed,
+        };
+        self.pictures.insert(file, picture);
+    }
+
+    /// What did not come is asked for once more, as the server may have it now or be back.
+    fn forget_failed(&mut self, cx: &mut Context<Self>) {
+        self.pictures.retain(|_, picture| !matches!(picture, Picture::Failed));
+        self.unsaved.clear();
+        cx.notify();
     }
 
     fn drop_old_pictures(&mut self, window: &mut Window, cx: &mut App) {
@@ -1168,23 +1249,25 @@ impl Chat {
             _ => None,
         });
         let drawn: HashSet<&String> = chips.flatten().map(|chip| &chip.reference).collect();
-        let done = |name: &&String| name.starts_with("local:") && !drawn.contains(name);
-        let done: Vec<String> = self.pictures.keys().filter(done).cloned().collect();
+        let done = |(_, name): &&FileKey| name.starts_with("local:") && !drawn.contains(name);
+        let done: Vec<FileKey> = self.pictures.keys().filter(done).cloned().collect();
         for name in done {
             if let Some(Picture::Ready(image, _)) = self.pictures.remove(&name) {
                 cx.drop_image(image, Some(window));
             }
         }
         loop {
-            let ready = self.pictures.iter().filter_map(|(name, picture)| match picture {
+            let ready = self.pictures.iter().filter_map(|(file, picture)| match picture {
                 // The only copy of a picture that is not on the server yet.
-                Picture::Ready(_, used) if !name.starts_with("local:") => Some((*used, name)),
+                Picture::Ready(_, used) if !file.1.starts_with("local:") => Some((*used, file)),
                 _ => None,
             });
-            let (count, oldest) = ready.fold((0, None), |(count, oldest): (usize, Option<(u64, &String)>), next| {
+            let (count, oldest) = ready.fold((0, None), |(count, oldest): (usize, Option<(u64, &FileKey)>), next| {
                 (count + 1, Some(oldest.map_or(next, |old| old.min(next))))
             });
-            let Some((_, name)) = oldest.filter(|_| count >= KEEP_PICTURES) else { return };
+            // One of the last draw would be asked for again at once, and push out the next one.
+            let unseen = |used: u64| used + 1 < self.picture_tick;
+            let Some((_, name)) = oldest.filter(|(used, _)| count >= KEEP_PICTURES && unseen(*used)) else { return };
             let name = name.clone();
             if let Some(Picture::Ready(image, _)) = self.pictures.remove(&name) {
                 cx.drop_image(image, Some(window));
@@ -1224,6 +1307,17 @@ impl Chat {
             ComposerEvent::Changed => self.save_draft(cx),
             ComposerEvent::Recall => self.recall(window, cx),
         }
+    }
+
+    /// An approved plugin sends exactly the displayed message. Never take the
+    /// editor contents, run a local command or interrupt a running turn.
+    pub(crate) fn send_plugin(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.read_only || !self.visible || self.loading || !self.transcript.prompts().is_empty() {
+            return false;
+        }
+        let mode = if self.running() { Mode::Queue } else { Mode::Now };
+        self.send(Outgoing::text(text, mode), window, cx);
+        true
     }
 
     fn submit(
@@ -1455,13 +1549,14 @@ impl Chat {
         });
         let chips = message.stored.iter().cloned().chain(chips).collect::<Vec<_>>();
         for (chip, file) in chips[message.stored.len()..].iter().zip(files) {
-            if chip.image && !self.pictures.contains_key(&chip.reference) {
-                self.pictures.insert(chip.reference.clone(), Picture::Loading);
-                let (reference, bytes) = (chip.reference.clone(), file.bytes.clone());
+            let picture = (None, chip.reference.clone());
+            if chip.image && !self.pictures.contains_key(&picture) {
+                self.pictures.insert(picture.clone(), Picture::Loading);
+                let (name, bytes) = (picture, file.bytes.clone());
                 cx.spawn(async move |this, cx| {
-                    let picture = cx.background_spawn(async move { decode(&bytes) }).await;
+                    let picture = cx.background_spawn(async move { Some(decode(&bytes)) }).await;
                     let _ = this.update(cx, |this, cx| {
-                        this.keep_picture(reference, picture);
+                        this.keep_picture(name, picture);
                         this.scroller.update(cx, |list, cx| list.remeasure(cx));
                         cx.notify();
                     });
@@ -1606,6 +1701,10 @@ impl Chat {
             "/compress" | "/compact" => self.ask_compress(window, cx),
             "/branch" => self.branch(None, window, cx),
             "/stop" => self.stop(window, cx),
+            "/skin" => {
+                let said = theme::command(&rest, cx);
+                self.show_note(&said, cx);
+            }
             "/queue" if !rest.is_empty() => {
                 let mode = if self.running() { Mode::Queue } else { Mode::Now };
                 self.send(Outgoing::text(rest, mode), window, cx);
@@ -2500,8 +2599,12 @@ impl Chat {
 
 impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.picture_tick += 1;
         let tk = Tokens::get(cx);
         let landing = self.phase == Phase::New && self.transcript.rows().is_empty();
+        let session = self.key.as_ref().map_or("new", |k| k.id.as_str());
+        let empty = landing || (self.phase == Phase::Ready && self.transcript.rows().is_empty());
+        let cards = self.screens.update(cx, |s, cx| s.transcript(session, empty, window, cx));
         let body = match &self.phase {
             Phase::Loading => v_flex()
                 .flex_1()
@@ -2546,7 +2649,19 @@ impl Render for Chat {
             .min_h_0()
             .bg(tk.chat)
             .when(landing, |d| d.justify_center())
-            .when(landing, |d| d.child(self.render_landing(&tk)))
+            .when(landing && cards.is_empty(), |d| d.child(self.render_landing(&tk)))
+            .when(!cards.is_empty(), |d| {
+                d.child(
+                    v_flex()
+                        .id("empty-cards")
+                        .max_h(rems(12.))
+                        .overflow_y_scroll()
+                        .items_center()
+                        .gap_2()
+                        .pb_4()
+                        .children(cards),
+                )
+            })
             .child(body)
             .child(
                 h_flex().flex_none().w_full().justify_center().child(
@@ -2573,7 +2688,11 @@ impl Render for Chat {
                                     .child(t("thread.read_only")),
                             )
                         })
-                        .when(!self.read_only, |d| d.child(self.composer.clone()))
+                        .when(!self.read_only, |d| {
+                            d.children(self.screens.update(cx, |s, cx| s.strip("composer.top", window, cx)))
+                                .child(self.composer.clone())
+                                .children(self.screens.update(cx, |s, cx| s.strip("composer.bottom", window, cx)))
+                        })
                         .when_some(self.menu.as_ref().map(|m| m.0.clone()), |d, menu| {
                             d.child(
                                 deferred(div().absolute().right_4().bottom(px(76.)).occlude().child(menu))
@@ -2591,8 +2710,20 @@ fn tier(fast: bool) -> String {
 }
 
 /// Commands this app carries out itself.
-const LOCAL_COMMANDS: [&str; 11] =
-    ["/new", "/clear", "/model", "/undo", "/retry", "/compress", "/compact", "/branch", "/steer", "/queue", "/stop"];
+const LOCAL_COMMANDS: [&str; 12] = [
+    "/new",
+    "/clear",
+    "/model",
+    "/undo",
+    "/retry",
+    "/compress",
+    "/compact",
+    "/branch",
+    "/steer",
+    "/queue",
+    "/stop",
+    "/skin",
+];
 
 pub fn toast(error: &Error, title: &'static str, window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::error(explain(error)).title(title), cx);
@@ -2680,6 +2811,13 @@ fn keep_lines(text: &str) -> String {
     out
 }
 
+/// Without empty lines around it. The first line keeps its indentation, which can make it code.
+fn without_edges(text: &str) -> &str {
+    let text = text.trim_end();
+    let words = text.len() - text.trim_start().len();
+    &text[text[..words].rfind('\n').map_or(0, |end| end + 1)..]
+}
+
 /// Drops terminal colour codes.
 fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -2711,6 +2849,14 @@ mod tests {
         assert_eq!(escape_markdown("see https://a.b/c_d_e"), "see <https://a.b/c_d_e>");
         assert_eq!(escape_markdown("  x"), "\u{a0}\u{a0}x");
         assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m"), "red");
+    }
+
+    #[test]
+    fn a_copy_keeps_the_indentation_of_the_first_line() {
+        assert_eq!(without_edges("\n  \n    let a = 1;\n    b\n\n"), "    let a = 1;\n    b");
+        assert_eq!(without_edges("a\n\nb  "), "a\n\nb");
+        assert_eq!(without_edges("\r\n\ta"), "\ta");
+        assert_eq!(without_edges(" \n "), "");
     }
 
     #[test]

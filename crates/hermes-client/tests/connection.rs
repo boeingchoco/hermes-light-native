@@ -689,3 +689,215 @@ async fn a_pasted_picture_is_read_from_a_server_that_locks_its_files() {
     assert_eq!(reason(client.file("work", "/etc/passwd").await), "http_403");
     assert_eq!(reason(client.file("work", "/tmp/gone.png").await), "http_404");
 }
+
+/// An empty folder that is deleted again.
+struct Folder(std::path::PathBuf);
+
+impl Folder {
+    fn new() -> Folder {
+        let path = std::env::temp_dir().join(format!("hermes-client-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&path).unwrap();
+        Folder(path)
+    }
+
+    /// The names in it and what the files hold.
+    fn files(&self) -> Vec<(String, String)> {
+        let entries = std::fs::read_dir(&self.0).unwrap().map(|entry| entry.unwrap());
+        let read = |entry: std::fs::DirEntry| {
+            (entry.file_name().into_string().unwrap(), std::fs::read_to_string(entry.path()).unwrap())
+        };
+        entries.map(read).collect()
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn file(name: &str, text: &str) -> (String, String) {
+    (name.into(), text.into())
+}
+
+#[tokio::test]
+async fn a_download_replaces_a_file_only_when_it_is_whole() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        "GET /api/fs/download?path=%2Fa%20%EA%B0%80%2Epdf&profile=work" => (200, json!("whole")),
+        "GET /api/fs/download?path=%2Fcut&profile=work" => (200, json!({"part": "half"})),
+        "GET /api/fs/download?path=%2Flocked&profile=work" => (403, json!({"detail": "Path is outside"})),
+        "GET /api/fs/read-data-url?path=%2Flocked&profile=work" => {
+            (200, json!({"dataUrl": "data:image/png;base64,YWJj"}))
+        }
+        _ => (404, json!({"detail": "File not found"})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    let folder = Folder::new();
+    let target = folder.0.join("차트 1.pdf");
+    std::fs::write(&target, "old").unwrap();
+
+    assert_eq!(reason(client.download("work", None, "/gone", &target).await), "http_404");
+    assert_eq!(folder.files(), [file("차트 1.pdf", "old")]);
+    assert_eq!(reason(client.download("work", None, "/cut", &target).await), "unreachable");
+    assert_eq!(folder.files(), [file("차트 1.pdf", "old")], "nothing of the half file is left");
+
+    client.download("work", None, "/a 가.pdf", &target).await.unwrap();
+    assert_eq!(folder.files(), [file("차트 1.pdf", "\"whole\"")]);
+    client.download("work", None, "/locked", &target).await.unwrap();
+    assert_eq!(folder.files(), [file("차트 1.pdf", "abc")]);
+
+    let nowhere = folder.0.join("no folder").join("a.pdf");
+    assert_eq!(reason(client.download("work", None, "/a 가.pdf", &nowhere).await), "disk");
+}
+
+#[tokio::test]
+async fn only_an_answer_with_the_whole_file_counts() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        _ if request.contains("%2Fnothing") => (204, Value::Null),
+        _ => (206, json!("a part")),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    let folder = Folder::new();
+    let target = folder.0.join("a.pdf");
+    std::fs::write(&target, "old").unwrap();
+    for path in ["/nothing", "/part"] {
+        assert_eq!(reason(client.download("work", None, path, &target).await), "protocol");
+        assert_eq!(folder.files(), [file("a.pdf", "old")]);
+        assert_eq!(reason(client.picture("work", None, path).await), "protocol");
+    }
+}
+
+#[tokio::test]
+async fn a_file_of_an_answer_is_read_where_its_chat_runs() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        "GET /api/fs/download?path=%2Fworkspace%2Fa%2Epng&profile=work&session_id=s%201" => (200, json!("own")),
+        "GET /api/fs/download?path=%2Fworkspace%2Fa%2Epng&profile=work" => (200, json!("shared")),
+        "GET /api/fs/download?path=%2Flocked&profile=work&session_id=s%201" => (403, json!({"detail": "locked"})),
+        "GET /api/fs/read-data-url?path=%2Flocked&profile=work&session_id=s%201" => {
+            (200, json!({"dataUrl": "data:image/png;base64,YWJj"}))
+        }
+        _ => (404, json!({"detail": "File not found"})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    let folder = Folder::new();
+    let target = folder.0.join("a.png");
+    for (session, path, text) in [
+        (Some("s 1"), "/workspace/a.png", "\"own\""),
+        (None, "/workspace/a.png", "\"shared\""),
+        (Some("s 1"), "/locked", "abc"),
+    ] {
+        client.download("work", session, path, &target).await.unwrap();
+        assert_eq!(folder.files(), [file("a.png", text)]);
+        assert_eq!(client.picture("work", session, path).await.unwrap().unwrap(), text.as_bytes());
+    }
+}
+
+#[tokio::test]
+async fn a_picture_that_is_too_large_is_not_read() {
+    let gateway = Gateway::with_rest(|request, _| match request {
+        _ if request.contains("%2Fknown") => (200, json!({"part": "x", "length": 2_000_000_000u64, "hangs": true})),
+        _ => (200, json!({"endless": true})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    for path in ["/known.png", "/endless.png"] {
+        let read = tokio::time::timeout(Duration::from_secs(30), client.picture("work", None, path));
+        assert_eq!(read.await.expect("it stops by itself").unwrap(), None);
+    }
+}
+
+#[tokio::test]
+async fn a_download_that_stands_still_ends() {
+    let gateway = Gateway::with_rest(|_, _| (200, json!({"part": "half", "hangs": true}))).await;
+    let (client, _events) = gateway.client();
+    let folder = Folder::new();
+    let target = folder.0.join("a.pdf");
+    let load = tokio::spawn({
+        let (client, target) = (client.clone(), target.clone());
+        async move { client.download("work", None, "/a.pdf", &target).await }
+    });
+    pass(Duration::from_secs(50)).await;
+    assert!(!load.is_finished());
+    assert_eq!(folder.files().len(), 1, "it grows under another name");
+    assert!(!target.exists());
+    pass(Duration::from_secs(20)).await;
+    assert_eq!(reason(done(load).await), "timeout");
+    assert_eq!(folder.files(), []);
+
+    // So does a refusal.
+    let refusing = Gateway::with_rest(|_, _| (500, json!({"part": "{", "hangs": true}))).await;
+    let (refused, _events) = refusing.client();
+    let load = tokio::spawn({
+        let target = target.clone();
+        async move { refused.download("work", None, "/a.pdf", &target).await }
+    });
+    pass(Duration::from_secs(70)).await;
+    assert_eq!(reason(done(load).await), "timeout");
+
+    let load = tokio::spawn(async move { client.download("work", None, "/a.pdf", &target).await });
+    settle().await;
+    give_up(load).await;
+    assert_eq!(folder.files(), []);
+}
+
+#[tokio::test]
+async fn a_plugin_only_gets_stored_chats_and_totals_of_its_agent() {
+    let gateway = Gateway::with_rest(|request, _| {
+        let mut body = json!({"sessions": [{"profile": "work", "id": "a"}], "total": 2, "profile_totals":{"work":2}});
+        if request.ends_with("profile=mixed") {
+            body["sessions"] = json!([{"profile":"mixed"}, {"profile":"home"}]);
+            body["profile_totals"] = json!({"mixed":2});
+        } else if request.ends_with("profile=unknown") {
+            body["sessions"] = json!([{"id":"b"}]);
+            body["profile_totals"] = json!({"unknown":2});
+        } else if request.ends_with("profile=home") {
+            body["sessions"] = json!([]);
+        } else if !request.ends_with("profile=work") {
+            body = json!({"sessions":[], "total":0, "profile_totals":{}});
+        }
+        (200, body)
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    for profile in ["all", "", " ", "mixed", "unknown", "home"] {
+        assert!(client.plugin_sessions(profile, 5).await.is_err(), "{profile}");
+    }
+    let own = client.plugin_sessions("work", 5).await.unwrap();
+    assert_eq!(own["sessions"][0]["id"], "a");
+    assert_eq!(own["total"], 2);
+}
+
+#[tokio::test]
+async fn plugin_writes_are_sent_once_and_responses_are_limited() {
+    use hermes_client::screen::Rest;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let gateway = Gateway::with_rest(move |request, body| match request {
+        "POST /api/plugins/demo/check?q=1&profile=test" => {
+            calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(body["key"], 2);
+            (401, json!({}))
+        }
+        "GET /api/plugins/demo/large?profile=test" => (200, json!({"text":"x".repeat(300000)})),
+        "GET /api/plugins/demo/read?profile=test" => (200, json!({"input_tokens":42,"data":[{"token":3}]})),
+        _ => (404, json!({})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    let post = Rest::parse(json!({"method":"POST","body":{"key":2}})).unwrap();
+    assert!(client.plugin_rest("demo", "test", "/check?q=1", post).await.is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let get = || Rest::parse(json!({})).unwrap();
+    assert!(client.plugin_rest("demo", "test", "large", get()).await.is_err());
+    assert_eq!(
+        client.plugin_rest("demo", "test", "read", get()).await.unwrap(),
+        json!({"input_tokens":42,"data":[{"token":3}]})
+    );
+}

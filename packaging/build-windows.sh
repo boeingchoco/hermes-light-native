@@ -22,6 +22,8 @@ export CXX_x86_64_pc_windows_gnullvm=x86_64-w64-mingw32-clang++
 export AR_x86_64_pc_windows_gnullvm=llvm-ar
 export WINDRES=$LLVM_MINGW/x86_64-w64-mingw32-windres
 unset RUSTFLAGS
+# shellcheck source=packaging/quickjs.sh
+source "$here/quickjs.sh"
 
 cd "$root"
 capped=()
