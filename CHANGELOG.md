@@ -5,9 +5,11 @@ The app has the version of the Hermes Agent release it is made for.
 
 ## [Unreleased]
 
-## [1.1.1] - not released yet
+## [1.1.1] - 2026-12-25
 
-For Hermes Agent 1.1.1. Servers from v1.1.0 on still work.
+For Hermes Agent 1.1.1. Servers from v1.1.0 on still work. This is the first version with a published installer. It also
+has everything that [the changelog](https://github.com/boeingchoco/hermes-light-native/blob/main/CHANGELOG.md) lists for
+1.1.0.
 
 ### Hermes Agent 1.1.1
 
@@ -63,7 +65,7 @@ For Hermes Agent 1.1.1. Servers from v1.1.0 on still work.
 - Transcript cards and views for an empty chat. Sending a plugin message requires confirmation.
 - SVG shapes, charts and embedded PNG and JPEG images in plugin views.
 
-## [1.1.0] - not released yet
+## [1.1.0] - not published
 
 The first version, for Hermes Agent 1.1.0.
 
