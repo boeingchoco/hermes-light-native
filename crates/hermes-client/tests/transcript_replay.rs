@@ -793,10 +793,11 @@ fn the_tasks_of_a_delegation_are_counted_until_all_are_done() {
     assert_eq!(tasks(&s), Some([3, 2, 1, 0]));
 
     // Opened again: only the server knows. A task that it does not list any more is done.
-    let call = json!({"id": 1, "role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "delegate_task", "arguments": "{}"}}]});
+    let call = json!({"id": 1, "role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "delegate_task", "arguments": "{\"tasks\":[{\"goal\":\"하나\"},{\"goal\":\"둘\"},{\"goal\":\"셋\"}]}"}}]});
     let answer = json!({"id": 2, "role": "tool", "tool_call_id": "c", "content": result});
     s.load(vec![call, answer], &json!({"running": false}), &[]);
     assert_eq!((tasks(&s), s.transcript.has_unknown_tasks()), (None, true));
+    assert_eq!(s.tools()[0].summary, "3 tasks: 하나 | 둘 | 셋");
     s.apply(&event("complete", "two", json!({})));
     s.transcript.list_tasks(&json!({"subagents": [
         {"subagent_id": "two", "status": "running", "started_at": 5.0},

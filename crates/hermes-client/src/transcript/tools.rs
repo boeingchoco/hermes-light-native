@@ -16,6 +16,9 @@ pub(super) fn call(id: &str, name: &str, args: &Value, label: &str) -> ToolRow {
         name = inner_name.into();
         args = parse(&inner["arguments"]);
     }
+    // Stored calls come without the label. This is how the server words it for several tasks.
+    let goals: Vec<_> = array(&args["tasks"]).iter().filter_map(|task| field(task, "goal")).collect();
+    let tasks = format!("{} tasks: {}", goals.len(), goals.join(" | "));
     let summary = if !label.trim().is_empty() {
         label
     } else {
@@ -24,6 +27,7 @@ pub(super) fn call(id: &str, name: &str, args: &Value, label: &str) -> ToolRow {
             .find_map(|k| field(&args, k))
             .or_else(|| field(&args["questions"][0], "question"))
             .or_else(|| field(&args["todos"][0], "content"))
+            .or_else(|| (!goals.is_empty()).then_some(&tasks))
             .unwrap_or(&name)
     }
     .split_whitespace()
