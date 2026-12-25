@@ -1,6 +1,7 @@
 //! Drawing of single transcript rows. State lives in [`Chat`]; this file only reads it.
 
 use crate::{
+    callout::callouts,
     chat::Chat,
     i18n::{t, ta},
     media::Files,
@@ -226,6 +227,7 @@ impl Chat {
         let latest = after.iter().all(|r| matches!(r.kind, RowKind::Notice { .. } | RowKind::Stopped));
         let code_color = *tk;
         let (files, chat) = (Files { chat: cx.weak_entity(), row: row.id }, cx.weak_entity());
+        let extensions = callouts().plugin(files);
         v_flex()
             .on_children_prepainted(move |parts, _, cx| {
                 let width = parts.first().map_or(0., |text| f32::from(text.size.width));
@@ -236,13 +238,15 @@ impl Chat {
             .py_1p5()
             .text_size(rems(0.9375))
             .line_height(relative(1.65))
-            .child(ui::text_view(&state).style(text_style(tk)).plugin(files).code_block_actions(move |block, _, cx| {
-                let code = block.code();
-                icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
-                    .xsmall()
-                    .icon(icon(IconName::Copy, 14.).text_color(code_color.text_soft2))
-                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
-            }))
+            .child(ui::text_view(&state).style(text_style(tk)).markdown_extensions(extensions).code_block_actions(
+                move |block, _, cx| {
+                    let code = block.code();
+                    icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
+                        .xsmall()
+                        .icon(icon(IconName::Copy, 14.).text_color(code_color.text_soft2))
+                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
+                },
+            ))
             .when(!streaming && self.key.is_some(), |d| {
                 let session = &self.key.as_ref().unwrap().id;
                 d.children(self.screens.update(cx, |s, cx| s.cards_for_answer(session, row.id.0, markdown, window, cx)))

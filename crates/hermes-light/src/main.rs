@@ -4,6 +4,7 @@
 mod actions;
 mod appearance;
 mod approval;
+mod callout;
 mod chat;
 mod composer;
 mod connect;
