@@ -11,6 +11,7 @@ publish.workspace = true
 base64.workspace = true
 futures.workspace = true
 log.workspace = true
+miniz_oxide = "0.9"
 parking_lot.workspace = true
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["gzip", "rustls-tls-manual-roots", "system-proxy"] }

@@ -107,7 +107,7 @@ fn builder(endpoint: &Endpoint) -> Result<reqwest::ClientBuilder> {
     deprecated,
     reason = "the successor of ring needs a C toolchain and would be a second crypto library in the app"
 )]
-fn system_tls() -> Result<rustls::ClientConfig> {
+pub(crate) fn system_tls() -> Result<rustls::ClientConfig> {
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let failed = |e: rustls::Error| Error::Tls(e.to_string());
     let verifier = rustls_platform_verifier::Verifier::new(provider.clone()).map_err(failed)?;

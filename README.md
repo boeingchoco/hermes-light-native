@@ -21,7 +21,9 @@ This is a community project. It is not made or supported by Nous Research.
 - Slash commands, model and effort choice, undo, edit, branch, compress
 - Sign-in by password, browser, or token, and extra headers for a proxy in front of the server
 - Goes on where it was after sleep, a change of network or a restart of the server
-- English and Korean, light and dark
+- The themes of the desktop app in light and dark, with another accent if you like, and colour themes from the VS Code
+  Marketplace
+- English and Korean
 
 It does not start or install Hermes on the PC, and it has no voice, file browser or scheduler. For those use the
 official desktop app or the web dashboard.
@@ -52,6 +54,7 @@ It installs beside the official desktop app and shares nothing with it.
 ## Known limits
 
 - Not code-signed, no automatic update, no support for PAC proxy scripts.
+- A theme sets colours only. Fonts that a theme would load from the web and the style sheet of a server skin are ignored.
 - Notifications come from chats that were opened since the start. The list marks the others when they wait for an answer.
 - Built and tested on Linux and on Windows Server in CI. Input methods, notifications and mixed monitor scaling are
   checked by hand, see [the Windows checklist](docs/windows-checklist.md).

@@ -5,6 +5,19 @@ The app has the version of the Hermes Agent release it is made for.
 
 ## [Unreleased]
 
+### Themes
+
+- The 14 themes of the desktop app, each in light and dark. The look so far is one of them, Hermes Portal, and stays the
+  default.
+- Another accent for any theme: seven swatches or a colour of your own.
+- Color themes from the VS Code Marketplace, the clipboard or a file.
+- Theme and mode are saved for each agent. An agent without its own gets the last choice.
+- A skin that is set on the server, also by Hermes in a chat, changes the look here too. Connecting never replaces a theme
+  you chose.
+- `/skin` lists the themes or changes to another, and Ctrl+Shift+X switches between light and dark.
+- The chat font of the desktop app: any font of this computer, kept on the server for each agent.
+- The settings have pages now.
+
 ## [1.1.0] - not released yet
 
 The first version, for Hermes Agent 1.1.0.

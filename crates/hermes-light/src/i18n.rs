@@ -56,6 +56,11 @@ pub fn t(id: &'static str) -> &'static str {
     }
 }
 
+/// [`t`] for an id that may have no text.
+pub fn find(id: &str) -> Option<&'static str> {
+    TEXTS.get(id).map(|pair| pair[korean() as usize].as_str())
+}
+
 /// [`t`] with `{A}` replaced.
 pub fn ta(id: &'static str, a: impl std::fmt::Display) -> String {
     t(id).replace("{A}", &a.to_string())
@@ -84,10 +89,14 @@ mod tests {
     /// Every `t("…")` in the sources has a text in both languages.
     #[test]
     fn all_ids_exist() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
         let mut seen = 0;
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let source = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        let mut left = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(path) = left.pop() {
+            if path.is_dir() {
+                left.extend(std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));
+                continue;
+            }
+            let source = std::fs::read_to_string(path).unwrap();
             for call in ["t(\"", "ta(\"", "tab(\""] {
                 for (at, _) in source.match_indices(call) {
                     if source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {

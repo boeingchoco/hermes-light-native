@@ -8,7 +8,7 @@ use crate::prefs::Env;
 use crate::prompts::PromptUi;
 use crate::rows::Group;
 use crate::server::{Server, explain, is_fast, text as text_of};
-use crate::theme::Tokens;
+use crate::theme::{self, Tokens};
 use crate::ui::{self, icon, icon_button, quiet_button};
 use base64::Engine as _;
 use futures::channel::oneshot;
@@ -1606,6 +1606,10 @@ impl Chat {
             "/compress" | "/compact" => self.ask_compress(window, cx),
             "/branch" => self.branch(None, window, cx),
             "/stop" => self.stop(window, cx),
+            "/skin" => {
+                let said = theme::command(&rest, cx);
+                self.show_note(&said, cx);
+            }
             "/queue" if !rest.is_empty() => {
                 let mode = if self.running() { Mode::Queue } else { Mode::Now };
                 self.send(Outgoing::text(rest, mode), window, cx);
@@ -2591,8 +2595,20 @@ fn tier(fast: bool) -> String {
 }
 
 /// Commands this app carries out itself.
-const LOCAL_COMMANDS: [&str; 11] =
-    ["/new", "/clear", "/model", "/undo", "/retry", "/compress", "/compact", "/branch", "/steer", "/queue", "/stop"];
+const LOCAL_COMMANDS: [&str; 12] = [
+    "/new",
+    "/clear",
+    "/model",
+    "/undo",
+    "/retry",
+    "/compress",
+    "/compact",
+    "/branch",
+    "/steer",
+    "/queue",
+    "/stop",
+    "/skin",
+];
 
 pub fn toast(error: &Error, title: &'static str, window: &mut Window, cx: &mut App) {
     window.push_notification(Notification::error(explain(error)).title(title), cx);
