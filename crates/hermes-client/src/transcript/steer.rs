@@ -1,7 +1,7 @@
 //! Words sent into the running turn. The server sends no event with them and tells their id only in its answer
 //! (from v1.1.1 on), so without that answer their stored row can only be told by what it says and by its place.
 
-use super::{Transcript, text};
+use super::{Transcript, field, text};
 use crate::model::{Change, Delivery, Row, RowKind};
 use serde::{Deserialize, Serialize};
 
@@ -20,10 +20,10 @@ fn times(body: &str, words: &str) -> usize {
     body.windows(words.len().max(1)).filter(|lines| *lines == words).count()
 }
 
-/// Whether a prompt was stored under this id. Its client made it: a UUID with dashes. The id of words for the
-/// running turn is made by the gateway: 32 hex digits, or none before v1.1.1.
-fn is_prompt(id: &str) -> bool {
-    id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit())
+/// The ids that a gateway from v1.1.1 on makes for words for the running turn: 32 hex digits. The command line makes
+/// such ids for prompts too, this app does not.
+fn is_of_gateway(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The words as they are stored, without the space around them.
@@ -45,12 +45,23 @@ impl Transcript {
     pub fn has_steer(&self, words: &str, mark: Mark) -> bool {
         let words = stored(words);
         let found = |row: &Row| match &row.kind {
-            // A redirect is stored like a prompt. Only the id tells them apart.
-            RowKind::User(u) if !u.steer && u.submission_id.as_deref().is_some_and(is_prompt) => 0,
-            RowKind::User(u) if self.stored_id(row.id) > Some(mark.after) => times(&u.text, &words),
+            RowKind::User(u) => match self.stored_id(row.id).filter(|id| *id > mark.after) {
+                Some(id) if u.steer || self.is_redirect(id, u.submission_id.as_deref()) => times(&u.text, &words),
+                _ => 0,
+            },
             _ => 0,
         };
         self.rows.iter().take(self.keys.len()).map(found).sum::<usize>() > mark.same
+    }
+
+    /// A redirect is stored like a prompt. In doubt it is one: then the words stay on the screen as perhaps not
+    /// sent, instead of vanishing unsent.
+    fn is_redirect(&self, id: i64, name: Option<&str>) -> bool {
+        let Some(name) = name else { return true };
+        // The answer that it cut short stands before it, and that one has no reason why it ended.
+        let before = self.raw.iter().position(|row| row["id"] == id).and_then(|at| self.raw.get(at.checked_sub(1)?));
+        is_of_gateway(name)
+            && before.is_some_and(|row| row["role"] == "assistant" && field(row, "finish_reason").is_none())
     }
 
     /// Draws words that go into the running turn. `id` is only known here.

@@ -10,6 +10,14 @@ pub(super) fn identity(raw: &Value) -> Option<String> {
     field(raw, "message_uid").map(|s| format!("uid:{s}")).or_else(|| raw["id"].as_i64().map(|id| format!("row:{id}")))
 }
 
+/// The ids of the messages in a stored row. A gateway can put several that waited into one.
+pub(super) fn ids(raw: &Value) -> Vec<String> {
+    let meta = parse(&raw["display_metadata"]);
+    let first = field(&meta, "submission_id");
+    let more = array(&meta["submission_ids"]).iter().filter_map(Value::as_str).filter(|id| Some(*id) != first);
+    first.into_iter().chain(more).map(str::to_owned).collect()
+}
+
 impl Key {
     /// The stored row this belongs to, or `None` for a note of ours.
     pub fn stored(&self) -> Option<&str> {
@@ -120,7 +128,9 @@ impl Fold {
         match role {
             "user" => {
                 self.close(false);
-                let user = text::user(&body, field(&meta, "submission_id"), chips, kind == "steer");
+                let mut ids = ids(r).into_iter();
+                let mut user = text::user(&body, ids.next().as_deref(), chips, kind == "steer");
+                user.also = ids.collect();
                 if !user.text.is_empty() || !user.attachments.is_empty() {
                     self.push(r, RowKind::User(user));
                 }

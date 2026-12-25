@@ -12,10 +12,12 @@ For Hermes Agent 1.1.1. Servers from v1.1.0 on still work.
 ### Hermes Agent 1.1.1
 
 - Signing out ends the login on servers that name it in a header, as 1.1.1 does.
-- Words sent into a running answer are recognised by the name that the server gives them. Without that, they could appear
-  twice, or as perhaps not sent.
+- Words sent into a running answer are recognised by the name that the server gives them. Without that, they stayed on the
+  screen as perhaps not sent when only the answer of the server got lost.
+- Messages that waited and that the server stores as one no longer appear a second time after a failed answer, or when
+  the chat is opened in the middle of it.
 - A message that another device sends into an open chat appears when its turn starts, with its files and pictures.
-- The card of a delegation counts its tasks: how many are done, how many run and how many wait for a free place.
+- The card of a delegation counts its tasks: how many have ended, how many run and how many wait for a free place.
 - The screens of plugins can read which tasks of a delegation have ended.
 
 ### Answers

@@ -97,6 +97,15 @@ pub struct UserRow {
     pub steer: bool,
     /// Ours, when this client sent it.
     pub submission_id: Option<String>,
+    /// The ids of further messages that the server has stored in this row.
+    pub also: Vec<String>,
+}
+
+impl UserRow {
+    /// Whether the message with this id is in the row.
+    pub fn holds(&self, id: &str) -> bool {
+        self.submission_id.as_deref() == Some(id) || self.also.iter().any(|also| also == id)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

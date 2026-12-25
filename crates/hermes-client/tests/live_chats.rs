@@ -324,8 +324,9 @@ fn the_tasks_of_a_delegation_end() {
         // Opened later, the server tells which ones are not over yet.
         let rows = client.messages(&key, None).await.unwrap().rows;
         chat.load(rows, &json!({}), &[]);
-        assert_eq!((tasks(&chat), chat.has_unknown_tasks()), (None, true));
-        chat.list_tasks(&client.subagents(&key).await.unwrap());
+        let open = chat.open_tasks();
+        assert_eq!((tasks(&chat), open.len()), (None, 4));
+        chat.list_tasks(open, &client.subagents(&key).await.unwrap());
         assert_eq!(tasks(&chat), Some(all_done));
     });
 }

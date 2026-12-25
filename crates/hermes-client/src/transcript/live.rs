@@ -249,11 +249,13 @@ impl Transcript {
         let lines = Vec::from_iter(refs.chain(field(p, "user_text")));
         let user = text::user(&lines.join("\n"), Some(id), vec![], false);
         if let Some(index) = self.find_user(id) {
-            if let RowKind::User(shown) = &mut self.rows[index].kind
-                && shown.attachments.is_empty()
-                && !user.attachments.is_empty()
+            let row = &mut self.rows[index];
+            // These are the words of the user. The list can have a whole skill in their place.
+            if self.listed.remove(&row.id)
+                && let RowKind::User(shown) = &mut row.kind
+                && (&shown.text, &shown.attachments) != (&user.text, &user.attachments)
             {
-                shown.attachments = user.attachments;
+                (shown.text, shown.attachments) = (user.text, user.attachments);
                 out.push(Change::Update { index });
             }
             return;
