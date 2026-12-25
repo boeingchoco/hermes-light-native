@@ -16,6 +16,9 @@ pub(super) fn call(id: &str, name: &str, args: &Value, label: &str) -> ToolRow {
         name = inner_name.into();
         args = parse(&inner["arguments"]);
     }
+    // Stored calls come without the label. This is how the server words it for several tasks.
+    let goals: Vec<_> = array(&args["tasks"]).iter().filter_map(|task| field(task, "goal")).collect();
+    let tasks = format!("{} tasks: {}", goals.len(), goals.join(" | "));
     let summary = if !label.trim().is_empty() {
         label
     } else {
@@ -24,6 +27,7 @@ pub(super) fn call(id: &str, name: &str, args: &Value, label: &str) -> ToolRow {
             .find_map(|k| field(&args, k))
             .or_else(|| field(&args["questions"][0], "question"))
             .or_else(|| field(&args["todos"][0], "content"))
+            .or_else(|| (!goals.is_empty()).then_some(&tasks))
             .unwrap_or(&name)
     }
     .split_whitespace()
@@ -38,6 +42,7 @@ pub(super) fn call(id: &str, name: &str, args: &Value, label: &str) -> ToolRow {
         detail: ToolDetail::None,
         duration_s: None,
         truncated_row: None,
+        tasks: Vec::new(),
     }
 }
 
@@ -49,6 +54,9 @@ pub(super) fn finish(tool: &mut ToolRow, result: &Value, payload: &Value) {
     }
     tool.status = status(&tool.name, &result, payload["is_error"] == true);
     tool.detail = detail(tool, &result, payload);
+    if tool.name == "delegate_task" {
+        tool.tasks = array(&result["subagent_ids"]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    }
 }
 
 fn status(name: &str, r: &Value, flagged: bool) -> ToolStatus {

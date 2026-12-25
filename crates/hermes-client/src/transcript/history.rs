@@ -54,8 +54,15 @@ impl Transcript {
             |e: &&Value| generation == 0 || e["execution_generation"].as_u64().is_none_or(|g| g >= generation);
         let log: Vec<&Value> = log[start.unwrap_or(0)..].iter().filter(not_older).collect();
 
+        // Words that cut the answer short are stored like a prompt. The turn began with the one it is named after.
+        let started = |r: &&Value| r["status"] == "started" && r["steering"] != true;
+        let of_start = log.first().filter(|e| e["type"] == "message.start");
+        let prompt = of_start.and_then(|e| field(&e["payload"], "user_submission_id"));
+        let prompt = prompt.or_else(|| self.info.pending.iter().find(started).and_then(|r| field(r, "input_id")));
+        let named = |r: &Value| r["role"] == "user" && prompt.is_some_and(|id| stored::ids(r).iter().any(|i| i == id));
         let own = |r: &Value| r["role"] == "user" && r["display_kind"] != "steer";
-        let turn = &self.raw[self.raw.iter().rposition(own).map_or(0, |i| i + 1)..];
+        let begin = self.raw.iter().rposition(named).or_else(|| self.raw.iter().rposition(own));
+        let turn = &self.raw[begin.map_or(0, |i| i + 1)..];
         let calls = turn.iter().flat_map(|r| array(&r["tool_calls"]));
         let calls: HashSet<_> = calls.filter_map(|c| field(c, "id").or_else(|| field(c, "call_id"))).collect();
         let texts = turn.iter().filter(|r| r["role"] == "assistant").filter_map(|r| field(r, "content"));
@@ -110,7 +117,7 @@ impl Transcript {
                 Some("message.start") if done => {
                     let mut start = e.clone();
                     if let Some(payload) = start["payload"].as_object_mut() {
-                        payload.remove("display_text");
+                        payload.retain(|name, _| name != "display_text" && !name.starts_with("user_"));
                     }
                     self.apply(&start);
                     self.turn.adopt(&tools);
@@ -228,10 +235,11 @@ impl Transcript {
         let claimed: HashMap<_, _> =
             matched.into_iter().zip(&folded.keys).filter_map(|(i, key)| Some((i?, key))).collect();
         let mut after = None;
+        let also = also(&folded.rows);
         for (i, row) in self.rows.iter().enumerate() {
             match claimed.get(&i) {
                 Some(key) => after = key.stored().map(str::to_owned).or(after),
-                None if loose.contains(&row.id) => {
+                None if loose.contains(&row.id) && !is_in(&also, &row.kind) => {
                     self.notes.push(Note { after: after.clone(), id: row.id, kind: row.kind.clone() });
                 }
                 None => {}
@@ -256,6 +264,8 @@ impl Transcript {
             return;
         }
         let stored::Fold { rows, keys, .. } = stored::Fold::build(&self.raw, &[], false);
+        let also = also(&rows);
+        self.notes.retain(|note| !is_in(&also, &note.kind));
         let own = |kind: &RowKind| matches!(kind, RowKind::User(user) if !user.steer);
         // Per place of the notes, where the search goes on. They were written in this order.
         let mut places = HashMap::new();
@@ -324,10 +334,12 @@ impl Transcript {
         }
         self.keys = folded.keys;
         let mut old_ids = Vec::new();
+        let also = also(&rows);
         for (i, row) in old.into_iter().enumerate() {
             old_ids.push(row.id);
             if i >= prefix
                 && !claimed.contains(&row.id)
+                && !is_in(&also, &row.kind)
                 && (!reconcile || self.running || matches!(&row.kind,RowKind::User(u) if u.delivery!=Delivery::Sent))
             {
                 rows.push(row);
@@ -339,6 +351,16 @@ impl Transcript {
         self.index_from(0);
         changes
     }
+}
+
+/// The messages that the server has stored together with an earlier one, in its row.
+fn also(rows: &[Row]) -> HashSet<String> {
+    let of = |row: &Row| if let RowKind::User(user) = &row.kind { user.also.clone() } else { Vec::new() };
+    rows.iter().flat_map(of).collect()
+}
+
+fn is_in(also: &HashSet<String>, kind: &RowKind) -> bool {
+    matches!(kind, RowKind::User(user) if user.submission_id.as_ref().is_some_and(|id| also.contains(id)))
 }
 
 fn anchor(kind: &RowKind) -> Option<&str> {

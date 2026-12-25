@@ -1,4 +1,4 @@
-use super::{Transcript, field, text, tools};
+use super::{Transcript, array, field, text, tools};
 use crate::model::*;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -141,11 +141,7 @@ impl Transcript {
             | "subagent.thinking"
             | "subagent.progress"
             | "subagent.tool"
-            | "subagent.complete" => {
-                if let Some(id) = field(p, "subagent_id") {
-                    self.info.subagents.insert(id.into(), p.clone());
-                }
-            }
+            | "subagent.complete" => self.task_event(kind, p),
             "todo.updated" => self.set_todos(p),
             "approval.request" | "clarify.request" | "secret.request" | "sudo.request" | "request.open"
             | "server.request" => self.prompt(kind, p),
@@ -238,6 +234,38 @@ impl Transcript {
             && !matches!(self.rows[..end].last().map(|r|&r.kind),Some(RowKind::Notice{title:t,..}) if t==title)
         {
             self.insert(end, RowKind::Notice { title: title.into(), body: None }, out);
+        }
+        self.prompt_of_turn(p, out);
+    }
+
+    /// The message that this turn answers, when another client sent it. A gateway from v1.1.1 on tells it here;
+    /// the list of waiting messages has it too, but not its attachments. What it leaves out comes at the end of
+    /// the turn with the stored rows.
+    fn prompt_of_turn(&mut self, p: &Value, out: &mut Vec<Change>) {
+        let Some(id) = field(p, "user_submission_id").filter(|_| p["user_prompt_deferred"] != true) else {
+            return;
+        };
+        let refs = array(&p["user_attachment_refs"]).iter().filter_map(Value::as_str);
+        let lines = Vec::from_iter(refs.chain(field(p, "user_text")));
+        let user = text::user(&lines.join("\n"), Some(id), vec![], false);
+        if let Some(index) = self.find_user(id) {
+            let row = &mut self.rows[index];
+            // These are the words of the user. The list can have a whole skill in their place.
+            if self.listed.remove(&row.id)
+                && let RowKind::User(shown) = &mut row.kind
+                && (&shown.text, &shown.attachments) != (&user.text, &user.attachments)
+            {
+                (shown.text, shown.attachments) = (user.text, user.attachments);
+                out.push(Change::Update { index });
+            }
+            return;
+        }
+        let end = self.turn_end();
+        let nameless = |shown: &UserRow| shown.submission_id.is_none() && shown.text == user.text;
+        let is_shown =
+            matches!(self.rows[..end].last().map(|row| &row.kind), Some(RowKind::User(shown)) if nameless(shown));
+        if !is_shown && (!user.text.is_empty() || !user.attachments.is_empty()) {
+            self.insert(end, RowKind::User(user), out);
         }
     }
 

@@ -103,7 +103,8 @@ impl Transcript {
                 let mut user = text::user(body, Some(id), vec![], steer);
                 let index = if delivery == Delivery::Queued { self.rows.len() } else { self.turn_end() };
                 user.delivery = delivery;
-                self.insert(index, RowKind::User(user), out);
+                let row = self.insert(index, RowKind::User(user), out);
+                self.listed.insert(row);
             }
         }
     }

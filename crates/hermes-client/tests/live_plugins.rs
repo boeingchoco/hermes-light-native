@@ -22,6 +22,9 @@ config_schema:
   secret_key: {type: secret}
 "#;
 
+/// The server reads its settings, changes them and writes them back. Of two changes at the same time one is lost.
+static SETTINGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct Repository(PathBuf);
 
 impl Repository {
@@ -69,6 +72,7 @@ fn a_plugin_from_review_to_removal() {
     let Some(backend) = backend("HLN_LIVE") else {
         return;
     };
+    let _alone = SETTINGS.lock();
     test(async |rt| {
         let (client, mut events) = connect(&rt, backend.endpoint(), backend.credential());
         events.online().await;
@@ -154,6 +158,7 @@ fn the_catalogue_and_the_routes_for_windows() {
     let Some(backend) = backend("HLN_LIVE") else {
         return;
     };
+    let _alone = SETTINGS.lock();
     test(async |rt| {
         let (client, mut events) = connect(&rt, backend.endpoint(), backend.credential());
         events.online().await;

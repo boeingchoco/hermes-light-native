@@ -97,6 +97,15 @@ pub struct UserRow {
     pub steer: bool,
     /// Ours, when this client sent it.
     pub submission_id: Option<String>,
+    /// The ids of further messages that the server has stored in this row.
+    pub also: Vec<String>,
+}
+
+impl UserRow {
+    /// Whether the message with this id is in the row.
+    pub fn holds(&self, id: &str) -> bool {
+        self.submission_id.as_deref() == Some(id) || self.also.iter().any(|also| also == id)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -131,6 +140,18 @@ pub struct ToolRow {
     pub duration_s: Option<f64>,
     /// The result was cut by the server; load the full row with this stored id.
     pub truncated_row: Option<i64>,
+    /// The ids of the subagents that a `delegate_task` call left running.
+    pub tasks: Vec<String>,
+}
+
+/// How far the tasks of a `delegate_task` call are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tasks {
+    pub all: usize,
+    pub done: usize,
+    pub running: usize,
+    /// These start when others are done.
+    pub waiting: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
