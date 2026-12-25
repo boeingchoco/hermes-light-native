@@ -842,3 +842,62 @@ async fn a_download_that_stands_still_ends() {
     give_up(load).await;
     assert_eq!(folder.files(), []);
 }
+
+#[tokio::test]
+async fn a_plugin_only_gets_stored_chats_and_totals_of_its_agent() {
+    let gateway = Gateway::with_rest(|request, _| {
+        let mut body = json!({"sessions": [{"profile": "work", "id": "a"}], "total": 2, "profile_totals":{"work":2}});
+        if request.ends_with("profile=mixed") {
+            body["sessions"] = json!([{"profile":"mixed"}, {"profile":"home"}]);
+            body["profile_totals"] = json!({"mixed":2});
+        } else if request.ends_with("profile=unknown") {
+            body["sessions"] = json!([{"id":"b"}]);
+            body["profile_totals"] = json!({"unknown":2});
+        } else if request.ends_with("profile=home") {
+            body["sessions"] = json!([]);
+        } else if !request.ends_with("profile=work") {
+            body = json!({"sessions":[], "total":0, "profile_totals":{}});
+        }
+        (200, body)
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    for profile in ["all", "", " ", "mixed", "unknown", "home"] {
+        assert!(client.plugin_sessions(profile, 5).await.is_err(), "{profile}");
+    }
+    let own = client.plugin_sessions("work", 5).await.unwrap();
+    assert_eq!(own["sessions"][0]["id"], "a");
+    assert_eq!(own["total"], 2);
+}
+
+#[tokio::test]
+async fn plugin_writes_are_sent_once_and_responses_are_limited() {
+    use hermes_client::screen::Rest;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let count = Arc::new(AtomicUsize::new(0));
+    let calls = count.clone();
+    let gateway = Gateway::with_rest(move |request, body| match request {
+        "POST /api/plugins/demo/check?q=1&profile=test" => {
+            calls.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(body["key"], 2);
+            (401, json!({}))
+        }
+        "GET /api/plugins/demo/large?profile=test" => (200, json!({"text":"x".repeat(300000)})),
+        "GET /api/plugins/demo/read?profile=test" => (200, json!({"input_tokens":42,"data":[{"token":3}]})),
+        _ => (404, json!({})),
+    })
+    .await;
+    let (client, _events) = gateway.client();
+    let post = Rest::parse(json!({"method":"POST","body":{"key":2}})).unwrap();
+    assert!(client.plugin_rest("demo", "test", "/check?q=1", post).await.is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    let get = || Rest::parse(json!({})).unwrap();
+    assert!(client.plugin_rest("demo", "test", "large", get()).await.is_err());
+    assert_eq!(
+        client.plugin_rest("demo", "test", "read", get()).await.unwrap(),
+        json!({"input_tokens":42,"data":[{"token":3}]})
+    );
+}

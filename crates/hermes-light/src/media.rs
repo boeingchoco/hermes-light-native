@@ -111,7 +111,7 @@ impl Chat {
                 Mark::Failed => icon(IconName::CircleAlert, 14.).text_color(tk.bad).into_any_element(),
                 Mark::None => icon(IconName::FileText, 14.).text_color(tk.text_soft2).into_any_element(),
             })
-            .child(div().min_w_0().truncate().child(ui::visible(&chip.name)))
+            .child(div().min_w_0().truncate().child(ui::visible_line(&chip.name)))
             // In a narrow column the sign alone says it, so that the name keeps its room.
             .when(mark == Mark::Failed && self.room() > 200., |d| {
                 d.child(div().flex_none().text_color(tk.bad).text_size(rems(0.7)).child(t("file.failed")))
@@ -146,15 +146,6 @@ impl Chat {
         (self.column - INSET).clamp(120., WIDTH)
     }
 
-    /// Called while a row is drawn. Its pictures get the new width in the next draw.
-    pub(crate) fn set_column(&mut self, width: f32, cx: &mut Context<Self>) {
-        if self.column != width {
-            self.column = width;
-            let this = cx.entity();
-            cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
-        }
-    }
-
     /// Asks where to, then saves the file there. The mark on its chip tells how it goes.
     fn save(&mut self, file: FileKey, name: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.saving.insert(file.clone()) {
@@ -173,11 +164,11 @@ impl Chat {
                 match (done, target) {
                     (Some(Ok(())), _) => {
                         this.unsaved.remove(&file);
-                        window.push_notification(Notification::success(ta("file.saved", ui::visible(&name))), cx);
+                        window.push_notification(Notification::success(ta("file.saved", ui::visible_line(&name))), cx);
                     }
                     (Some(Err(error)), _) => {
                         this.unsaved.insert(file);
-                        let title = ta("file.not_saved", ui::visible(&name));
+                        let title = ta("file.not_saved", ui::visible_line(&name));
                         window.push_notification(Notification::error(explain(&error)).title(title), cx);
                     }
                     (None, Ok(Err(error))) => {

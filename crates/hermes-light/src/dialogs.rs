@@ -8,6 +8,7 @@ use crate::{
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::component::{Sizable as _, WindowExt as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -50,27 +51,42 @@ pub fn confirm(
 ) {
     let (title, text, run) = (title.into(), text.into(), Rc::new(run) as Run);
     window.open_dialog(cx, move |dialog, _, cx| {
-        let tk = Tokens::get(cx);
         let on_ok = run.clone();
         dialog
             .title(ui::heading(title.clone()))
             .w(px(440.))
-            .child(
-                div()
-                    .id("dialog-text")
-                    .max_h(rems(18.))
-                    .overflow_y_scroll()
-                    .text_size(rems(0.875))
-                    .line_height(relative(1.55))
-                    .text_color(tk.text_soft)
-                    .child(text.clone()),
-            )
+            .child(words(text.clone(), cx))
             .on_ok(move |_, window, cx| {
                 on_ok(window, cx);
                 true
             })
             .footer(footer(ok.into(), danger, run.clone(), cx))
     });
+}
+
+/// Says something that needs no answer.
+pub fn tell(title: impl Into<SharedString>, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    let (title, text) = (title.into(), text.into());
+    window.open_dialog(cx, move |dialog, _, cx| {
+        dialog.title(ui::heading(title.clone())).w(px(440.)).child(words(text.clone(), cx)).footer(
+            h_flex().w_full().justify_end().child(
+                quiet_button("dialog-close", cx)
+                    .label(t("common.close"))
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            ),
+        )
+    });
+}
+
+fn words(text: SharedString, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id("dialog-text")
+        .max_h(rems(18.))
+        .overflow_y_scroll()
+        .text_size(rems(0.875))
+        .line_height(relative(1.55))
+        .text_color(Tokens::get(cx).text_soft)
+        .child(text)
 }
 
 /// Asks for a text. `lines`: a tall box where Enter makes a new line.
@@ -173,4 +189,71 @@ fn frame(
             .when(!text.is_empty(), |d| d.child(div().text_size(rems(0.8125)).text_color(tk.text_soft2).child(text)))
             .child(field),
     )
+}
+
+/// A request from a plugin must also get an answer when the user cancels. `note` stays in sight below a long `body`.
+pub fn plugin_question(
+    title: String,
+    body: String,
+    note: Option<String>,
+    ok: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    answer: impl Fn(bool, &mut Window, &mut App) + 'static,
+) {
+    let answer = Rc::new(answer);
+    let replied = Rc::new(Cell::new(false));
+    let scroll = ScrollHandle::new();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let finish = {
+            let replied = replied.clone();
+            let answer = answer.clone();
+            move |yes: bool, w: &mut Window, cx: &mut App| {
+                if !replied.replace(true) {
+                    answer(yes, w, cx)
+                }
+            }
+        };
+        let close = finish.clone();
+        let confirm = finish.clone();
+        let cancel = finish.clone();
+        dialog
+            .title(ui::heading(title.clone()))
+            .w(px(480.))
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        div()
+                            .id("plugin-question")
+                            .max_h(rems(18.))
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .pr_4()
+                            .text_size(rems(0.875))
+                            .child(body.clone()),
+                    )
+                    // Always there when there is more to read, not only while it moves.
+                    .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always)),
+            )
+            .children(
+                note.clone()
+                    .map(|note| div().pt_2().text_size(rems(0.8)).text_color(Tokens::get(cx).text_soft2).child(note)),
+            )
+            .on_close(move |_, w, cx| close(false, w, cx))
+            .footer(
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .gap_2()
+                    .child(quiet_button("deny-plugin", cx).label(t("common.cancel")).on_click(move |_, w, cx| {
+                        cancel(false, w, cx);
+                        w.close_dialog(cx)
+                    }))
+                    .child(main_button("accept-plugin", ok, false).on_click(move |_, w, cx| {
+                        confirm(true, w, cx);
+                        w.close_dialog(cx)
+                    })),
+            )
+    });
 }
