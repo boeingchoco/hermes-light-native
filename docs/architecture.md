@@ -16,6 +16,7 @@
 | `http` | REST; no redirects, errors with a stable reason |
 | `rpc`, `cursor` | the WebSocket driver: dialling, heartbeat, subscriptions, replay |
 | `client`, `api`, `wire` | the public calls and the events for the window |
+| `download` | a file on this computer that appears only when it is whole |
 | `plugins` | plugins of an agent and their catalogue: typed calls and answers |
 | `screen` | what a desktop half may ask the gateway for; `screen::local`: its files, choices and stored values on this PC |
 | `transcript` | turns stored rows and live events into rows to draw; pure, without IO or clock |

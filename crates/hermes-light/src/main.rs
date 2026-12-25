@@ -12,6 +12,7 @@ mod fatal;
 mod i18n;
 mod ime;
 mod log_file;
+mod media;
 mod model_menu;
 mod outbox;
 mod place;

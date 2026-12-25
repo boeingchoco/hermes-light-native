@@ -45,6 +45,9 @@ pub enum Error {
     Protocol(String),
     #[error("Saved connections: {0}")]
     Storage(String),
+    /// A download cannot be written to this computer.
+    #[error("The file cannot be saved: {0}")]
+    Disk(String),
 }
 
 /// Why the typed address or a header cannot be used.
@@ -85,6 +88,7 @@ impl Error {
             Error::Rpc { reason, .. } | Error::Http { reason, .. } => reason,
             Error::Protocol(_) => "protocol",
             Error::Storage(_) => "storage",
+            Error::Disk(_) => "disk",
         }
     }
 

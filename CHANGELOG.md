@@ -5,6 +5,12 @@ The app has the version of the Hermes Agent release it is made for.
 
 ## [Unreleased]
 
+### Answers
+
+- Files that an answer names with `MEDIA:` appear where they are named: pictures in the text, other files as a chip that
+  saves the file where you choose. Before, the path was shown as text.
+- Copying an answer that begins with indented code keeps the indentation of its first line.
+
 ### Themes
 
 - The 14 themes of the desktop app, each in light and dark. The look so far is one of them, Hermes Portal, and stays the
