@@ -10,12 +10,14 @@ actions!(
         SearchChats,
         FocusComposer,
         OpenSettings,
+        OpenPlugins,
         NextChat,
         PreviousChat,
         PickModel,
         Larger,
         Smaller,
-        NormalSize
+        NormalSize,
+        ToggleMode
     ]
 );
 
@@ -27,6 +29,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-k", SearchChats, None),
         KeyBinding::new("ctrl-l", FocusComposer, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-shift-p", OpenPlugins, None),
         KeyBinding::new("ctrl-tab", NextChat, None),
         KeyBinding::new("ctrl-shift-tab", PreviousChat, None),
         KeyBinding::new("ctrl-pagedown", NextChat, None),
@@ -36,5 +39,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-+", Larger, None),
         KeyBinding::new("ctrl--", Smaller, None),
         KeyBinding::new("ctrl-0", NormalSize, None),
+        KeyBinding::new("ctrl-shift-x", ToggleMode, None),
     ]);
 }

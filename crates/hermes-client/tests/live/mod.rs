@@ -11,6 +11,7 @@ use hermes_client::{Client, ClientEvent, ConnState, Credential, Endpoint};
 use parking_lot::Mutex;
 use serde_json::Value;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -24,6 +25,8 @@ pub struct Backend {
     pub token: String,
     pub username: String,
     pub password: String,
+    /// Its `HERMES_HOME`, thrown away with it.
+    pub home: PathBuf,
 }
 
 /// The backend, or `None` with a note when the variable is not set.
@@ -34,7 +37,13 @@ pub fn backend(variable: &str) -> Option<Backend> {
     };
     let info: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let get = |name: &str| info[name].as_str().unwrap().to_owned();
-    Some(Backend { url: get("url"), token: get("token"), username: get("username"), password: get("password") })
+    Some(Backend {
+        url: get("url"),
+        token: get("token"),
+        username: get("username"),
+        password: get("password"),
+        home: get("home").into(),
+    })
 }
 
 impl Backend {

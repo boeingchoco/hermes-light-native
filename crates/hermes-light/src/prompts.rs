@@ -477,7 +477,7 @@ impl Chat {
                                             .justify_center()
                                             .rounded(px(4.))
                                             .bg(if on { tk.accent } else { tk.fill_strong })
-                                            .text_color(if on { white() } else { tk.text_soft2 })
+                                            .text_color(if on { tk.accent_ink } else { tk.text_soft2 })
                                             .text_size(rems(0.65))
                                             .child(char::from(b'A' + (c % 26) as u8).to_string()),
                                     )
