@@ -232,7 +232,9 @@ const METHODS: &[Method] = &[
             let finished = |row: &Value| fields(row, &["delegation_id", "task_index", "status"]);
             let mut kept = json!({"subagents": rows(&body["subagents"], agent), "delegations": rows(&body["delegations"], failed)});
             if body["outcomes"].is_array() {
-                kept["outcomes"] = rows(&body["outcomes"], finished); // From v1.1.1 on.
+                // From v1.1.1 on. The newest stand at the end.
+                let all = body["outcomes"].as_array().map_or(&[][..], Vec::as_slice);
+                kept["outcomes"] = all[all.len().saturating_sub(MOST)..].iter().map(finished).collect();
             }
             Some(kept)
         },

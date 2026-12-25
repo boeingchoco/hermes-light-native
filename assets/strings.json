@@ -2188,8 +2188,8 @@
   "{A}단계"
  ],
  "tool.tasks_done": [
-  "{A} of {B} done",
-  "{B}개 중 {A}개 완료"
+  "{A} of {B} ended",
+  "{B}개 중 {A}개 끝남"
  ],
  "tool.tasks_running": [
   "{A} running",

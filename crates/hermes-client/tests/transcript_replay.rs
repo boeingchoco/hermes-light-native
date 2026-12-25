@@ -675,50 +675,123 @@ fn a_prompt_with_the_same_words_is_not_a_remark() {
     let mark = s.transcript.mark("계속");
     s.load(vec![row(5, json!({"submission_id": "p"}))], &Value::Null, &[]);
     assert!(!s.transcript.has_steer("계속", mark));
-    s.load(vec![row(5, json!({"submission_id": "0d9f0f0a-6a53-4a0c-8a5e-0f3f1a6f1c11"}))], &Value::Null, &[]);
-    assert!(!s.transcript.has_steer("계속", mark));
-    // The server stores a redirect like a prompt, but without an id, or from v1.1.1 on with one of its own.
-    for id in [Value::Null, json!({"submission_id": "0d9f0f0a6a534a0c8a5e0f3f1a6f1c11"})] {
-        s.load(vec![row(6, id)], &Value::Null, &[]);
-        assert!(s.transcript.has_steer("계속", mark));
+    // The server stores a redirect like a prompt, but without an id.
+    s.load(vec![row(6, Value::Null)], &Value::Null, &[]);
+    assert!(s.transcript.has_steer("계속", mark));
+    // From v1.1.1 on it has one of its own. Prompts of the command line have such ids too, so what stands before counts.
+    let own = json!({"submission_id": "0d9f0f0a6a534a0c8a5e0f3f1a6f1c11"});
+    let answer = |reason: Value| json!({"id": 5, "role": "assistant", "content": "답", "finish_reason": reason});
+    s.load(vec![answer(Value::Null), row(6, own.clone())], &Value::Null, &[]);
+    assert!(s.transcript.has_steer("계속", mark));
+    for before in [vec![answer(json!("stop"))], vec![]] {
+        s.load(Vec::from_iter(before.into_iter().chain([row(6, own.clone())])), &Value::Null, &[]);
+        assert!(!s.transcript.has_steer("계속", mark), "in doubt the words stay on the screen");
     }
+    s.load(
+        vec![answer(Value::Null), row(6, json!({"submission_id": "0d9f0f0a-6a53-4a0c-8a5e-0f3f1a6f1c11"}))],
+        &Value::Null,
+        &[],
+    );
+    assert!(!s.transcript.has_steer("계속", mark), "a prompt after an answer that was stopped");
+}
+
+fn users(s: &Shadow) -> Vec<(&str, Delivery)> {
+    s.rows
+        .iter()
+        .filter_map(|r| match &r.kind {
+            RowKind::User(user) => Some((user.text.as_str(), user.delivery.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
 fn a_remark_that_the_server_names_is_one_row() {
+    let named = "0d9f0f0a6a534a0c8a5e0f3f1a6f1c11";
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    let changes = s.transcript.local_steer("a", "더  짧게");
+    s.check(&changes);
+    let changes = s.transcript.local_steered("a", Some(named.into()));
+    s.check(&changes);
+    let id = s.rows[0].id;
+    s.apply(&e("message.complete", json!({"status": "error", "outcome": "failed", "text": "끊김"})));
+    // The turn failed, so what is on the screen stays. The words are stored a little differently.
+    let meta = json!({"submission_id": named});
+    let row = json!({"id": 5, "role": "user", "content": "더 짧게", "display_kind": "steer", "display_metadata": meta});
+    let changes = s.transcript.reconcile(vec![row]);
+    s.check(&changes);
+    assert_eq!(users(&s), [("더 짧게", Delivery::Sent)]);
+    assert_eq!(s.rows[0].id, id);
+}
+
+#[test]
+fn messages_that_the_server_joins_are_one_row() {
     let row = |id: i64, text: &str, ids: &[&str]| {
         let meta = json!({"submission_id": ids[0], "submission_ids": ids});
-        json!({"id": id, "role": "user", "content": text, "display_kind": "steer", "display_metadata": meta})
+        json!({"id": id, "role": "user", "content": text, "display_metadata": meta})
     };
-    let words = |s: &Shadow| {
-        let word = |r: &Row| match &r.kind {
-            RowKind::User(u) => u.text.clone(),
-            other => format!("{other:?}"),
-        };
-        s.rows.iter().map(word).collect::<Vec<_>>()
-    };
-    let (one, two) = ("0d9f0f0a6a534a0c8a5e0f3f1a6f1c11", "1d9f0f0a6a534a0c8a5e0f3f1a6f1c22");
+    let waits = |id: &str, status: &str| json!({"admission_id": id, "input_id": id, "status": status, "text": id});
+    let both = |status: &str| json!({"running": true, "pending": [waits("p1", status), waits("p2", status)]});
+    let stored = || row(5, "p1\n\np2", &["p1", "p2"]);
+    let one = [("p1\n\np2", Delivery::Sent)];
+
+    // Their turn fails: what the server did not store stays, and only that.
     let mut s = Shadow::default();
-    s.load(vec![], &json!({"running": true}), &[]);
-    for (local, text, id) in [("a", "더 짧게", one), ("b", "한국어로", two)] {
-        let changes = s.transcript.local_steer(local, text);
-        s.check(&changes);
-        let changes = s.transcript.local_steered(local, Some(id.into()));
+    for id in ["p1", "p2"] {
+        let changes = s.transcript.local_send(id, id, vec![]);
         s.check(&changes);
     }
-    // The turn goes on. The words are stored as they were sent, or in one row.
-    let mut single = Shadow::default();
-    single.load(vec![], &json!({"running": true}), &[]);
-    let changes = single.transcript.local_steer("a", "더  짧게");
-    single.check(&changes);
-    let changes = single.transcript.local_steered("a", Some(one.into()));
-    single.check(&changes);
-    let changes = single.transcript.reconcile(vec![row(5, "더 짧게", &[one])]);
-    single.check(&changes);
-    assert_eq!(words(&single), ["더 짧게"]);
-    let changes = s.transcript.reconcile(vec![row(5, "더 짧게\n한국어로", &[one, two])]);
+    s.apply(&e("session.info", both("started")));
+    s.apply(&e("message.start", json!({"turn_id": "t", "user_submission_id": "p1", "user_prompt_deferred": true})));
+    s.apply(&e("message.complete", json!({"status": "error", "outcome": "failed", "text": "끊김"})));
+    assert_eq!(users(&s).len(), 2);
+    let changes = s.transcript.reconcile(vec![stored()]);
     s.check(&changes);
-    assert_eq!(words(&s), ["더 짧게\n한국어로"]);
+    assert_eq!(users(&s), one);
+    assert!(s.rows.iter().any(|r| matches!(&r.kind, RowKind::Error(_))));
+    s.load(vec![stored()], &Value::Null, &[]);
+    assert_eq!(users(&s), one, "nor does it come back later");
+
+    // Opened while the turn runs: the list names both, one row has them.
+    let mut s = Shadow::default();
+    s.load(vec![stored()], &json!({"running": true, "info": both("started")}), &[]);
+    assert_eq!(users(&s), one);
+    // The answer to the second one got lost. It is there.
+    assert!(s.transcript.delivered("p2") && !s.transcript.delivered("p3"));
+}
+
+#[test]
+fn a_redirect_does_not_begin_a_turn() {
+    let meta = |id: &str| json!({"submission_id": id});
+    let call = json!([{"id": "c", "function": {"name": "terminal", "arguments": "{}"}}]);
+    let rows = vec![
+        json!({"id": 1, "role": "user", "content": "해 줘", "display_metadata": meta("p")}),
+        json!({"id": 2, "role": "assistant", "content": "먼저 볼게", "tool_calls": call, "finish_reason": "tool_calls"}),
+        json!({"id": 3, "role": "tool", "tool_call_id": "c", "content": "{}"}),
+        json!({"id": 4, "role": "assistant", "content": "길게 쓰"}),
+        json!({"id": 5, "role": "user", "content": "짧게", "display_metadata": meta("0d9f0f0a6a534a0c8a5e0f3f1a6f1c11")}),
+    ];
+    let event = |seq: u64, kind: &str, payload: Value| json!({"type": kind, "seq": seq, "payload": payload});
+    let log = |start: Value| {
+        [
+            event(1, "message.start", start),
+            event(2, "message.interim", json!({"text": "먼저 볼게", "segment": 0, "already_streamed": true})),
+            event(3, "tool.start", json!({"tool_id": "c", "name": "terminal"})),
+            event(4, "tool.complete", json!({"tool_id": "c", "name": "terminal", "result": "{}"})),
+        ]
+    };
+    let info = json!({"pending": [{"admission_id": "a", "input_id": "p", "status": "started", "text": "해 줘"}]});
+    // A gateway from v1.1.1 on names the prompt in the start of the turn, an older one only in its list.
+    for (start, info) in [
+        (json!({"turn_id": "t", "user_submission_id": "p", "user_text": "해 줘"}), json!({})),
+        (json!({"turn_id": "t"}), info),
+    ] {
+        let mut s = Shadow::default();
+        s.load(rows.clone(), &json!({"running": true, "last_sequence": 4, "info": info}), &log(start));
+        assert_eq!((s.tools().len(), s.texts()), (1, vec!["먼저 볼게", "길게 쓰"]));
+        assert_eq!(users(&s).len(), 2);
+    }
 }
 
 #[test]
@@ -749,6 +822,11 @@ fn a_message_of_another_client_is_there_when_its_turn_starts() {
     ));
     s.apply(&sent);
     assert_eq!(user(&s), shown);
+    // A skill stands there as the whole text that the model gets.
+    let mut s = Shadow::default();
+    s.apply(&e("session.info", json!({"pending": [{"admission_id": "a", "input_id": "p", "status": "started", "text": "# Skill\n아주 긴 글"}]})));
+    s.apply(&start(json!({"user_text": "/skill 인자"})));
+    assert_eq!(user(&s).text, "/skill 인자");
 
     // Our own message, one that is stored already, and one that the server keeps to itself.
     let mut s = Shadow::default();
@@ -786,24 +864,45 @@ fn the_tasks_of_a_delegation_are_counted_until_all_are_done() {
     s.apply(&event("start", "two", json!({})));
     s.apply(&e("tool.complete", json!({"tool_id": "c", "name": "delegate_task", "result": result})));
     assert_eq!(tasks(&s), Some([3, 0, 2, 1]));
-    assert!(!s.transcript.has_unknown_tasks());
     s.apply(&event("complete", "one", json!({"status": "completed"})));
     s.apply(&event("progress", "one", json!({})));
     s.apply(&event("complete", "three", json!({"status": "interrupted"})));
     assert_eq!(tasks(&s), Some([3, 2, 1, 0]));
+    assert_eq!(s.transcript.open_tasks(), ["two"]);
 
     // Opened again: only the server knows. A task that it does not list any more is done.
     let call = json!({"id": 1, "role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "delegate_task", "arguments": "{\"tasks\":[{\"goal\":\"하나\"},{\"goal\":\"둘\"},{\"goal\":\"셋\"}]}"}}]});
     let answer = json!({"id": 2, "role": "tool", "tool_call_id": "c", "content": result});
     s.load(vec![call, answer], &json!({"running": false}), &[]);
-    assert_eq!((tasks(&s), s.transcript.has_unknown_tasks()), (None, true));
+    assert_eq!(tasks(&s), None);
     assert_eq!(s.tools()[0].summary, "3 tasks: 하나 | 둘 | 셋");
+    let asked = s.transcript.open_tasks();
+    assert_eq!(asked, ["one", "two", "three"]);
     s.apply(&event("complete", "two", json!({})));
-    s.transcript.list_tasks(&json!({"subagents": [
-        {"subagent_id": "two", "status": "running", "started_at": 5.0},
-        {"subagent_id": "three", "status": "queued", "started_at": null},
-    ]}));
-    assert_eq!((tasks(&s), s.transcript.has_unknown_tasks()), (Some([3, 2, 0, 1]), false));
+    let list = |rows: Value| json!({"subagents": rows});
+    s.transcript.list_tasks(
+        asked,
+        &list(json!([
+            {"subagent_id": "two", "status": "running", "started_at": 5.0},
+            {"subagent_id": "three", "status": "queued", "started_at": null},
+        ])),
+    );
+    assert_eq!(tasks(&s), Some([3, 2, 0, 1]));
+    // A chat of Telegram gets no events about them. At the end of a turn the app asks again.
+    let asked = s.transcript.open_tasks();
+    assert_eq!(asked, ["three"]);
+    s.transcript.list_tasks(asked.clone(), &list(json!([{"subagent_id": "three", "status": "running"}])));
+    assert_eq!(tasks(&s), Some([3, 2, 1, 0]));
+    s.transcript.list_tasks(asked, &list(json!([])));
+    assert_eq!((tasks(&s), s.transcript.open_tasks().len()), (Some([3, 3, 0, 0]), 0));
+    // One that began after the question is not over.
+    let call = json!({"tool_id": "n", "name": "delegate_task"});
+    s.apply(&e("message.start", json!({"turn_id": "u"})));
+    s.apply(&e("tool.start", call.clone()));
+    let result = json!({"subagent_ids": ["four", "five"]}).to_string();
+    s.apply(&e("tool.complete", json!({"tool_id": "n", "name": "delegate_task", "result": result})));
+    s.transcript.list_tasks(vec![], &list(json!([])));
+    assert_eq!(s.transcript.tasks(s.tools()[1]), None);
 }
 
 #[test]

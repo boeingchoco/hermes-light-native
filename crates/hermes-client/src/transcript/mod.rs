@@ -75,8 +75,8 @@ pub struct Transcript {
     todo_revision: u64,
     /// The subagents of this chat by their ids.
     tasks: HashMap<String, tasks::Task>,
-    /// The server has listed all that were not over then.
-    tasks_listed: bool,
+    /// Messages that only the list of waiting ones has told about. It has the text that the model gets.
+    listed: HashSet<RowId>,
     epoch: Option<String>,
     seq: u64,
 }
@@ -150,7 +150,7 @@ impl Transcript {
     }
 
     fn find_user(&self, id: &str) -> Option<usize> {
-        self.rows.iter().rposition(|r| matches!(&r.kind,RowKind::User(u) if u.submission_id.as_deref()==Some(id)))
+        self.rows.iter().rposition(|r| matches!(&r.kind, RowKind::User(u) if u.holds(id)))
     }
 
     pub fn local_send(

@@ -590,9 +590,10 @@ impl Chat {
         self.look_up_tasks(cx);
     }
 
-    /// Events tell only what happens from now on. Which older tasks still run has to be asked.
+    /// Asks which tasks still run or wait. Events do not tell it of all.
     fn look_up_tasks(&mut self, cx: &mut Context<Self>) {
-        let ask = !self.stale && !self.loading && self.transcript.has_unknown_tasks();
+        let open = self.transcript.open_tasks();
+        let ask = !self.stale && !self.loading && !open.is_empty();
         let Some(key) = self.key.clone().filter(|_| ask) else { return };
         let (client, read_id) = (self.client(cx), self.read_id);
         cx.spawn(async move |this, cx| {
@@ -602,7 +603,7 @@ impl Chat {
                 if this.read_id != read_id {
                     return this.look_up_tasks(cx); // It is older than what is loaded now.
                 }
-                this.transcript.list_tasks(&answer);
+                this.transcript.list_tasks(open, &answer);
                 cx.notify();
             });
         })
@@ -637,7 +638,7 @@ impl Chat {
     fn redraw_unsent(&mut self, cx: &mut Context<Self>) {
         self.settle_outbox(cx);
         let drawn = |id: &str| {
-            let user = |r: &Row| matches!(&r.kind, RowKind::User(u) if u.submission_id.as_deref() == Some(id));
+            let user = |r: &Row| matches!(&r.kind, RowKind::User(u) if u.holds(id));
             self.transcript.rows().iter().any(user)
         };
         let missing: Vec<_> = self.outbox.iter().filter(|outgoing| !drawn(&outgoing.message.id)).cloned().collect();
@@ -810,6 +811,7 @@ impl Chat {
                         this.older = page.next;
                         let changes = this.transcript.prepend(page.rows);
                         this.apply_changes(changes, cx);
+                        this.look_up_tasks(cx);
                     }
                     // The rows that ask for more are drawn again at once.
                     Err(_) => this.older_after = Some(Instant::now() + Duration::from_secs(10)),
@@ -856,6 +858,7 @@ impl Chat {
                         let changes = this.transcript.reconcile(page.rows);
                         this.apply_changes(changes, cx);
                         this.settle_outbox(cx);
+                        this.look_up_tasks(cx);
                     }
                     Err(error) => {
                         this.stale = true;
@@ -1874,6 +1877,7 @@ impl Chat {
                         let changes = this.transcript.load(page.rows, &snapshot, &[]);
                         this.apply_changes(changes, cx);
                         this.redraw_unsent(cx);
+                        this.look_up_tasks(cx);
                         then(this, true, window, cx);
                     }
                     // The rows are gone on the server, so what replaces them must go on in any case.
