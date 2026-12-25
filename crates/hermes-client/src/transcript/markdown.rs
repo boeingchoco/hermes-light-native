@@ -1,5 +1,5 @@
 //! Finds where markdown reads inline marks, and which parts of such a text it takes literally. Only as much as the
-//! attachments of an answer need: the window parses the text itself. It follows the `markdown` crate, which the window
+//! attachments and formulas of an answer need: the window parses the text itself. It follows the `markdown` crate, which the window
 //! uses, also where that differs from CommonMark.
 
 use std::ops::Range;

@@ -25,6 +25,10 @@ To go through by hand on a real PC before a release. CI covers installing, start
       second says that it was not saved and leaves the old file as it was.
 - [ ] Click a picture in an answer. It opens large, and Escape closes it.
 
+- [ ] Ask the agent for `$E = mc^2$` in a sentence and `$$\sum_{i=1}^n \text{가격}_i$$` on its own line. Both are sharp at
+      100 % and 150 % scaling, the first stands on the line of the text behind a space (Wine drops it), and the Hangul is
+      there.
+
 ## Appearance
 
 - [ ] Settings, Appearance: rest the pointer on some themes, choose one, choose an accent. Nothing flickers, and the title

@@ -9,6 +9,8 @@ import sys
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 TARGET = "x86_64-pc-windows-gnullvm"
+# Packages that leave out their licence text, by the start of their names.
+MISSING = {"ratex-": HERE / "RaTeX-LICENSE.txt"}
 NAMES = ("license", "licence", "copying", "notice", "unlicense", "copyright")
 
 
@@ -33,6 +35,8 @@ def texts(package):
     found = [p for p in sorted(folder.iterdir()) if p.is_file() and p.name.lower().startswith(NAMES)]
     if not found and package.get("license_file"):
         found = [folder / package["license_file"]]
+    if not found:
+        found = [path for start, path in MISSING.items() if package["name"].startswith(start)]
     return [p.read_text(encoding="utf-8", errors="replace").strip() for p in found if p.is_file()]
 
 

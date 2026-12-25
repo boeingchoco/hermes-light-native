@@ -56,6 +56,11 @@ cannot reach a later turn.
 open `Chat`s, of which one is on the screen. A `Chat` owns its `Transcript`, its `Composer` and the cards of `prompts.rs`.
 `Workspace::pump` hands the events of the client over in batches, once per frame.
 
+Formulas: `transcript/math.rs` decides which dollar signs of an answer belong to a formula and hands the text on with
+every other one escaped, because the markdown parser would pair those of two prices. `math.rs` of the window lays a
+formula out with RaTeX and draws the outlines of the glyphs as an SVG. GPUI's text system cannot do it: on Linux it
+refuses the fonts of large brackets, which have no letter `m`.
+
 ### Plugins
 
 The page about plugins (`plugins/page.rs`) takes the place of the active chat while it is open. `plugins/store.rs`
