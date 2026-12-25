@@ -1,5 +1,5 @@
 //! Finds where markdown reads inline marks, and which parts of such a text it takes literally. Only as much as the
-//! formulas of an answer need: the window parses the text itself. It follows the `markdown` crate, which the window
+//! attachments and formulas of an answer need: the window parses the text itself. It follows the `markdown` crate, which the window
 //! uses, also where that differs from CommonMark.
 
 use std::ops::Range;
@@ -620,6 +620,23 @@ fn web_address(text: &str) -> Option<usize> {
     let starts = |start: &str| text.get(..start.len()).is_some_and(|text| text.eq_ignore_ascii_case(start));
     let web = ["http://", "https://", "www."].into_iter().any(starts);
     web.then(|| text.find(|c: char| c.is_ascii_whitespace() || c == '<').unwrap_or(text.len()))
+}
+
+/// Lines of a paragraph that start code, a formula or a table after something was taken out of them.
+pub(super) fn new_blocks(paragraph: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    let mut lines = paragraph.split('\n').peekable();
+    while let Some(line) = lines.next() {
+        if fence(line).is_some()
+            || opens_html(line, false).is_some()
+            || lines.peek().is_some_and(|next| is_table(line, next))
+        {
+            out.push(at..at + line.len());
+        }
+        at += line.len() + 1;
+    }
+    out
 }
 
 /// The end of the code or formula that starts with `length` marks.

@@ -3,6 +3,7 @@ mod history;
 mod live;
 mod markdown;
 mod math;
+mod media;
 mod state;
 mod steer;
 mod stored;
@@ -14,6 +15,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
 pub use math::{formula, with_math};
+pub use media::{media, with_media};
 pub use steer::Mark;
 
 fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {

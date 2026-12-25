@@ -68,6 +68,8 @@ def main():
     parts += [", ".join(users) + "\n\n" + body for body, users in bodies.items()]
     (out / "THIRD-PARTY.txt").write_text(rule.join(parts) + "\n", encoding="utf-8")
     shutil.copy(ROOT / "LICENSE", out / "LICENSE.txt")
+    for notice in sorted((ROOT / "crates/hermes-plugin-host/js/licenses").glob("*.txt")):
+        shutil.copy(notice, out / ("plugin-" + notice.name))
     for font in sorted((ROOT / "assets" / "fonts").glob("*.txt")):
         shutil.copy(font, out / font.name)
     print(f"{len(listing)} packages, {len(bodies)} licence texts, {len(bare)} without a file")

@@ -5,8 +5,48 @@ The app has the version of the Hermes Agent release it is made for.
 
 ## [Unreleased]
 
+### Answers
+
+- Files that an answer names with `MEDIA:` appear where they are named: pictures in the text, other files as a chip that
+  saves the file where you choose. Before, the path was shown as text.
+- Copying an answer that begins with indented code keeps the indentation of its first line.
+- Notes, tips and warnings in answers (`> [!NOTE]` and the like) have an icon, a title and a colour.
 - Formulas in answers (`$x^2$` in a line, `$$x^2$$` on its own) are drawn. Prices such as "$5 to $10" stay text, and a
   formula that cannot be drawn shows what the agent wrote.
+
+### Themes
+
+- The 14 themes of the desktop app, each in light and dark. The look so far is one of them, Hermes Portal, and stays the
+  default.
+- Another accent for any theme: seven swatches or a colour of your own.
+- Color themes from the VS Code Marketplace, the clipboard or a file.
+- Theme and mode are saved for each agent. An agent without its own gets the last choice.
+- A skin that is set on the server, also by Hermes in a chat, changes the look here too. Connecting never replaces a theme
+  you chose.
+- `/skin` lists the themes or changes to another, and Ctrl+Shift+X switches between light and dark.
+- The chat font of the desktop app: any font of this computer, kept on the server for each agent.
+- The settings have pages now.
+
+### Plugins
+
+- A page for the plugins of the agent, opened from the sidebar, the settings or with Ctrl+Shift+P. It lists what is
+  installed, with search and filter, and switches plugins on and off.
+- The catalogue of plugins with search, categories and tiers.
+- Install from the catalogue or a git address. The app first shows the source, the commit and the rights, and installs
+  exactly that commit. When the scan of the server objects, it shows why.
+- Updates for one plugin or all, automatic updates, uninstall, and the settings of a plugin with its keys.
+- When a plugin needs a restart of the gateway, the page says so and offers it. It names the other agents it would stop.
+  When the server process that the app talks to has to start anew, the page says what to do there.
+- Install a pinned desktop screen separately from the catalogue. Enabled screens can add themes.
+- Enable local desktop plugin screens in Plugins: pages in the sidebar, panes, settings, commands (Ctrl+Shift+J), menus,
+  dialogs, status chips and controls around the message box, drawn natively with the plugin's styles and your theme.
+- A part of a plugin that breaks shows a note in its place. The rest of the plugin and the window go on.
+- Enabled screens can use their own gateway API and see the lists of chats, projects, agents and scheduled jobs with
+  their names. The question before the switch says so, and that a name can be the first words of a message or a task.
+  Texts of chats, previews and prompts of jobs stay out.
+- The page about plugins and every question in a chat come before the sheets, menus and dialogs of plugins.
+- Transcript cards and views for an empty chat. Sending a plugin message requires confirmation.
+- SVG shapes, charts and embedded PNG and JPEG images in plugin views.
 
 ## [1.1.0] - not released yet
 
