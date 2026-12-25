@@ -34,7 +34,8 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
-  # The same tests where they matter: DPAPI, registry, Windows sockets and files.
+  # The same tests where they matter: DPAPI, registry, Windows sockets and files, the folders of plugins and the engine.
+  # The engine brings its bindings for MSVC, so this job needs no libclang.
   windows:
     runs-on: windows-2025
     timeout-minutes: 45
@@ -43,7 +44,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo test -p hermes-client --locked
+      - run: cargo test -p hermes-client -p hermes-plugin-host --locked
 
   # The client against an unmodified Hermes gateway with a mock model.
   live:

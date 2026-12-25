@@ -1,6 +1,7 @@
 //! Input methods that build one letter from several keys, such as the Korean one.
 
-use gpui_kit::component::input::TextareaState;
+use gpui_kit::base::input::InputBaseState;
+use gpui_kit::component::input::InputModeKind;
 use gpui_kit::*;
 
 /// Throws away what Windows still composes. GPUI ends a composition only on its own side: without this the
@@ -38,7 +39,7 @@ pub fn cancel(_: &Window) {}
 
 /// Makes the syllable that is being composed ordinary text, with the caret behind it. A key that changes
 /// the text would replace it otherwise.
-pub fn settle(input: &Entity<TextareaState>, window: &mut Window, cx: &mut App) {
+pub fn settle<M: InputModeKind>(input: &Entity<InputBaseState<M>>, window: &mut Window, cx: &mut App) {
     input.update(cx, |input, cx| {
         if input.is_composing() {
             let end = input.cursor();

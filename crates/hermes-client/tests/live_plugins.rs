@@ -3,9 +3,10 @@
 mod live;
 
 use hermes_client::plugins::{Accepted, FieldKind, Install, Origin, Plugin, Source, Updated};
-use hermes_client::{Client, ConnState};
-use live::{Backend, backend, connect, pause, test};
-use serde_json::{Map, json};
+use hermes_client::screen::ReadMethod;
+use hermes_client::{Client, ConnState, List};
+use live::{Backend, ask, backend, connect, pause, test};
+use serde_json::{Map, Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -165,5 +166,62 @@ fn the_catalogue_and_the_routes_for_windows() {
         assert!(client.gateway_shared_with("").await.unwrap().is_empty());
         // `hermes serve` has no plugins for a window.
         assert_eq!(client.desktop_plugins_root().await.unwrap(), None);
+    });
+}
+
+/// The gateway knows every list that a plugin may ask for, and nothing said in a chat comes along.
+#[test]
+fn the_lists_for_a_screen() {
+    let Some(backend) = backend("HLN_LIVE") else {
+        return;
+    };
+    test(async |rt| {
+        let (client, mut events) = connect(&rt, backend.endpoint(), backend.credential());
+        events.online().await;
+        let key = ask(&client, "SECRET words").await;
+        events.turn(&key).await;
+        let project = json!({"name": "Garden", "folders": [backend.home]});
+        client.call("projects.create", project).await.unwrap();
+        let job = json!({"action": "add", "name": "Water", "schedule": "every 9h", "prompt": "SECRET prompt"});
+        client.call("cron.manage", job).await.unwrap();
+        let nameless =
+            json!({"action": "add", "schedule": "every 9h", "prompt": "SECRET prompt of a job without a name"});
+        client.call("cron.manage", nameless).await.unwrap();
+
+        let read = async |name: &str, params: Value| {
+            let list = List::parse("default", name, &params).unwrap();
+            let answer = client.plugin_list(list).await.unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            assert!(!answer.to_string().contains("SECRET"), "{name}: {answer}");
+            answer
+        };
+        let of_chat = json!({"session_id": key.id});
+        for name in ["session.list", "session.active_list"] {
+            let chats = read(name, Value::Null).await;
+            assert!(chats["sessions"].as_array().unwrap().iter().any(|row| row["id"] == key.id), "{name}: {chats}");
+        }
+        let info = read("session.info", of_chat.clone()).await;
+        assert_eq!(info["usage"], read("session.usage", of_chat.clone()).await);
+        assert!(info["usage"]["total"].as_u64() > Some(0) && info["model"] == "mock-model", "{info}");
+        assert_eq!(read("projects.list", Value::Null).await["projects"][0]["name"], "Garden");
+        let limits = json!({"preview_limit": 3, "session_limit": 50, "per_project_limit": 5});
+        let tree = read("projects.tree", limits).await;
+        assert!(tree["projects"].as_array().unwrap().iter().any(|row| row["label"] == "Garden"), "{tree}");
+        assert_eq!(read("profiles.list", Value::Null).await["profiles"][0]["name"], "default");
+        assert_eq!(read("subagent.list", of_chat.clone()).await["subagents"], json!([]));
+        let jobs = read("cron.manage", json!({"action": "list", "include_disabled": true})).await;
+        assert!(jobs["jobs"].as_array().unwrap().iter().any(|job| job["name"] == "Water"), "{jobs}");
+        assert!(jobs["jobs"].as_array().unwrap().iter().any(|job| job["name"] == job["job_id"]), "{jobs}");
+        for name in ["session.info", "session.usage"] {
+            let other = List::parse("somebody", name, &of_chat).unwrap();
+            assert!(client.plugin_list(other).await.is_err(), "{name} of another agent");
+        }
+        for (method, sign) in [(ReadMethod::Ping, "pong"), (ReadMethod::Heartbeat, "ok"), (ReadMethod::Models, "model")]
+        {
+            let answer = client.plugin_read("default", method).await.unwrap();
+            assert!(answer[sign] == true || answer[sign] == "mock-model", "{sign}: {answer}");
+        }
+        let stored = client.plugin_sessions("default", 5).await.unwrap();
+        assert!(!stored.to_string().contains("SECRET") && stored["total"].as_u64() > Some(0), "{stored}");
+        client.delete(&key).await.unwrap();
     });
 }

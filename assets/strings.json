@@ -575,13 +575,9 @@
   "Desktop screen",
   "데스크톱 앱 화면"
  ],
- "plug.desktop_not_shown": [
-  "It also has a screen for the official desktop app, which this version does not show.",
-  "공식 데스크톱 앱용 화면도 있지만, 이 버전에서는 표시되지 않아요."
- ],
  "plug.desktop_only": [
-  "It is only a screen for the official desktop app, which this version does not show. There is nothing in it for the server.",
-  "공식 데스크톱 앱용 화면만 있는 플러그인이에요. 이 버전에서는 표시되지 않고, 서버에 설치할 내용도 없어요."
+  "This package has only a desktop screen. Choose Install screen on its catalogue page.",
+  "데스크톱 화면만 있는 패키지예요. 카탈로그에서 화면 설치를 선택하세요."
  ],
  "plug.all_categories": [
   "All categories",
@@ -2378,5 +2374,221 @@
  "fail.proxy_sign_in": [
   "A proxy in front of the server wants its own sign-in. Add its headers under “Extra request headers”.",
   "서버 앞의 프록시가 별도 로그인을 요구해요. \"추가 요청 헤더\"에 필요한 헤더를 넣으세요."
+ ],
+ "screen.title": [
+  "Desktop plugin screens",
+  "데스크톱 플러그인 화면"
+ ],
+ "screen.scan": [
+  "Rescan screens",
+  "화면 다시 찾기"
+ ],
+ "screen.empty": [
+  "No screens found on this computer.",
+  "이 컴퓨터에 설치된 화면이 없어요."
+ ],
+ "screen.local": [
+  "Installed here",
+  "이 앱에 설치됨"
+ ],
+ "screen.desktop": [
+  "Hermes Desktop",
+  "Hermes 데스크톱"
+ ],
+ "screen.allow": [
+  "Run {A} on this computer?",
+  "이 컴퓨터에서 {A}을(를) 실행할까요?"
+ ],
+ "screen.trust": [
+  "Only run code you trust.\nIt sees the lists of your chats, projects, agents and scheduled jobs, with names and folders. A name can be the first words of a message or a task. It cannot read the chats themselves. It can use its own part of the server and, after a click, change your draft. The operating system does not lock it in.\nSHA-256\n{A}",
+  "신뢰하는 코드만 실행하세요.\n이 플러그인은 채팅, 프로젝트, 에이전트, 예약 작업 목록을 이름과 폴더까지 볼 수 있어요. 메시지나 작업 지시의 첫 부분이 이름으로 쓰였다면 그 부분도 보여요. 채팅 내용은 읽을 수 없어요. 서버에 있는 자기 기능을 쓰고, 클릭한 뒤에는 초안을 바꿀 수 있어요. 운영체제 샌드박스는 없어요.\nSHA-256\n{A}"
+ ],
+ "screen.enable": [
+  "Run plugin",
+  "플러그인 실행"
+ ],
+ "screen.remove_title": [
+  "Remove {A}?",
+  "{A}을(를) 삭제할까요?"
+ ],
+ "screen.remove": [
+  "Remove",
+  "삭제"
+ ],
+ "screen.remove_note": [
+  "Move this app’s copy aside. Its data stays for the same plugin from the same source, and so does the gateway package.",
+  "이 앱에 설치한 복사본만 별도로 옮겨요. 게이트웨이 패키지는 그대로 있고, 저장된 데이터는 같은 출처의 같은 플러그인을 다시 설치하면 쓸 수 있어요."
+ ],
+ "screen.changed": [
+  "The code changed. Review it before turning it back on.",
+  "코드가 바뀌었어요. 확인한 후 다시 켜세요."
+ ],
+ "screen.duplicate": [
+  "Another copy has this name.",
+  "같은 이름의 다른 복사본이 있어요."
+ ],
+ "screen.stopped": [
+  "Plugin stopped",
+  "플러그인이 중지됐어요"
+ ],
+ "screen.restart": [
+  "Start again",
+  "다시 시작"
+ ],
+ "screen.silent": [
+  "Sound does not play in this app.",
+  "이 앱에서는 소리가 재생되지 않아요."
+ ],
+ "screen.denied": [
+  "Unavailable here · {A}",
+  "이 앱에서 사용할 수 없음 · {A}"
+ ],
+ "screen.missing": [
+  "{A} is not available in this app.",
+  "이 앱에서는 {A}을(를) 사용할 수 없어요."
+ ],
+ "screen.limit": [
+  "Too many input fields",
+  "입력란이 너무 많아요"
+ ],
+ "screen.failed": [
+  "Couldn’t save the plugin change.",
+  "플러그인 변경 사항을 저장하지 못했어요."
+ ],
+ "screen.download_failed": [
+  "Couldn’t retrieve the pinned desktop file.",
+  "지정한 커밋에서 데스크톱 파일을 가져오지 못했어요."
+ ],
+ "screen.none": [
+  "None",
+  "없음"
+ ],
+ "screen.unknown": [
+  "Unknown until enabled",
+  "켜기 전에는 알 수 없음"
+ ],
+ "screen.bytes": [
+  "{A} bytes",
+  "{A}바이트"
+ ],
+ "screen.declared": [
+  "Declared capabilities · {A}",
+  "선언한 권한 · {A}"
+ ],
+ "screen.auto": [
+  "This code will run on this computer, and the operating system does not lock it in. It sees the lists of your chats, projects, agents and scheduled jobs with their names. A name can be the first words of a message or a task. It cannot read the chats themselves. It can use its own part of the server and edit your draft after a click. Only install plugins you trust.",
+  "이 코드는 운영체제 샌드박스 없이 이 컴퓨터에서 실행돼요. 채팅, 프로젝트, 에이전트, 예약 작업 목록을 이름과 함께 볼 수 있어요. 메시지나 작업 지시의 첫 부분이 이름으로 쓰였다면 그 부분도 보여요. 채팅 내용은 읽을 수 없어요. 서버에 있는 자기 기능을 쓰고 클릭한 뒤 초안을 바꿀 수 있어요. 신뢰하는 플러그인만 설치하세요."
+ ],
+ "screen.off": [
+  "The screen will stay off until you enable it.",
+  "직접 켤 때까지 화면은 꺼진 상태로 유지돼요."
+ ],
+ "screen.review": [
+  "Install the screen for {A}?",
+  "{A} 화면을 설치할까요?"
+ ],
+ "screen.renamed": [
+  "Its file calls itself {A}. It is installed under that name and can use the server part {A} of the connected agent (/api/plugins/{A}/).",
+  "파일에 적힌 이름은 {A}예요. 이 이름으로 설치되고, 연결된 에이전트에서 이름이 {A}인 서버 쪽 플러그인(/api/plugins/{A}/)에 요청할 수 있어요."
+ ],
+ "screen.name_refused": [
+  "Not installed. The plugin calls itself {A}. That name is reserved or already used on this computer.",
+  "설치하지 않았어요. 플러그인에 적힌 이름 {A}은(는) 이 컴퓨터에서 이미 쓰고 있거나 쓸 수 없는 이름이에요."
+ ],
+ "screen.install": [
+  "Install screen",
+  "화면 설치"
+ ],
+ "screen.commands": [
+  "Plugin commands",
+  "플러그인 명령"
+ ],
+ "screen.search": [
+  "Find a command",
+  "명령 찾기"
+ ],
+ "screen.directive": [
+  "Show with {A}",
+  "{A}에서 보기"
+ ],
+ "screen.submit": [
+  "Send this message from {A} to this chat?",
+  "{A}에서 요청한 이 메시지를 현재 채팅에 보낼까요?"
+ ],
+ "screen.hidden_text": [
+  "{A} wanted to write a text with invisible characters or large gaps. It was refused.",
+  "{A}에서 보이지 않는 문자나 긴 빈칸이 든 글을 쓰려고 해서 막았어요."
+ ],
+ "screen.length": [
+  "Characters: {A} · Lines: {B}",
+  "글자 {A}개 · {B}줄"
+ ],
+ "screen.waiting": [
+  "The chat behind this page waits for your answer.",
+  "이 화면 뒤의 채팅이 답을 기다리고 있어요."
+ ],
+ "screen.to_chat": [
+  "Show chat",
+  "채팅 보기"
+ ],
+ "screen.unsaved": [
+  "What this plugin stores could not be saved on this computer.",
+  "플러그인이 저장하려는 내용을 이 컴퓨터에 저장하지 못했어요."
+ ],
+ "screen.open_link": [
+  "Open a link from {A}?",
+  "{A}에서 보낸 링크를 열까요?"
+ ],
+ "screen.open": [
+  "Open in browser",
+  "브라우저에서 열기"
+ ],
+ "plug.desktop_available": [
+  "This package has a screen you can install separately on this computer from the catalogue.",
+  "이 패키지의 화면은 카탈로그에서 이 컴퓨터에 따로 설치할 수 있어요."
+ ],
+ "common.copy": [
+  "Copy",
+  "복사"
+ ],
+ "screen.no_commands": [
+  "No commands found",
+  "찾은 명령이 없어요"
+ ],
+ "screen.large": [
+  "This part is too large to show here.",
+  "이 부분은 너무 커서 여기에 표시할 수 없어요."
+ ],
+ "screen.fault": [
+  "{A} could not draw this part.",
+  "{A}에서 이 부분을 그리지 못했어요."
+ ],
+ "screen.faults": [
+  "Errors in the plugin · {A}",
+  "플러그인 안에서 생긴 오류 · {A}"
+ ],
+ "screen.again": [
+  "Try again",
+  "다시 시도"
+ ],
+ "screen.copy_failed": [
+  "Couldn’t copy",
+  "복사하지 못했어요"
+ ],
+ "screen.failed_short": [
+  "Failed",
+  "실패"
+ ],
+ "screen.confirm": [
+  "Confirm",
+  "확인"
+ ],
+ "screen.working": [
+  "Working…",
+  "처리 중…"
+ ],
+ "screen.loading": [
+  "Loading…",
+  "불러오는 중…"
  ]
 }

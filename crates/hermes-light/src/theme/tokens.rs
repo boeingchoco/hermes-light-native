@@ -97,6 +97,11 @@ impl Tokens {
         }
     }
 
+    #[cfg(test)]
+    pub fn drawn(dark: bool) -> Tokens {
+        if dark { Self::dark() } else { Self::light() }
+    }
+
     /// The colours of the default theme are not made by a rule. With another accent they stay.
     pub fn is_drawn(theme: &Theme) -> bool {
         theme.accent_of.as_deref().unwrap_or(&theme.name) == PORTAL

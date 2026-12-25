@@ -4,7 +4,7 @@
 //! be closed at any time.
 
 mod catalogue;
-mod desktop;
+pub(crate) mod desktop;
 mod due;
 mod fields;
 mod install;
@@ -19,6 +19,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::{App, ElementId, Styled as _};
 
 pub use page::PluginPage;
+pub(crate) use page::badge;
 pub use store::{PluginStore, forget_notes};
 
 /// The entries of a list for the screen. Lists from outside can have any length, and what is left out is counted.

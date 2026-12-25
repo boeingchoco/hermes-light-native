@@ -250,6 +250,7 @@ struct Span {
 }
 
 pub struct Chat {
+    pub(crate) screens: Entity<crate::plugin_screens::Screens>,
     pub key: Option<SessionKey>,
     pub profile: String,
     pub(crate) read_only: bool,
@@ -323,6 +324,7 @@ impl EventEmitter<ChatEvent> for Chat {}
 
 impl Chat {
     pub fn new(
+        screens: Entity<crate::plugin_screens::Screens>,
         server: Entity<Server>,
         profile: String,
         key: Option<SessionKey>,
@@ -339,6 +341,11 @@ impl Chat {
         let scroller = cx.new(|cx| MessageScrollerState::new(1, cx));
         let subscriptions = vec![
             cx.subscribe_in(&composer, window, Self::on_composer),
+            cx.observe(&screens, |this, _, cx| {
+                if this.visible {
+                    cx.notify()
+                }
+            }),
             cx.observe(&server, |this, _, cx| this.sync_composer(cx)),
             cx.observe_global_in::<Spoken>(window, |this, window, cx| {
                 let ask = ta("composer.ask", this.server.read(cx).agent_name(&this.profile));
@@ -347,6 +354,7 @@ impl Chat {
             cx.on_release(|this, cx| this.flush_draft(cx)),
         ];
         let mut this = Self {
+            screens,
             phase: if key.is_some() { Phase::Loading } else { Phase::New },
             key,
             creating: NewSession::new(profile.clone()),
@@ -1224,6 +1232,17 @@ impl Chat {
             ComposerEvent::Changed => self.save_draft(cx),
             ComposerEvent::Recall => self.recall(window, cx),
         }
+    }
+
+    /// An approved plugin sends exactly the displayed message. Never take the
+    /// editor contents, run a local command or interrupt a running turn.
+    pub(crate) fn send_plugin(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.read_only || !self.visible || self.loading || !self.transcript.prompts().is_empty() {
+            return false;
+        }
+        let mode = if self.running() { Mode::Queue } else { Mode::Now };
+        self.send(Outgoing::text(text, mode), window, cx);
+        true
     }
 
     fn submit(
@@ -2506,6 +2525,9 @@ impl Render for Chat {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tk = Tokens::get(cx);
         let landing = self.phase == Phase::New && self.transcript.rows().is_empty();
+        let session = self.key.as_ref().map_or("new", |k| k.id.as_str());
+        let empty = landing || (self.phase == Phase::Ready && self.transcript.rows().is_empty());
+        let cards = self.screens.update(cx, |s, cx| s.transcript(session, empty, window, cx));
         let body = match &self.phase {
             Phase::Loading => v_flex()
                 .flex_1()
@@ -2550,7 +2572,19 @@ impl Render for Chat {
             .min_h_0()
             .bg(tk.chat)
             .when(landing, |d| d.justify_center())
-            .when(landing, |d| d.child(self.render_landing(&tk)))
+            .when(landing && cards.is_empty(), |d| d.child(self.render_landing(&tk)))
+            .when(!cards.is_empty(), |d| {
+                d.child(
+                    v_flex()
+                        .id("empty-cards")
+                        .max_h(rems(12.))
+                        .overflow_y_scroll()
+                        .items_center()
+                        .gap_2()
+                        .pb_4()
+                        .children(cards),
+                )
+            })
             .child(body)
             .child(
                 h_flex().flex_none().w_full().justify_center().child(
@@ -2577,7 +2611,11 @@ impl Render for Chat {
                                     .child(t("thread.read_only")),
                             )
                         })
-                        .when(!self.read_only, |d| d.child(self.composer.clone()))
+                        .when(!self.read_only, |d| {
+                            d.children(self.screens.update(cx, |s, cx| s.strip("composer.top", window, cx)))
+                                .child(self.composer.clone())
+                                .children(self.screens.update(cx, |s, cx| s.strip("composer.bottom", window, cx)))
+                        })
                         .when_some(self.menu.as_ref().map(|m| m.0.clone()), |d, menu| {
                             d.child(
                                 deferred(div().absolute().right_4().bottom(px(76.)).occlude().child(menu))

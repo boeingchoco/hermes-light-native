@@ -160,10 +160,17 @@ fn opening_a_chat_in_the_middle_of_its_turn() {
         return;
     };
     test(async |rt| {
-        let (client, _events) = connect(&rt, backend.endpoint(), backend.credential());
+        let (client, mut first) = connect(&rt, backend.endpoint(), backend.credential());
         let key = ask(&client, "안녕").await;
         client.submit(&key, Submit { mode: SubmitMode::Queue, ..Submit::new("SLOW") }).await.unwrap();
-        live::pause(&rt, 4000).await;
+        // A slow computer needs a while between the two turns.
+        first.turn(&key).await;
+        first
+            .until(60, |event| match event {
+                ClientEvent::Session { event, .. } => (event["type"] == "message.delta").then_some(()),
+                _ => None,
+            })
+            .await;
 
         let (other, mut events) = connect(&rt, backend.endpoint(), backend.credential());
         let opened = other.open(&key).await.unwrap();

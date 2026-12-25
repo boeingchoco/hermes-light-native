@@ -82,6 +82,14 @@ pub struct FieldForm {
 }
 
 impl FieldForm {
+    pub(super) fn composing(&self, cx: &App) -> bool {
+        self.rows.iter().any(|row| match &row.control {
+            Control::Line(input) => input.read(cx).is_composing(),
+            Control::Lines(input) => input.read(cx).is_composing(),
+            Control::Pick(_) => false,
+        })
+    }
+
     pub fn new(store: Entity<PluginStore>, plugin: &Plugin, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let rows = plugin.fields.iter().map(|field| Row::new(field.clone(), None, window, cx)).collect();
         let profile = store.read(cx).profile.clone();
