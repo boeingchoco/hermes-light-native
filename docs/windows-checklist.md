@@ -28,6 +28,14 @@ To go through by hand on a real PC before a release. CI covers installing, start
 - [ ] Search the Marketplace for `dracula` and install a theme. Open a theme file with the file dialog.
 - [ ] Chat font: `Malgun Gothic` and `맑은 고딕` are the same font. The default brings Pretendard back.
 
+## Plugins
+
+- [ ] Open the catalogue and scroll from top to bottom with the wheel, the touchpad and Page Down. It never stalls.
+- [ ] Search with Korean input. The list follows each syllable.
+- [ ] Install a plugin from its address, go to a chat at once and type. The note about the result does not take the keys
+      away.
+- [ ] Switch a plugin on that needs a restart of the gateway, and restart it from the page. The chats are back afterwards.
+
 ## Windows itself
 
 - [ ] Settings, test notification: dismiss it and send another. Both appear with the icon. A click opens the right chat.

@@ -18,6 +18,17 @@ The app has the version of the Hermes Agent release it is made for.
 - The chat font of the desktop app: any font of this computer, kept on the server for each agent.
 - The settings have pages now.
 
+### Plugins
+
+- A page for the plugins of the agent, opened from the sidebar, the settings or with Ctrl+Shift+P. It lists what is
+  installed, with search and filter, and switches plugins on and off.
+- The catalogue of plugins with search, categories and tiers.
+- Install from the catalogue or a git address. The app first shows the source, the commit and the rights, and installs
+  exactly that commit. When the scan of the server objects, it shows why.
+- Updates for one plugin or all, automatic updates, uninstall, and the settings of a plugin with its keys.
+- When a plugin needs a restart of the gateway, the page says so and offers it. It names the other agents it would stop.
+  When the server process that the app talks to has to start anew, the page says what to do there.
+
 ## [1.1.0] - not released yet
 
 The first version, for Hermes Agent 1.1.0.

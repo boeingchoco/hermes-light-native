@@ -86,24 +86,28 @@ pub fn age(seconds: f64) -> String {
 mod tests {
     use super::*;
 
-    /// Every `t("…")` in the sources has a text in both languages.
+    /// The files in `dir` and below it.
+    fn sources(dir: &std::path::Path) -> Vec<String> {
+        let paths = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path());
+        paths
+            .flat_map(|path| if path.is_dir() { sources(&path) } else { vec![std::fs::read_to_string(path).unwrap()] })
+            .collect()
+    }
+
+    /// Every `t("…")` in the sources has a text in both languages. The plugins also keep ids in tables.
     #[test]
     fn all_ids_exist() {
         let mut seen = 0;
-        let mut left = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
-        while let Some(path) = left.pop() {
-            if path.is_dir() {
-                left.extend(std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));
-                continue;
-            }
-            let source = std::fs::read_to_string(path).unwrap();
-            for call in ["t(\"", "ta(\"", "tab(\""] {
+        for source in sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")) {
+            for call in ["t(\"", "ta(\"", "tab(\"", "\"plug."] {
                 for (at, _) in source.match_indices(call) {
                     if source[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_') {
                         continue;
                     }
-                    let id = source[at + call.len()..].split('"').next().unwrap();
-                    if !id.contains('.') {
+                    let start = at + call.find('"').unwrap() + 1;
+                    let id = source[start..].split('"').next().unwrap();
+                    // Not a text, or the pattern above.
+                    if !id.contains('.') || id.ends_with('.') {
                         continue;
                     }
                     let texts = TEXTS.get(id).unwrap_or_else(|| panic!("no text for {id}"));

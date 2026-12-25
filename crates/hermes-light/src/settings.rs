@@ -1,6 +1,7 @@
 //! Settings of this app. Server settings belong to the server.
 
 use crate::{
+    actions::OpenPlugins,
     appearance::AppearancePage,
     dialogs,
     i18n::{t, ta},
@@ -29,17 +30,19 @@ type Switcher = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 enum Page {
     Appearance,
     Notifications,
+    Plugins,
     Machines,
     About,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Appearance, Page::Notifications, Page::Machines, Page::About];
+    const ALL: [Page; 5] = [Page::Appearance, Page::Notifications, Page::Plugins, Page::Machines, Page::About];
 
     fn title(self) -> &'static str {
         match self {
             Page::Appearance => t("set.appearance"),
             Page::Notifications => t("set.notif"),
+            Page::Plugins => t("plug.title"),
             Page::Machines => t("set.connections"),
             Page::About => t("set.about"),
         }
@@ -253,6 +256,17 @@ impl Settings {
             )
     }
 
+    fn render_plugins(&self, cx: &mut Context<Self>) -> Div {
+        v_flex().child(row(
+            t("plug.title"),
+            framed_button("plugins", cx).label(t("plug.see_own")).on_click(|_, window, cx| {
+                window.close_all_dialogs(cx);
+                // Later: the page behind the dialog has the keys again by then, and with them the action.
+                window.defer(cx, |window, cx| window.dispatch_action(Box::new(OpenPlugins), cx));
+            }),
+        ))
+    }
+
     fn render_machines(&self, tk: &Tokens, cx: &mut Context<Self>) -> Div {
         v_flex()
             .gap_0p5()
@@ -323,6 +337,7 @@ impl Render for Settings {
         let page = match self.page {
             Page::Appearance => self.appearance.clone().into_any_element(),
             Page::Notifications => self.render_notifications(&tk, cx).into_any_element(),
+            Page::Plugins => self.render_plugins(cx).into_any_element(),
             Page::Machines => self.render_machines(&tk, cx).into_any_element(),
             Page::About => self.render_about(&tk, cx).into_any_element(),
         };

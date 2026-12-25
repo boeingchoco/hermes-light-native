@@ -16,6 +16,7 @@
 | `http` | REST; no redirects, errors with a stable reason |
 | `rpc`, `cursor` | the WebSocket driver: dialling, heartbeat, subscriptions, replay |
 | `client`, `api`, `wire` | the public calls and the events for the window |
+| `plugins` | plugins of an agent and their catalogue: typed calls and answers |
 | `transcript` | turns stored rows and live events into rows to draw; pure, without IO or clock |
 
 The network runs on a small tokio runtime. The window runs on GPUI's executor, so every public `async fn` can be awaited
@@ -38,6 +39,12 @@ hands every event to the window once and in order:
 the client repeats these calls as often as it needs. Calls without such an id (`session.steer`, `session.redirect`) are
 never repeated by themselves: when their answer is lost, the user decides.
 
+The same goes for every call that changes a plugin. It fails at once while the connection is away, and when its answer is
+lost the window says so and reads the list again. Only reading calls (`list`, `inspect`, `check`, the catalogue) may be
+repeated. An install names the commit that `inspect` read; when the source has moved since, the gateway refuses and the
+window asks again. Of an entry of the catalogue the gateway takes only the name. So `install_plugin` and `update_plugin`
+look the entry up right before the call and send no yes for another one, and compare again afterwards.
+
 Answers to approvals carry the `prompt_id` and the generation of the turn that asked. An answer that comes too late
 cannot reach a later turn.
 
@@ -46,6 +53,17 @@ cannot reach a later turn.
 `Root` shows either `Connect` or a `Workspace`. A `Workspace` belongs to one connection and holds the `Sidebar` and some
 open `Chat`s, of which one is on the screen. A `Chat` owns its `Transcript`, its `Composer` and the cards of `prompts.rs`.
 `Workspace::pump` hands the events of the client over in batches, once per frame.
+
+### Plugins
+
+The page about plugins (`plugins/page.rs`) takes the place of the active chat while it is open. `plugins/store.rs`
+belongs to the `Workspace` and owns the lists and every running change, so an install goes on and is reported when the
+page or its dialog is closed. `plugins/due.rs` keeps what waits for a restart, per agent and per process, until the app
+has restarted the gateway, a greeting names another `replay_epoch`, or the user says that it happened.
+`plugins/listing.rs` drops a list that was asked for before the last change. What a plugin or the catalogue says about
+itself is shown with `ui::visible_line` and `ui::visible_text`, and long lists are cut with the number of what is left
+out, but never the rights in a review. `plugins/desktop.rs` holds what the page says about plugins with a screen of
+their own; this app does not run those.
 
 ### Themes
 

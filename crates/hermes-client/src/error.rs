@@ -1,6 +1,6 @@
 //! Every failure of the net layer: a stable reason for code, and an English text that is safe to show.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -124,6 +124,8 @@ impl Error {
             None if code == -32601 => "unknown_method".into(),
             None => slug(text).unwrap_or("internal_error").into(),
         };
+        // An own text for people is lost in "internal error". Calls that expect one find it here.
+        let data = if data.is_null() { json!({"text": text}) } else { data };
         let message = match data["detail"].as_str() {
             Some(detail) => detail.to_owned(),
             None => explain(&reason).map_or_else(|| text.to_owned(), str::to_owned),
@@ -199,7 +201,6 @@ fn explain(reason: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn rpc_errors_keep_the_server_reason() {
