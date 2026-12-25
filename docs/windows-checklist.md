@@ -19,6 +19,11 @@ To go through by hand on a real PC before a release. CI covers installing, start
       it may have arrived.
 - [ ] Switch the network off, send, close the window, start again. The message is still there and can be sent once.
 - [ ] During an answer right-click a chat in the list and press Escape. The menu closes and the answer goes on.
+- [ ] Ask the agent for a file with a Korean name and spaces, and click its chip. The Windows dialog starts in Downloads
+      with that name. Cancel: nothing happens. Save: the file is complete, nothing opens, and no `.part` file is left.
+- [ ] Save it again over the first one, and once more while that one is open in Excel or Word. The first replaces it; the
+      second says that it was not saved and leaves the old file as it was.
+- [ ] Click a picture in an answer. It opens large, and Escape closes it.
 
 ## Appearance
 
