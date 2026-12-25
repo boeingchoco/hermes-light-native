@@ -56,6 +56,7 @@ pub struct Settings {
     connections: Vec<Connection>,
     current: String,
     server: Entity<Server>,
+    screens: Entity<crate::plugin_screens::Screens>,
     switch: Switcher,
 }
 
@@ -64,13 +65,14 @@ impl Settings {
         store: Arc<Store>,
         current: String,
         server: Entity<Server>,
+        screens: Entity<crate::plugin_screens::Screens>,
         switch: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let appearance = cx.new(|cx| AppearancePage::new(server.clone(), window, cx));
         let (page, connections) = (Page::Appearance, store.list());
-        Self { page, appearance, connections, store, current, server, switch: Rc::new(switch) }
+        Self { page, appearance, connections, store, current, server, screens, switch: Rc::new(switch) }
     }
 
     fn ask_remove(&self, connection: &Connection, window: &mut Window, cx: &mut Context<Self>) {
@@ -257,14 +259,16 @@ impl Settings {
     }
 
     fn render_plugins(&self, cx: &mut Context<Self>) -> Div {
-        v_flex().child(row(
-            t("plug.title"),
-            framed_button("plugins", cx).label(t("plug.see_own")).on_click(|_, window, cx| {
-                window.close_all_dialogs(cx);
-                // Later: the page behind the dialog has the keys again by then, and with them the action.
-                window.defer(cx, |window, cx| window.dispatch_action(Box::new(OpenPlugins), cx));
-            }),
-        ))
+        v_flex()
+            .child(row(
+                t("plug.title"),
+                framed_button("plugins", cx).label(t("plug.see_own")).on_click(|_, window, cx| {
+                    window.close_all_dialogs(cx);
+                    // Later: the page behind the dialog has the keys again by then, and with them the action.
+                    window.defer(cx, |window, cx| window.dispatch_action(Box::new(OpenPlugins), cx));
+                }),
+            ))
+            .child(self.screens.clone())
     }
 
     fn render_machines(&self, tk: &Tokens, cx: &mut Context<Self>) -> Div {

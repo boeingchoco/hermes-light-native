@@ -72,6 +72,7 @@ impl Show {
 }
 
 pub struct PluginPage {
+    screens: Entity<crate::plugin_screens::Screens>,
     store: Entity<PluginStore>,
     tab: Tab,
     open: Option<Open>,
@@ -93,10 +94,16 @@ pub struct PluginPage {
 }
 
 impl PluginPage {
-    pub fn new(store: Entity<PluginStore>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        store: Entity<PluginStore>,
+        screens: Entity<crate::plugin_screens::Screens>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let own_search = cx.new(|cx| InputState::new(window, cx).placeholder(t("plug.search_own")));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t("plug.search")));
         let subscriptions = vec![
+            cx.observe(&screens, |_, _, cx| cx.notify()),
             cx.subscribe_in(&own_search, window, Self::on_search),
             cx.subscribe_in(&search, window, Self::on_search),
             cx.observe_in(&store, window, Self::on_store),
@@ -106,6 +113,7 @@ impl PluginPage {
         store.update(cx, |store, cx| store.show(true, cx));
         Self {
             store,
+            screens,
             tab: Tab::Installed,
             open: None,
             show: Show::All,
@@ -121,6 +129,12 @@ impl PluginPage {
             focus: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn composing(&self, cx: &App) -> bool {
+        self.own_search.read(cx).is_composing()
+            || self.search.read(cx).is_composing()
+            || self.form.as_ref().is_some_and(|form| form.read(cx).composing(cx))
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -393,6 +407,18 @@ impl PluginPage {
                     .flex_wrap()
                     .gap_2()
                     .child(div().flex_1().min_w(px(150.)).child(self.search_box(&self.own_search, tk)))
+                    .child(
+                        soft_button("rescan", cx)
+                            .label(t("screen.scan"))
+                            .on_click(cx.listener(|this, _, _, cx| this.screens.update(cx, |s, cx| s.reload(cx)))),
+                    )
+                    .when(self.screens.read(cx).has_commands(), |d| {
+                        d.child(
+                            soft_button("commands", cx).label(t("screen.commands")).tooltip("Ctrl Shift J").on_click(
+                                cx.listener(|this, _, w, cx| this.screens.update(cx, |s, cx| s.commands(w, cx))),
+                            ),
+                        )
+                    })
                     .child(soft_button("show", cx).label(t(label)).dropdown_caret(true).dropdown_menu(choose))
                     .child(
                         icon_button("check", IconName::RefreshCw, t("plug.check"), cx)
@@ -448,18 +474,25 @@ impl PluginPage {
     }
 
     fn render_own(&self, tk: &Tokens, cx: &mut Context<Self>) -> AnyElement {
+        let words = self.own_search.read(cx).value();
+        let installed = self.store.read(cx).list.rows.ready().cloned().unwrap_or_default();
+        let here = desktop::rows(&self.screens, &installed, &words, cx);
         match &self.store.read(cx).list.rows {
-            Load::Waiting => return waiting(tk).into_any_element(),
+            Load::Waiting if here.is_empty() => return waiting(tk).into_any_element(),
+            Load::Waiting => {}
             Load::Failed(error) => {
                 let error = error.clone();
-                return failed(error, tk, cx, |this, cx| this.store.update(cx, |store, cx| store.reload(cx)))
+                return v_flex()
+                    .id("local-only")
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .children(here)
+                    .child(failed(error, tk, cx, |this, cx| this.store.update(cx, |store, cx| store.reload(cx))))
                     .into_any_element();
             }
             Load::Ready(_) => {}
         }
         let plugins = self.own(cx);
-        let words = self.own_search.read(cx).value();
-        let here = desktop::rows(&words, cx);
         if plugins.is_empty() && here.is_empty() {
             let none = self.store.read(cx).list.rows.ready().is_some_and(Vec::is_empty);
             return empty(t(if none { "plug.none" } else { "plug.no_hits" }), tk).into_any_element();
@@ -477,8 +510,8 @@ impl PluginPage {
                     .overflow_y_scroll()
                     .track_scroll(&self.own_scroll)
                     .gap_2()
-                    .children(rows)
-                    .children(here),
+                    .children(here)
+                    .children(rows),
             )
             .vertical_scrollbar(&self.own_scroll)
             .into_any_element()
@@ -813,7 +846,7 @@ impl PluginPage {
         if !state.is_empty() {
             out.push(v_flex().gap_1p5().children(state).into_any_element());
         }
-        if let Some(half) = desktop::section(plugin, window, cx) {
+        if let Some(half) = desktop::section(&self.screens, plugin, window, cx) {
             out.push(part(t("plug.desktop_title"), tk).child(half).into_any_element());
         }
         if let Some(form) = &self.form {
@@ -899,7 +932,13 @@ impl PluginPage {
 
     fn render_entry_buttons(&self, entry: &Entry, tk: &Tokens, cx: &mut Context<Self>) -> Div {
         let store = self.store.read(cx);
-        let row = h_flex().flex_wrap().gap_2();
+        let pin = desktop::pin(entry);
+        let row =
+            h_flex().flex_wrap().gap_2().when(pin.urls().is_some() && !self.screens.read(cx).has(&entry.name), |row| {
+                row.child(soft_button("screen-install", cx).label(t("screen.install")).on_click(
+                    cx.listener(move |this, _, w, cx| this.screens.update(cx, |s, cx| s.review(pin.clone(), w, cx))),
+                ))
+            });
         if store.work(&entry.name) == Some(Work::Install) {
             return row.child(Spinner::new(14.)).child(soft(t("plug.installing"), tk));
         }
@@ -990,7 +1029,7 @@ fn render_name(plugin: &Plugin, tk: &Tokens) -> Div {
         .when(plugin.pinned_sha.is_some(), |d| d.child(badge(t("plug.pinned_badge"), tk.text_soft2, tk)))
 }
 
-fn badge(text: &'static str, color: Hsla, tk: &Tokens) -> Div {
+pub(crate) fn badge(text: &'static str, color: Hsla, tk: &Tokens) -> Div {
     div().flex_none().px_1p5().rounded(px(4.)).bg(tk.fill_strong).text_size(rems(0.7)).text_color(color).child(text)
 }
 

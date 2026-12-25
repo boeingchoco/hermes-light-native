@@ -26,7 +26,10 @@ pub struct AppAssets;
 
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        match ExtraIcons.load(path)? {
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        match crate::plugin_screens::PluginIcons.load(path)? {
             Some(bytes) => Ok(Some(bytes)),
             None => gpui_kit::assets::Assets.load(path),
         }
@@ -35,6 +38,7 @@ impl AssetSource for AppAssets {
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut all = gpui_kit::assets::Assets.list(path)?;
         all.extend(ExtraIcons.list(path)?);
+        all.extend(crate::plugin_screens::PluginIcons.list(path)?);
         Ok(all)
     }
 }
@@ -187,17 +191,20 @@ pub fn text_view(state: &Entity<TextViewState>) -> TextView {
 pub fn open_link(url: &str, window: &mut Window, cx: &mut App) {
     match web_address(url) {
         Some(address) => cx.open_url(&address),
-        None => {
-            let address = url.to_owned();
-            // Later: the clicked text takes the focus once the click is over, and the dialog needs it for its keys.
-            window.defer(cx, move |window, cx| {
-                let body = ta("link.body", visible_link(&address));
-                crate::dialogs::confirm(t("link.title"), body, t("link.copy"), false, window, cx, move |_, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))
-                });
-            });
-        }
+        None => show_link(url, window, cx),
     }
+}
+
+/// What a link says that does not open.
+pub fn show_link(url: &str, window: &mut Window, cx: &mut App) {
+    let address = url.to_owned();
+    // Later: the clicked text takes the focus once the click is over, and the dialog needs it for its keys.
+    window.defer(cx, move |window, cx| {
+        let body = ta("link.body", visible_link(&address));
+        crate::dialogs::confirm(t("link.title"), body, t("link.copy"), false, window, cx, move |_, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))
+        });
+    });
 }
 
 /// The address a browser would go to, or `None` for what this app does not open. Text from a web page can end up in an
