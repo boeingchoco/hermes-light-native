@@ -11,6 +11,8 @@ The app has the version of the Hermes Agent release it is made for.
   saves the file where you choose. Before, the path was shown as text.
 - Copying an answer that begins with indented code keeps the indentation of its first line.
 - Notes, tips and warnings in answers (`> [!NOTE]` and the like) have an icon, a title and a colour.
+- Formulas in answers (`$x^2$` in a line, `$$x^2$$` on its own) are drawn. Prices such as "$5 to $10" stay text, and a
+  formula that cannot be drawn shows what the agent wrote.
 
 ### Themes
 

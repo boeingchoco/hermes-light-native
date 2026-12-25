@@ -2,6 +2,7 @@
 
 use crate::composer::{Command, Composer, ComposerEvent, LocalFile, Status};
 use crate::i18n::{Spoken, t, ta};
+use crate::math::drawing;
 use crate::model_menu::{ModelMenu, ModelMenuEvent, Pick};
 use crate::outbox::{self, Kept, Message, Mode, Outgoing, Refused, not_sent, refused};
 use crate::prefs::Env;
@@ -24,7 +25,7 @@ use hermes_client::api::{Applied, Attachment, NewSession, Opened, Page, SlashCom
 use hermes_client::client::{Client, ConnState};
 use hermes_client::error::Error;
 use hermes_client::model::*;
-use hermes_client::transcript::{Transcript, with_media};
+use hermes_client::transcript::{Transcript, with_math, with_media};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -1044,6 +1045,15 @@ impl Chat {
         cx.notify();
     }
 
+    /// Called while a row is drawn. Its formulas get the new width in the next draw.
+    pub(crate) fn set_column(&mut self, width: f32, cx: &mut Context<Self>) {
+        if self.column != width {
+            self.column = width;
+            let this = cx.entity();
+            cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
+        }
+    }
+
     pub(crate) fn toggle(&mut self, id: RowId, cx: &mut Context<Self>) {
         flip(&mut self.open_rows, id);
         self.remeasure(id, cx);
@@ -1093,7 +1103,8 @@ impl Chat {
         self.parsed_state(id, (text.len(), false), || text.into(), cx)
     }
 
-    /// An answer with its files. Looking for them takes a while in a long one, so it is only done when the text is new.
+    /// An answer with its files and formulas. Looking for them takes a while in a long one, so it is only done when the
+    /// text is new.
     pub(crate) fn answer_state(
         &mut self,
         id: RowId,
@@ -1101,7 +1112,14 @@ impl Chat {
         streaming: bool,
         cx: &mut Context<Self>,
     ) -> Entity<TextViewState> {
-        self.parsed_state(id, (text.len(), streaming), || with_media(text, streaming), cx)
+        fn formulas(text: &str, streaming: bool) -> Cow<'_, str> {
+            with_math(text, streaming, &mut |tex, own| drawing(tex, own).is_some())
+        }
+        let shown = || match with_media(text, streaming) {
+            Cow::Borrowed(text) => formulas(text, streaming),
+            Cow::Owned(text) => formulas(&text, streaming).into_owned().into(),
+        };
+        self.parsed_state(id, (text.len(), streaming), shown, cx)
     }
 
     fn parsed_state<'a>(

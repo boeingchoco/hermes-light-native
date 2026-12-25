@@ -2,6 +2,7 @@
 mod history;
 mod live;
 mod markdown;
+mod math;
 mod media;
 mod state;
 mod steer;
@@ -13,6 +14,7 @@ use crate::model::*;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 
+pub use math::{formula, with_math};
 pub use media::{media, with_media};
 pub use steer::Mark;
 

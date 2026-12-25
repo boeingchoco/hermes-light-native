@@ -27,11 +27,17 @@ gpui-kit = { version = "=1.1.0", features = ["syntect"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 log.workspace = true
 parking_lot.workspace = true
+ratex-font = "=0.1.16"
+ratex-katex-fonts = "=0.1.16"
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-types = "=0.1.16"
 smallvec = "1"
 serde.workspace = true
 serde_json.workspace = true
 sys-locale = "0.3"
 tokio.workspace = true
+ttf-parser = "0.25"
 url.workspace = true
 uuid.workspace = true
 

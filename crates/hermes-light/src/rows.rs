@@ -4,6 +4,7 @@ use crate::{
     callout::callouts,
     chat::Chat,
     i18n::{t, ta},
+    math::formulas,
     media::Files,
     theme::{FONT_MONO, Tokens},
     ui::{self, icon, icon_button, quiet_button},
@@ -227,7 +228,7 @@ impl Chat {
         let latest = after.iter().all(|r| matches!(r.kind, RowKind::Notice { .. } | RowKind::Stopped));
         let code_color = *tk;
         let (files, chat) = (Files { chat: cx.weak_entity(), row: row.id }, cx.weak_entity());
-        let extensions = callouts().plugin(files);
+        let extensions = formulas(callouts().plugin(files), chat.clone());
         v_flex()
             .on_children_prepainted(move |parts, _, cx| {
                 let width = parts.first().map_or(0., |text| f32::from(text.size.width));

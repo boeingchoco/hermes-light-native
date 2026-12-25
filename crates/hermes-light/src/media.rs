@@ -146,15 +146,6 @@ impl Chat {
         (self.column - INSET).clamp(120., WIDTH)
     }
 
-    /// Called while a row is drawn. Its pictures get the new width in the next draw.
-    pub(crate) fn set_column(&mut self, width: f32, cx: &mut Context<Self>) {
-        if self.column != width {
-            self.column = width;
-            let this = cx.entity();
-            cx.defer(move |cx| this.update(cx, |_, cx| cx.notify()));
-        }
-    }
-
     /// Asks where to, then saves the file there. The mark on its chip tells how it goes.
     fn save(&mut self, file: FileKey, name: String, window: &mut Window, cx: &mut Context<Self>) {
         if !self.saving.insert(file.clone()) {
