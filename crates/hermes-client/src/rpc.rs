@@ -185,7 +185,7 @@ impl Link {
 pub(crate) struct Dialed {
     socket: Socket,
     version: String,
-    heartbeat: bool,
+    greeting: Value,
 }
 
 impl Dialed {
@@ -222,13 +222,13 @@ pub(crate) async fn dial(keeper: &Arc<Keeper>) -> Result<Dialed> {
     };
     let (socket, version) = tokio::join!(connect, version);
     let mut socket = socket?;
-    let ready = timeout(Duration::from_secs(15), wait_ready(&mut socket)).await.map_err(|_| Error::Timeout)??;
-    if ready["session_authority"] != true || ready["resumed_handshake"] != true {
+    let greeting = timeout(Duration::from_secs(15), wait_ready(&mut socket)).await.map_err(|_| Error::Timeout)??;
+    if greeting["session_authority"] != true || greeting["resumed_handshake"] != true {
         return Err(Error::Incompatible(
             "This gateway is too old for this app. Update Hermes there to 1.1 or newer.".into(),
         ));
     }
-    Ok(Dialed { socket, version, heartbeat: ready["heartbeat"] == true })
+    Ok(Dialed { socket, version, greeting })
 }
 
 async fn wait_ready(socket: &mut Socket) -> Result<Value> {
@@ -369,10 +369,11 @@ impl Driver {
             since: now,
             version: dialed.version,
             ready: false,
-            heartbeat: Heartbeat::new(dialed.heartbeat, now),
+            heartbeat: Heartbeat::new(dialed.greeting["heartbeat"] == true, now),
             sending,
             pending: HashMap::new(),
         }));
+        self.shared.emit(ClientEvent::Ready(dialed.greeting));
         self.hello();
     }
 

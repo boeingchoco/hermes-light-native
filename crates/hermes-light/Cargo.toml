@@ -18,6 +18,7 @@ driver = ["gpui-kit/driver", "gpui-kit/driver-in-release"]
 
 [dependencies]
 hermes-client = { path = "../hermes-client" }
+hermes-plugin-host = { path = "../hermes-plugin-host" }
 anyhow.workspace = true
 base64.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

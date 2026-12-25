@@ -71,6 +71,40 @@ fn wrong_token() {
 }
 
 #[test]
+fn skin_and_font_of_a_profile() {
+    let Some(backend) = backend(TOKEN) else {
+        return;
+    };
+    test(async |rt| {
+        let (client, mut events) = connect(&rt, backend.endpoint(), backend.credential());
+        let ready = |event| if let ClientEvent::Ready(greeting) = event { Some(greeting) } else { None };
+        assert!(events.until(20, ready).await["skin"].is_object());
+        events.online().await;
+
+        // A neighbour that the user has set, next to the font in the file.
+        let config = format!("{}/api/config?profile=default", backend.url);
+        let neighbour = json!({"config": {"desktop": {"repo_scan_exclude_paths": ["/tmp/none"]}}});
+        let request = reqwest::Client::builder().no_proxy().build().unwrap().put(config);
+        let request = request.header("X-Hermes-Session-Token", &backend.token).body(neighbour.to_string());
+        let sent = rt.spawn(request.header("content-type", "application/json").send()).await.unwrap().unwrap();
+        assert!(sent.status().is_success());
+
+        let config = async || {
+            let mut config = client.get("/api/config?include_defaults=false&profile=default").await.unwrap();
+            let font = config["desktop"].as_object_mut().unwrap().remove("font_family");
+            (config, font)
+        };
+        let (before, none) = config().await;
+        assert_eq!((&before["desktop"]["repo_scan_exclude_paths"][0], none), (&json!("/tmp/none"), None));
+        for font in ["'IBM Plex Sans', Inter", ""] {
+            client.set_font("default", font).await.unwrap();
+            assert_eq!(client.font("default").await.unwrap(), font);
+            assert_eq!(config().await.0, before, "nothing else changes");
+        }
+    });
+}
+
+#[test]
 fn a_turn_from_submit_to_history() {
     let Some(backend) = backend(TOKEN) else {
         return;
@@ -126,10 +160,17 @@ fn opening_a_chat_in_the_middle_of_its_turn() {
         return;
     };
     test(async |rt| {
-        let (client, _events) = connect(&rt, backend.endpoint(), backend.credential());
+        let (client, mut first) = connect(&rt, backend.endpoint(), backend.credential());
         let key = ask(&client, "안녕").await;
         client.submit(&key, Submit { mode: SubmitMode::Queue, ..Submit::new("SLOW") }).await.unwrap();
-        live::pause(&rt, 4000).await;
+        // A slow computer needs a while between the two turns.
+        first.turn(&key).await;
+        first
+            .until(60, |event| match event {
+                ClientEvent::Session { event, .. } => (event["type"] == "message.delta").then_some(()),
+                _ => None,
+            })
+            .await;
 
         let (other, mut events) = connect(&rt, backend.endpoint(), backend.credential());
         let opened = other.open(&key).await.unwrap();

@@ -1,9 +1,11 @@
 //! Drawing of single transcript rows. State lives in [`Chat`]; this file only reads it.
 
 use crate::{
+    callout::callouts,
     chat::Chat,
     i18n::{t, ta},
     math::formulas,
+    media::Files,
     theme::{FONT_MONO, Tokens},
     ui::{self, icon, icon_button, quiet_button},
 };
@@ -63,7 +65,7 @@ impl Chat {
         let row = &row.clone();
         match &row.kind {
             RowKind::User(user) => self.render_user(row, user, tk, window, cx),
-            RowKind::Text { streaming, .. } => self.render_text(ix, row, *streaming, tk, cx),
+            RowKind::Text { streaming, .. } => self.render_text(ix, row, *streaming, tk, window, cx),
             RowKind::Reasoning { text, streaming } => self.render_reasoning(row, text, *streaming, tk, cx),
             RowKind::Tool(_) => Empty.into_any_element(),
             RowKind::Notice { title, body } => self.render_notice(row, title, body.as_deref(), tk, cx),
@@ -181,7 +183,7 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if chip.image
-            && let Some(image) = self.image(&chip.reference, window, cx)
+            && let Some(image) = self.image(None, &chip.reference, window, cx)
         {
             let size = image.size(0);
             let (width, height) = (size.width.0 as f32, size.height.0 as f32);
@@ -214,6 +216,7 @@ impl Chat {
         row: &Row,
         streaming: bool,
         tk: &Tokens,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let RowKind::Text { markdown, .. } = &row.kind else { return Empty.into_any_element() };
@@ -224,7 +227,8 @@ impl Chat {
         let after = &self.transcript.rows()[ix + 1..];
         let latest = after.iter().all(|r| matches!(r.kind, RowKind::Notice { .. } | RowKind::Stopped));
         let code_color = *tk;
-        let (formulas, chat) = (formulas(cx.weak_entity()), cx.weak_entity());
+        let (files, chat) = (Files { chat: cx.weak_entity(), row: row.id }, cx.weak_entity());
+        let extensions = formulas(callouts().plugin(files), chat.clone());
         v_flex()
             .on_children_prepainted(move |parts, _, cx| {
                 let width = parts.first().map_or(0., |text| f32::from(text.size.width));
@@ -235,7 +239,7 @@ impl Chat {
             .py_1p5()
             .text_size(rems(0.9375))
             .line_height(relative(1.65))
-            .child(ui::text_view(&state).style(text_style(tk)).markdown_extensions(formulas).code_block_actions(
+            .child(ui::text_view(&state).style(text_style(tk)).markdown_extensions(extensions).code_block_actions(
                 move |block, _, cx| {
                     let code = block.code();
                     icon_button("copy-code", IconName::Copy, t("thread.copy_code"), cx)
@@ -244,6 +248,10 @@ impl Chat {
                         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.to_string())))
                 },
             ))
+            .when(!streaming && self.key.is_some(), |d| {
+                let session = &self.key.as_ref().unwrap().id;
+                d.children(self.screens.update(cx, |s, cx| s.cards_for_answer(session, row.id.0, markdown, window, cx)))
+            })
             .when(last, |d| {
                 d.child(
                     h_flex()
@@ -668,6 +676,7 @@ pub fn text_style(tk: &Tokens) -> TextViewStyle {
             color: Some(tk.code_text),
             ..Default::default()
         })
+        .table(StyleRefinement::default().bg(tk.table))
         .table_cell(StyleRefinement::default().px(px(10.)).py(px(7.)).text_size(rems(0.85)))
 }
 

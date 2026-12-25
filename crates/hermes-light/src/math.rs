@@ -398,8 +398,8 @@ impl MarkdownPlugin for Own {
 }
 
 /// For the text of answers.
-pub fn formulas(chat: WeakEntity<Chat>) -> MarkdownExtensions {
-    MarkdownExtensions::default().plugin(InLine(chat)).plugin(Own)
+pub fn formulas(others: MarkdownExtensions, chat: WeakEntity<Chat>) -> MarkdownExtensions {
+    others.plugin(InLine(chat)).plugin(Own)
 }
 
 #[cfg(test)]

@@ -2,7 +2,9 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod actions;
+mod appearance;
 mod approval;
+mod callout;
 mod chat;
 mod composer;
 mod connect;
@@ -12,9 +14,12 @@ mod i18n;
 mod ime;
 mod log_file;
 mod math;
+mod media;
 mod model_menu;
 mod outbox;
 mod place;
+mod plugin_screens;
+mod plugins;
 mod prefs;
 mod prompts;
 mod rows;
@@ -60,18 +65,12 @@ struct Root {
 
 impl Root {
     fn new(store: Arc<Store>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let last = store.last_used();
-        let connection = store.list().into_iter().find(|c| Some(&c.id) == last.as_ref() && has_sign_in(c));
-        let (screen, subscription) = match connection {
+        let (screen, subscription) = match first_connection(&store) {
             Some(connection) => Self::workspace(connection, Vec::new(), &store, window, cx),
             None => Self::connect(None, &store, window, cx),
         };
         let subscriptions = vec![
-            cx.observe_window_appearance(window, |_, _, cx| {
-                let prefs = &Env::get(cx).prefs;
-                theme::apply(prefs.appearance, prefs.text_size, cx);
-                cx.refresh_windows();
-            }),
+            cx.observe_window_appearance(window, |_, _, cx| theme::paint(cx)),
             cx.observe_window_bounds(window, |_, window, cx| place::remember(window, cx)),
             cx.on_app_quit(|this, cx| {
                 // Windows logs off without closing the window first.
@@ -138,6 +137,7 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> (Screen, Subscription) {
+        theme::go(None, cx);
         let view = cx.new(|cx| Connect::new(store.clone(), again, window, cx));
         let subscription = cx.subscribe_in(&view, window, |this, _, event, window, cx| match event {
             ConnectEvent::Done(connection) => {
@@ -171,6 +171,7 @@ impl Root {
             window.close_all_dialogs_now(cx);
             // They lead to chats of the workspace that ends here.
             gpui_kit::component::WindowExt::remove_notification::<Unsent>(window, cx);
+            plugins::forget_notes(window, cx);
             (this.screen, this._screen) = match connection {
                 Some(connection) if !again && has_sign_in(&connection) => {
                     if let Err(error) = this.store.set_last_used(&connection.id) {
@@ -192,11 +193,12 @@ impl Render for Root {
         self.focus.check(window, cx);
         div()
             .size_full()
-            .font_family(theme::FONT)
+            .font(theme::with_fallback(gpui_kit::component::Theme::global(cx).font_family.clone()))
             .bg(theme::Tokens::get(cx).canvas)
             .on_action(|_: &actions::Larger, _, cx| settings::step_text_size(true, cx))
             .on_action(|_: &actions::Smaller, _, cx| settings::step_text_size(false, cx))
             .on_action(|_: &actions::NormalSize, _, cx| settings::set_text_size(100, cx))
+            .on_action(|_: &actions::ToggleMode, _, cx| theme::toggle_mode(cx))
             .child(match &self.screen {
                 Screen::Connect(view) => view.clone().into_any_element(),
                 Screen::Workspace(view) => view.clone().into_any_element(),
@@ -212,6 +214,12 @@ impl CloseDialogs for Window {
     fn close_all_dialogs_now(&mut self, cx: &mut App) {
         gpui_kit::component::WindowExt::close_all_dialogs(self, cx);
     }
+}
+
+/// The connection that the app opens with.
+fn first_connection(store: &Store) -> Option<Connection> {
+    let last = store.last_used()?;
+    store.list().into_iter().find(|connection| connection.id == last && has_sign_in(connection))
 }
 
 fn has_sign_in(connection: &Connection) -> bool {
@@ -240,6 +248,9 @@ fn load_fonts(cx: &App) -> Result<()> {
 }
 
 fn main() {
+    if std::env::args_os().nth(1).as_deref() == Some(hermes_plugin_host::ARG.as_ref()) {
+        std::process::exit(i32::from(!hermes_plugin_host::run()));
+    }
     let dir = prefs::data_dir();
     i18n::set_language(prefs::load(&dir).language);
     // Before anything is written: a second start must not touch the files of the running copy.
@@ -274,11 +285,12 @@ fn main() {
             }
             gpui_kit::init(cx);
             actions::bind(cx);
-            theme::apply(prefs.appearance, prefs.text_size, cx);
             let options = place::options(&prefs, cx);
             #[cfg(windows)]
             let wanted = options.window_bounds.filter(|_| prefs.window.is_some());
+            let place = first_connection(&store).map(|connection| workspace::last_place(&connection, &prefs));
             cx.set_global(Env { rt: handle, dir, prefs });
+            theme::start(place, cx);
             let at_the_end = store.clone();
             let window = gpui_kit::open_window(options, cx, move |window, cx| {
                 #[cfg(windows)]

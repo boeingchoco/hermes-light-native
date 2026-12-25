@@ -475,9 +475,11 @@ impl Composer {
                 true => {
                     d.child(div().size(px(11.)).rounded(px(2.)).bg(if enabled { tk.cta_ink } else { tk.text_faint }))
                 }
-                false => {
-                    d.child(icon(IconName::ArrowUp, 17.).text_color(if enabled { white() } else { tk.text_faint }))
-                }
+                false => d.child(icon(IconName::ArrowUp, 17.).text_color(if enabled {
+                    tk.accent_ink
+                } else {
+                    tk.text_faint
+                })),
             })
             .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             .when(enabled, |d| {
