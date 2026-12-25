@@ -3,7 +3,7 @@
 use crate::{
     callout::callouts,
     chat::Chat,
-    i18n::{t, ta},
+    i18n::{t, ta, tab},
     math::formulas,
     media::Files,
     theme::{FONT_MONO, Tokens},
@@ -375,6 +375,9 @@ impl Chat {
                             })
                             .child(tool.summary.clone()),
                     )
+                    .when_some(self.transcript.tasks(tool), |d, tasks| {
+                        d.child(div().flex_none().text_size(rems(0.68)).child(tasks_line(tasks)))
+                    })
                     .when_some(elapsed, |d, s| d.child(div().flex_none().text_size(rems(0.68)).child(ui::duration(s))))
                     .child(
                         icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 13.)
@@ -752,6 +755,16 @@ pub(crate) fn clip(text: &str, max: usize) -> &str {
         end -= 1;
     }
     text[..end].rfind('\n').filter(|nl| *nl > end / 2).map_or(&text[..end], |nl| &text[..nl])
+}
+
+fn tasks_line(tasks: Tasks) -> String {
+    let mut line = tab("tool.tasks_done", tasks.done, tasks.all);
+    for (id, count) in [("tool.tasks_running", tasks.running), ("tool.tasks_waiting", tasks.waiting)] {
+        if count > 0 {
+            line = format!("{line} · {}", ta(id, count));
+        }
+    }
+    line
 }
 
 fn tool_icon(name: &str) -> IconName {

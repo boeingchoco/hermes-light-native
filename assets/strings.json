@@ -2187,6 +2187,18 @@
   "{A} steps",
   "{A}단계"
  ],
+ "tool.tasks_done": [
+  "{A} of {B} done",
+  "{B}개 중 {A}개 완료"
+ ],
+ "tool.tasks_running": [
+  "{A} running",
+  "실행 중 {A}개"
+ ],
+ "tool.tasks_waiting": [
+  "{A} waiting",
+  "대기 {A}개"
+ ],
  "tool.exit": [
   "exit {A}",
   "종료 코드 {A}"

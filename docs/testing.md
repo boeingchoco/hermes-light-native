@@ -11,9 +11,10 @@ so that races around a reconnect happen in every run. Tests named `live_*` skip 
 ## Against a real gateway
 
 A checkout of Hermes Agent v1.1.0 or later and [uv](https://docs.astral.sh/uv/) are enough. A mock model answers, so
-no account and no key is needed, and `~/.hermes` is not touched.
+no account and no key is needed, and `~/.hermes` is not touched. CI runs them with v1.1.1 and with v1.1.0, the oldest
+server that the app works with.
 
-    git clone --depth 1 --branch v1.1.0 https://github.com/NousResearch/hermes-agent ~/hermes-agent
+    git clone --depth 1 --branch v1.1.1 https://github.com/NousResearch/hermes-agent ~/hermes-agent
     (cd ~/hermes-agent && uv sync --locked --no-dev --extra web --python 3.14)
     HERMES_AGENT=~/hermes-agent tools/live-tests.sh
 

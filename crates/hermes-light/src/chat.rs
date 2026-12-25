@@ -587,6 +587,26 @@ impl Chat {
             }
         }
         self.on_events(held, window, cx);
+        self.look_up_tasks(cx);
+    }
+
+    /// Events tell only what happens from now on. Which older tasks still run has to be asked.
+    fn look_up_tasks(&mut self, cx: &mut Context<Self>) {
+        let ask = !self.stale && !self.loading && self.transcript.has_unknown_tasks();
+        let Some(key) = self.key.clone().filter(|_| ask) else { return };
+        let (client, read_id) = (self.client(cx), self.read_id);
+        cx.spawn(async move |this, cx| {
+            // Without an answer the card just does not say it.
+            let Ok(answer) = client.subagents(&key).await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.read_id != read_id {
+                    return this.look_up_tasks(cx); // It is older than what is loaded now.
+                }
+                this.transcript.list_tasks(&answer);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn show(&mut self, rows: Vec<Value>, opened: Opened, cx: &mut Context<Self>) {
@@ -1512,8 +1532,8 @@ impl Chat {
         .detach();
     }
 
-    /// Text typed while an answer runs changes that answer. The server has no id for it, so a second try is
-    /// up to the user.
+    /// Text typed while an answer runs changes that answer. The server cannot tell a second try from new words,
+    /// so that is up to the user.
     fn deliver_correction(&mut self, message: Message, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.key.clone() else { return };
         let client = self.client(cx);
@@ -1527,10 +1547,13 @@ impl Chat {
                 if this.outgoing(&id).is_none() {
                     return; // Its stored row came first.
                 }
-                let Err(error) = result else {
-                    let changes = this.transcript.local_steered(&id);
-                    this.apply_changes(changes, cx);
-                    return this.forget_sent(&id, cx);
+                let error = match result {
+                    Ok(stored) => {
+                        let changes = this.transcript.local_steered(&id, stored);
+                        this.apply_changes(changes, cx);
+                        return this.forget_sent(&id, cx);
+                    }
+                    Err(error) => error,
                 };
                 match refused(&error) {
                     Refused::TooLate => this.send_as_prompt(&id, window, cx),
