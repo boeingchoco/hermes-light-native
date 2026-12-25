@@ -15,7 +15,8 @@ actions!(
         PickModel,
         Larger,
         Smaller,
-        NormalSize
+        NormalSize,
+        ToggleMode
     ]
 );
 
@@ -36,5 +37,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("ctrl-+", Larger, None),
         KeyBinding::new("ctrl--", Smaller, None),
         KeyBinding::new("ctrl-0", NormalSize, None),
+        KeyBinding::new("ctrl-shift-x", ToggleMode, None),
     ]);
 }

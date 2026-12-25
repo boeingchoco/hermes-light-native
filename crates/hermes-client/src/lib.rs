@@ -11,11 +11,13 @@ mod cursor;
 pub mod endpoint;
 pub mod error;
 mod http;
+pub mod marketplace;
 pub mod model;
 mod rpc;
 pub mod store;
 pub mod transcript;
 mod wire;
+mod zip;
 
 pub use auth::{Credential, Probe, Provider};
 pub use client::{Client, ClientEvent, ConnState};

@@ -1,13 +1,14 @@
 //! Settings of this app. Server settings belong to the server.
 
 use crate::{
+    appearance::AppearancePage,
     dialogs,
-    i18n::{self, Language, t, ta},
+    i18n::{t, ta},
     log_file,
-    prefs::Env,
+    prefs::{Env, Prefs},
     server::Server,
-    theme::{self, Appearance, Tokens},
-    ui::{dot, quiet_button},
+    theme::{self, Tokens},
+    ui::{self, dot, framed_button, quiet_button},
 };
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::switch::Switch;
@@ -24,7 +25,30 @@ pub const SIZES: [u32; 6] = [90, 100, 110, 125, 150, 175];
 
 type Switcher = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Page {
+    Appearance,
+    Notifications,
+    Machines,
+    About,
+}
+
+impl Page {
+    const ALL: [Page; 4] = [Page::Appearance, Page::Notifications, Page::Machines, Page::About];
+
+    fn title(self) -> &'static str {
+        match self {
+            Page::Appearance => t("set.appearance"),
+            Page::Notifications => t("set.notif"),
+            Page::Machines => t("set.connections"),
+            Page::About => t("set.about"),
+        }
+    }
+}
+
 pub struct Settings {
+    page: Page,
+    appearance: Entity<AppearancePage>,
     store: Arc<Store>,
     connections: Vec<Connection>,
     current: String,
@@ -38,63 +62,12 @@ impl Settings {
         current: String,
         server: Entity<Server>,
         switch: impl Fn(Option<String>, &mut Window, &mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
-        Self { connections: store.list(), store, current, server, switch: Rc::new(switch) }
-    }
-
-    /// A row of choices with one filled.
-    fn choices<T: Copy + PartialEq + 'static>(
-        &self,
-        id: &'static str,
-        options: Vec<(T, SharedString)>,
-        current: T,
-        cx: &mut Context<Self>,
-        pick: fn(T, &mut Window, &mut App),
-    ) -> impl IntoElement + use<T> {
-        let tk = Tokens::get(cx);
-        h_flex().gap_0p5().p_0p5().rounded(px(7.)).bg(tk.fill).children(options.into_iter().enumerate().map(
-            move |(ix, (value, label))| {
-                let on = value == current;
-                div()
-                    .id((id, ix))
-                    .px_2p5()
-                    .h(px(26.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .text_size(rems(0.78))
-                    .text_color(if on { tk.text } else { tk.text_soft2 })
-                    .when(on, |d| d.bg(tk.fill_strong).font_weight(FontWeight::SEMIBOLD))
-                    .child(label)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        pick(value, window, cx);
-                        cx.notify();
-                    }))
-            },
-        ))
-    }
-
-    fn row(&self, label: &'static str, control: impl IntoElement) -> Div {
-        h_flex().min_h(px(38.)).justify_between().gap_4().text_size(rems(0.8438)).child(label).child(control)
-    }
-
-    fn section(&self, title: &'static str, tk: &Tokens) -> Div {
-        v_flex().gap_0p5().child(div().pb_1().text_size(rems(0.75)).text_color(tk.text_faint).child(title))
-    }
-
-    fn toggle(
-        &self,
-        id: &'static str,
-        on: bool,
-        cx: &mut Context<Self>,
-        set: fn(&mut crate::prefs::Prefs, bool),
-    ) -> Switch {
-        Switch::new(id).small().checked(on).on_change(cx.listener(move |_, on: &bool, _, cx| {
-            let on = *on;
-            Env::edit(cx, |prefs| set(prefs, on));
-            cx.notify();
-        }))
+        let appearance = cx.new(|cx| AppearancePage::new(server.clone(), window, cx));
+        let (page, connections) = (Page::Appearance, store.list());
+        Self { page, appearance, connections, store, current, server, switch: Rc::new(switch) }
     }
 
     fn ask_remove(&self, connection: &Connection, window: &mut Window, cx: &mut Context<Self>) {
@@ -132,10 +105,83 @@ fn has_own_login(connection: &Connection) -> bool {
     matches!(connection.credential, Credential::Bearer { .. }) && !connection.shared
 }
 
+/// A row of choices with one filled.
+pub fn choices<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    options: Vec<(T, SharedString)>,
+    current: T,
+    tk: &Tokens,
+    pick: fn(T, &mut Window, &mut App),
+) -> Div {
+    let tk = *tk;
+    let options = options.into_iter().enumerate().map(move |(ix, (value, label))| {
+        let on = value == current;
+        div()
+            .id((id, ix))
+            .tab_index(0)
+            .focus_visible(|d| d.bg(tk.fill_strong))
+            .px_2p5()
+            .h(rems(1.625))
+            .flex()
+            .items_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_size(rems(0.78))
+            .text_color(if on { tk.text } else { tk.text_soft2 })
+            .when(on, |d| d.bg(tk.fill_strong).font_weight(FontWeight::SEMIBOLD))
+            .child(label)
+            .on_click(move |_, window, cx| {
+                pick(value, window, cx);
+                window.refresh();
+            })
+    });
+    h_flex().flex_wrap().gap_0p5().p_0p5().rounded(px(7.)).bg(tk.fill).children(options)
+}
+
+pub fn row(label: &'static str, control: impl IntoElement) -> Div {
+    let label = div().flex_none().max_w_full().child(label);
+    let row = h_flex().flex_wrap().min_h(px(38.)).py_1().justify_between().gap_x_4().gap_y_1();
+    row.text_size(rems(0.8438)).child(label).child(control)
+}
+
+pub fn toggle(id: &'static str, on: bool, set: fn(&mut Prefs, bool)) -> Switch {
+    Switch::new(id).small().checked(on).on_change(move |on: &bool, window, cx| {
+        Env::edit(cx, |prefs| set(prefs, *on));
+        window.refresh();
+    })
+}
+
+/// The list of pages is beside the page, or above it in a narrow window or with large text.
+fn is_narrow(window: &Window) -> bool {
+    width(window) < f32::from(window.rem_size()) * 36.
+}
+
+/// Of the dialog, without its padding.
+fn width(window: &Window) -> f32 {
+    (f32::from(window.viewport_size().width) - 64.).min(WIDTH - 32.)
+}
+
+/// The width of a page.
+pub fn room(window: &Window) -> f32 {
+    let list = if is_narrow(window) { 0. } else { f32::from(window.rem_size()) * LIST };
+    width(window) - list
+}
+
+const WIDTH: f32 = 780.;
+/// Width of the list of pages, with the gap after it.
+const LIST: f32 = 11.;
+
+/// Opens the settings in a dialog.
+pub fn open(settings: Entity<Settings>, window: &mut Window, cx: &mut App) {
+    window.open_dialog(cx, move |dialog, _, _| {
+        // Enter belongs to the fields. It must not close the dialog.
+        dialog.title(ui::heading(t("set.title"))).w(px(WIDTH)).on_ok(|_, _, _| false).child(settings.clone())
+    });
+}
+
 pub fn set_text_size(percent: u32, cx: &mut App) {
     Env::edit(cx, |prefs| prefs.text_size = percent);
-    theme::apply(Env::get(cx).prefs.appearance, percent, cx);
-    cx.refresh_windows();
+    theme::paint(cx);
 }
 
 /// One step larger or smaller.
@@ -147,92 +193,69 @@ pub fn step_text_size(up: bool, cx: &mut App) {
     }
 }
 
-impl Render for Settings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let tk = Tokens::get(cx);
-        let prefs = Env::get(cx).prefs.clone();
-        let modes = vec![
-            (Appearance::System, t("set.mode_auto").into()),
-            (Appearance::Light, t("set.mode_light").into()),
-            (Appearance::Dark, t("set.mode_dark").into()),
-        ];
-        let languages = vec![
-            (Language::System, t("set.lang_auto").into()),
-            (Language::Korean, "한국어".into()),
-            (Language::English, "English".into()),
-        ];
-        let sizes = SIZES.map(|s| (s, SharedString::from(format!("{s}%")))).to_vec();
-        let appearance = self
-            .section(t("set.appearance"), &tk)
-            .child(self.row(
-                t("set.mode"),
-                self.choices("mode", modes, prefs.appearance, cx, |mode, _, cx| {
-                    Env::edit(cx, |prefs| prefs.appearance = mode);
-                    theme::apply(mode, Env::get(cx).prefs.text_size, cx);
-                    cx.refresh_windows();
-                }),
-            ))
-            .child(self.row(
-                t("set.text_size"),
-                self.choices("size", sizes, prefs.text_size, cx, |size, _, cx| set_text_size(size, cx)),
-            ))
-            .child(self.row(
-                t("set.language"),
-                self.choices("language", languages, prefs.language, cx, |language, _, cx| {
-                    Env::edit(cx, |prefs| prefs.language = language);
-                    i18n::change_language(language, cx);
-                }),
-            ))
-            .child(self.row(
-                t("set.tool_view"),
-                self.toggle("technical", prefs.technical_tools, cx, |prefs, on| prefs.technical_tools = on),
-            ));
+impl Settings {
+    fn render_pages(&self, narrow: bool, tk: &Tokens, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let pages = Page::ALL.into_iter().enumerate().map(|(ix, page)| {
+            let on = page == self.page;
+            div()
+                .id(("page", ix))
+                .tab_index(0)
+                .focus_visible(|d| d.bg(tk.fill_strong))
+                .px_2p5()
+                .py_1p5()
+                .rounded(px(6.))
+                .cursor_pointer()
+                .text_size(rems(0.8125))
+                .text_color(if on { tk.text } else { tk.text_soft })
+                .map(|d| {
+                    if on { d.bg(tk.fill_strong).font_weight(FontWeight::MEDIUM) } else { d.hover(|d| d.bg(tk.hover)) }
+                })
+                .child(page.title())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+        });
+        div()
+            .flex()
+            .flex_none()
+            .gap_0p5()
+            .map(|d| if narrow { d.flex_wrap() } else { d.flex_col().w(rems(LIST - 1.)) })
+            .children(pages)
+    }
 
-        let notify = prefs.notify.clone();
-        let mut notifications = self.section(t("set.notif"), &tk).child(
-            self.row(t("set.notif_enable"), self.toggle("notify", notify.enabled, cx, |p, on| p.notify.enabled = on)),
-        );
-        if notify.enabled {
-            notifications = notifications
-                .child(self.row(
-                    t("set.notif_approval"),
-                    self.toggle("n-approval", notify.approval, cx, |p, on| p.notify.approval = on),
-                ))
-                .child(
-                    self.row(
-                        t("set.notif_input"),
-                        self.toggle("n-input", notify.input, cx, |p, on| p.notify.input = on),
-                    ),
-                )
-                .child(
-                    self.row(t("set.notif_done"), self.toggle("n-done", notify.done, cx, |p, on| p.notify.done = on)),
-                )
-                .child(
-                    self.row(
-                        t("set.notif_error"),
-                        self.toggle("n-error", notify.error, cx, |p, on| p.notify.error = on),
-                    ),
-                )
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .gap_4()
-                        .child(div().text_size(rems(0.75)).text_color(tk.text_faint).child(t("set.notif_hint")))
-                        .child(quiet_button("test-note", cx).outline().label(t("set.notif_test")).on_click(
-                            |_, window, cx| {
-                                struct Test;
-                                let note = Notification::new().id::<Test>().title("Hermes Light");
-                                let note = note.message(t("os.done")).system();
-                                // Windows refuses it while the app still holds the last one, closed by the user.
-                                window.remove_notification::<Test>(cx);
-                                window.push_notification(note, cx);
-                            },
-                        )),
-                );
+    fn render_notifications(&self, tk: &Tokens, cx: &mut Context<Self>) -> Div {
+        let notify = Env::get(cx).prefs.notify.clone();
+        let page = v_flex().gap_0p5();
+        let page =
+            page.child(row(t("set.notif_enable"), toggle("notify", notify.enabled, |p, on| p.notify.enabled = on)));
+        if !notify.enabled {
+            return page;
         }
+        page.child(row(t("set.notif_approval"), toggle("n-approval", notify.approval, |p, on| p.notify.approval = on)))
+            .child(row(t("set.notif_input"), toggle("n-input", notify.input, |p, on| p.notify.input = on)))
+            .child(row(t("set.notif_done"), toggle("n-done", notify.done, |p, on| p.notify.done = on)))
+            .child(row(t("set.notif_error"), toggle("n-error", notify.error, |p, on| p.notify.error = on)))
+            .child(
+                h_flex()
+                    .flex_wrap()
+                    .justify_between()
+                    .gap_4()
+                    .child(div().text_size(rems(0.75)).text_color(tk.text_faint).child(t("set.notif_hint")))
+                    .child(framed_button("test-note", cx).label(t("set.notif_test")).on_click(|_, window, cx| {
+                        struct Test;
+                        let note = Notification::new().id::<Test>().title("Hermes Light");
+                        let note = note.message(t("os.done")).system();
+                        // Windows refuses it while the app still holds the last one, closed by the user.
+                        window.remove_notification::<Test>(cx);
+                        window.push_notification(note, cx);
+                    })),
+            )
+    }
 
-        let machines = self
-            .section(t("set.connections"), &tk)
+    fn render_machines(&self, tk: &Tokens, cx: &mut Context<Self>) -> Div {
+        v_flex()
+            .gap_0p5()
             .children(self.connections.clone().into_iter().enumerate().map(|(ix, connection)| {
                 let current = connection.id == self.current;
                 let open = connection.id.clone();
@@ -266,40 +289,61 @@ impl Render for Settings {
             }))
             .child(
                 h_flex().pt_1().child(
-                    quiet_button("add-machine", cx)
-                        .outline()
+                    framed_button("add-machine", cx)
                         .label(t("set.add_machine"))
                         .on_click(cx.listener(|this, _, window, cx| (this.switch.clone())(None, window, cx))),
                 ),
-            );
+            )
+    }
 
+    fn render_about(&self, tk: &Tokens, cx: &mut Context<Self>) -> Div {
         let version = match &self.server.read(cx).state {
             ConnState::Online { version } => Some(ta("set.server_version", version)),
             _ => None,
         };
-        let about = self
-            .section(t("set.about"), &tk)
-            .child(self.row(
+        v_flex()
+            .gap_0p5()
+            .child(row(
                 "Hermes Light Native",
                 div().text_color(tk.text_soft2).child(ta("set.version", env!("CARGO_PKG_VERSION"))),
             ))
             .children(version.map(|v| div().text_size(rems(0.78)).text_color(tk.text_soft2).child(v)))
             .child(div().py_1().text_size(rems(0.72)).text_color(tk.text_faint).child(t("set.licences")))
-            .child(h_flex().child(quiet_button("logs", cx).outline().label(t("set.log")).on_click(|_, _, cx| {
+            .child(h_flex().child(framed_button("logs", cx).label(t("set.log")).on_click(|_, _, cx| {
                 // Not `reveal_path` for the file: Explorer opens nothing when it does not exist.
                 cx.open_with_system(&log_file::folder(&Env::get(cx).dir));
-            })));
+            })))
+    }
+}
 
-        v_flex()
-            .id("settings")
-            .max_h(rems(36.))
-            .overflow_y_scroll()
-            .gap_5()
-            .pr_2()
+impl Render for Settings {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tk = Tokens::get(cx);
+        let narrow = is_narrow(window);
+        let page = match self.page {
+            Page::Appearance => self.appearance.clone().into_any_element(),
+            Page::Notifications => self.render_notifications(&tk, cx).into_any_element(),
+            Page::Machines => self.render_machines(&tk, cx).into_any_element(),
+            Page::About => self.render_about(&tk, cx).into_any_element(),
+        };
+        // The same height for every page, as far as the window has it.
+        let height = rems(36.).to_pixels(window.rem_size()).min(window.viewport_size().height - px(140.));
+        div()
+            .flex()
+            .gap_4()
+            .h(height)
+            .when(narrow, |d| d.flex_col().gap_2())
             .text_color(tk.text)
-            .child(appearance)
-            .child(notifications)
-            .child(machines)
-            .child(about)
+            .child(self.render_pages(narrow, &tk, cx))
+            .child(
+                div()
+                    .id(("settings", self.page as usize))
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .pr_2()
+                    .child(page),
+            )
     }
 }
