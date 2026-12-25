@@ -107,7 +107,7 @@ fn builder(endpoint: &Endpoint) -> Result<reqwest::ClientBuilder> {
     deprecated,
     reason = "the successor of ring needs a C toolchain and would be a second crypto library in the app"
 )]
-fn system_tls() -> Result<rustls::ClientConfig> {
+pub(crate) fn system_tls() -> Result<rustls::ClientConfig> {
     let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     let failed = |e: rustls::Error| Error::Tls(e.to_string());
     let verifier = rustls_platform_verifier::Verifier::new(provider.clone()).map_err(failed)?;
@@ -139,8 +139,12 @@ pub(crate) async fn send(request: RequestBuilder) -> Result<Response> {
 
 /// The status and the JSON body; `null` when the body is not JSON.
 pub(crate) async fn read(response: Response) -> Result<(StatusCode, Value)> {
+    read_within(response, usize::MAX).await
+}
+
+async fn read_within(response: Response, limit: usize) -> Result<(StatusCode, Value)> {
     let status = response.status();
-    let bytes = response.bytes().await.map_err(transport)?;
+    let bytes = bytes(response, limit).await?;
     match serde_json::from_slice(&bytes) {
         Ok(body) => Ok((status, body)),
         Err(_) if status.is_success() && !bytes.is_empty() => Err(Error::Protocol("the answer is not JSON".into())),
@@ -148,9 +152,26 @@ pub(crate) async fn read(response: Response) -> Result<(StatusCode, Value)> {
     }
 }
 
+/// The body, which can say anything about its own length. Fails when it is longer than `limit`.
+pub(crate) async fn bytes(mut response: Response, limit: usize) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(transport)? {
+        if bytes.len() + chunk.len() > limit {
+            return Err(Error::Protocol("it is too large".into()));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 /// The JSON body of a successful answer.
 pub(crate) async fn json(response: Response) -> Result<Value> {
-    let (status, body) = read(response).await?;
+    json_within(response, usize::MAX).await
+}
+
+/// [`json`] for an answer that others than the server have a hand in.
+pub(crate) async fn json_within(response: Response, limit: usize) -> Result<Value> {
+    let (status, body) = read_within(response, limit).await?;
     if status.is_success() { Ok(body) } else { Err(Error::http(status.as_u16(), &body)) }
 }
 
@@ -190,5 +211,23 @@ fn tls_error<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a rus
     match error.downcast_ref::<std::io::Error>() {
         Some(io) => tls_error(io.get_ref()?),
         None => error.downcast_ref(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_tungstenite::tungstenite::http;
+
+    #[tokio::test]
+    async fn an_answer_can_be_too_long() {
+        let answer = |status: u16| {
+            let body = format!("[{}]", vec!["1"; 500].join(","));
+            Response::from(http::Response::builder().status(status).body(body).unwrap())
+        };
+        assert_eq!(json_within(answer(200), 1001).await.unwrap().as_array().unwrap().len(), 500);
+        assert!(matches!(json_within(answer(200), 1000).await, Err(Error::Protocol(_))));
+        assert!(json_within(answer(500), 1000).await.is_err());
+        assert!(json(answer(200)).await.is_ok());
     }
 }

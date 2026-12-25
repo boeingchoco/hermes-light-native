@@ -24,6 +24,8 @@ jobs:
         with:
           path: ~/tools
           key: tools-${{ hashFiles('packaging/get-tools.sh') }}
+      - name: QuickJS bindings
+        run: sudo apt-get update && sudo apt-get install -y libclang-18-dev
       - name: Build
         run: |
           eval "$(packaging/get-tools.sh ~/tools)"

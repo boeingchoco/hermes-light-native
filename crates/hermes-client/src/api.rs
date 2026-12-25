@@ -814,6 +814,20 @@ impl Client {
         self.call("config.set", params).await
     }
 
+    /// The font that the user chose for a profile: a name or a CSS list, empty for the one of the app.
+    pub async fn font(&self, profile: &str) -> Result<String> {
+        // `config.get` does not know it.
+        let config = self.get(&format!("/api/config?include_defaults=false&profile={}", encode(profile))).await?;
+        Ok(config["desktop"]["font_family"].as_str().unwrap_or_default().trim().to_owned())
+    }
+
+    pub async fn set_font(&self, profile: &str, font: &str) -> Result<()> {
+        // The server merges this into its file. Nothing else in there changes.
+        let body = json!({"config": {"desktop": {"font_family": font}}});
+        self.rest(Method::PUT, &format!("/api/config?profile={}", encode(profile)), Some(body), USUAL).await?;
+        Ok(())
+    }
+
     pub async fn slash_catalog(&self, profile: &str) -> Result<Vec<SlashCommand>> {
         Ok(slash_catalog(&self.call("commands.catalog", json!({"profile": profile})).await?))
     }

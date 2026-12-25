@@ -41,6 +41,8 @@ pub enum ConnState {
 #[derive(Clone, Debug)]
 pub enum ClientEvent {
     State(ConnState),
+    /// The first words of the gateway on each new connection. They name the skins of its profiles.
+    Ready(Value),
     /// Ordered, gap-free, duplicate-free events of an open chat (the `params` of the wire event).
     Session {
         key: SessionKey,
@@ -126,9 +128,9 @@ impl Shared {
 pub struct Client(pub(crate) Arc<Inner>);
 
 pub(crate) struct Inner {
-    rt: Handle,
+    pub(crate) rt: Handle,
     commands: mpsc::UnboundedSender<Command>,
-    keeper: Result<Arc<Keeper>>,
+    pub(crate) keeper: Result<Arc<Keeper>>,
     pub shared: Arc<Shared>,
     /// The last sidebar query and the `ETag` of its answer.
     pub sidebar: Mutex<Option<(String, String)>>,
@@ -317,6 +319,12 @@ impl Client {
 
     pub(crate) async fn rest(&self, method: Method, path: &str, body: Option<Value>, limit: Duration) -> Result<Value> {
         self.fetch(Request { body, limit, ..Request::new(method, path) }, http::json).await
+    }
+
+    /// A GET whose answer may have only so many bytes.
+    pub(crate) async fn get_within(&self, path: &str, bytes: usize, limit: Duration) -> Result<Value> {
+        let request = Request { limit, ..Request::new(Method::GET, path) };
+        self.fetch(request, move |response| http::json_within(response, bytes)).await
     }
 
     /// A GET with an `If-None-Match`; `None` when the server says that nothing changed.

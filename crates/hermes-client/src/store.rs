@@ -457,20 +457,52 @@ fn hermes_roots(appdata: &Path) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     #[cfg(windows)]
     {
-        let variable = |name: &str| std::env::var(name).ok();
-        // Explorer hands a variable that was set after the logon only to programs it starts later.
-        let registry = || windows_registry::CURRENT_USER.open("Environment").ok()?.get_string("HERMES_HOME").ok();
-        let home = variable("HERMES_HOME").or_else(|| Some(expand(&registry()?, variable)));
-        if let Some(home) = home.filter(|home| !home.trim().is_empty()) {
-            let home = PathBuf::from(home);
-            let profiles = home.parent().filter(|parent| parent.ends_with("profiles")).and_then(Path::parent);
-            return vec![profiles.map(Path::to_path_buf).unwrap_or(home)];
+        if let Some(home) = chosen_home() {
+            return vec![home];
         }
         roots.extend(std::env::var_os("LOCALAPPDATA").map(|local| PathBuf::from(local).join("hermes")));
         roots.extend(std::env::var_os("USERPROFILE").map(|user| PathBuf::from(user).join(".hermes")));
     }
     roots.extend(appdata.parent().map(|data| data.join("Local").join("hermes")));
     roots
+}
+
+/// The one data folder that the full desktop app uses, by the rules of its `data-paths.mjs`. Its plugins are in there.
+pub fn desktop_home() -> Option<PathBuf> {
+    if let Some(home) = chosen_home() {
+        return Some(home);
+    }
+    let user = std::env::home_dir()?;
+    let local = std::env::var_os("LOCALAPPDATA").filter(|_| cfg!(windows)).map(PathBuf::from);
+    Some(default_home(&user, cfg!(windows).then(|| local.unwrap_or_else(|| user.join("AppData").join("Local")))))
+}
+
+/// `local` is `%LOCALAPPDATA%`, on Windows only. Old installations there still have `.hermes`.
+fn default_home(user: &Path, local: Option<PathBuf>) -> PathBuf {
+    let old = user.join(".hermes");
+    match local.map(|local| local.join("hermes")) {
+        Some(home) if home.is_dir() || !old.is_dir() => home,
+        _ => old,
+    }
+}
+
+/// `HERMES_HOME`, when the user has set it.
+fn chosen_home() -> Option<PathBuf> {
+    let home = std::env::var("HERMES_HOME").ok();
+    #[cfg(windows)]
+    let home = home.or_else(|| {
+        // Explorer hands a variable that was set after the logon only to programs it starts later.
+        let text = windows_registry::CURRENT_USER.open("Environment").ok()?.get_string("HERMES_HOME").ok()?;
+        Some(expand(&text, |name| std::env::var(name).ok()))
+    });
+    home.filter(|home| !home.trim().is_empty()).map(|home| root_of(PathBuf::from(home)))
+}
+
+/// `HERMES_HOME` can point to a profile. What all of them share lies above.
+fn root_of(home: PathBuf) -> PathBuf {
+    let profiles =
+        home.parent().filter(|dir| dir.file_name().is_some_and(|name| name.eq_ignore_ascii_case("profiles")));
+    profiles.and_then(Path::parent).map(Path::to_path_buf).unwrap_or(home)
 }
 
 /// Fills in the `%NAME%` parts of a registry text. Names that `get` does not know stay as they are.
@@ -772,6 +804,27 @@ mod tests {
         fs::create_dir_all(folder.0.join("Local/hermes")).unwrap();
         let roots = [folder.0.join("Local/hermes"), folder.0.join(".hermes")];
         assert_eq!(import_from(&roots, &folder.0.join("Roaming"))[0].label, "home.example");
+    }
+
+    #[test]
+    fn the_folder_of_the_full_app_is_found_like_the_app_does_it() {
+        for (home, root) in [
+            ("/data/hermes", "/data/hermes"),
+            ("/data/hermes/profiles/work", "/data/hermes"),
+            ("/data/hermes/Profiles/work/", "/data/hermes"),
+            ("/data/hermes/profiles", "/data/hermes/profiles"),
+            ("profiles", "profiles"),
+        ] {
+            assert_eq!(root_of(home.into()), Path::new(root), "{home}");
+        }
+        let folder = Folder::new();
+        let (user, local) = (folder.0.join("user"), folder.0.join("local"));
+        assert_eq!(default_home(&user, None), user.join(".hermes"));
+        assert_eq!(default_home(&user, Some(local.clone())), local.join("hermes"), "a new installation on Windows");
+        fs::create_dir_all(user.join(".hermes")).unwrap();
+        assert_eq!(default_home(&user, Some(local.clone())), user.join(".hermes"), "an old one");
+        fs::create_dir_all(local.join("hermes")).unwrap();
+        assert_eq!(default_home(&user, Some(local.clone())), local.join("hermes"));
     }
 
     #[test]
