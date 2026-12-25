@@ -3,6 +3,7 @@
 use crate::actions::*;
 use crate::chat::{Chat, ChatEvent, Unsent};
 use crate::i18n::{t, ta, tab};
+use crate::plugins::{PluginPage, PluginStore};
 use crate::prefs::{Env, Notify, Prefs};
 use crate::server::Server;
 use crate::settings::{self, Settings};
@@ -48,6 +49,9 @@ pub struct Workspace {
     /// What this view hears of its `chats`.
     heard: HashMap<EntityId, Subscription>,
     active: Entity<Chat>,
+    plugins: Entity<PluginStore>,
+    /// Covers the active chat while it is open.
+    page: Option<Entity<PluginPage>>,
     connection: Connection,
     store: Arc<Store>,
     quiet_until: Instant,
@@ -108,6 +112,7 @@ impl Workspace {
         let (client, events) = Client::connect(rt, connection.endpoint.clone(), connection.credential.clone(), renewed);
         let server = cx.new(|_| Server::new(client, connection.id.clone(), connection.label.clone()));
         let sidebar = cx.new(|cx| Sidebar::new(server.clone(), profile.clone(), window, cx));
+        let plugins = cx.new(|_| PluginStore::new(server.clone(), profile.clone()));
         let key = last_chat.map(|id| SessionKey { profile: profile.clone(), id });
         let active = cx.new(|cx| Chat::new(server.clone(), profile, key.clone(), false, window, cx));
         sidebar.update(cx, |sidebar, cx| sidebar.set_active(key, cx));
@@ -133,6 +138,8 @@ impl Workspace {
             heard: HashMap::from([(active.entity_id(), cx.subscribe_in(&active, window, Self::on_chat))]),
             chats: vec![active.clone()],
             active,
+            plugins,
+            page: None,
             connection,
             store,
             quiet_until: Instant::now() + QUIET,
@@ -323,7 +330,7 @@ impl Workspace {
             }
             // The server marks a chat unread after each turn, also one that was watched to its end.
             let ended = events.iter().any(|e| e["type"] == "message.complete" && !e["payload"]["status"].is_null());
-            if ended && chat == self.active && window.is_window_active() {
+            if ended && self.is_open(&chat) && window.is_window_active() {
                 self.mark_read(key, cx);
             }
             chat.update(cx, |chat, cx| chat.on_events(events, window, cx));
@@ -350,7 +357,10 @@ impl Workspace {
                 }
             }
             ClientEvent::CredentialChanged(credential) => self.connection.credential = credential,
-            ClientEvent::Ready(greeting) => theme::on_ready(&self.connection.id, &greeting, cx),
+            ClientEvent::Ready(greeting) => {
+                theme::on_ready(&self.connection.id, &greeting, cx);
+                self.plugins.update(cx, |plugins, cx| plugins.greeted(&greeting, window, cx));
+            }
             ClientEvent::Global(params) if params["type"] == "skin.changed" => {
                 let profile = self.sidebar.read(cx).profile.clone();
                 theme::on_skin(&self.connection.id, &profile, &params["payload"], cx);
@@ -372,6 +382,7 @@ impl Workspace {
         let online = matches!(state, ConnState::Online { .. });
         let sign_in = matches!(state, ConnState::SignInRequired);
         self.server.update(cx, |server, cx| server.set_state(state, cx));
+        self.plugins.update(cx, |plugins, cx| plugins.set_online(online, cx));
         if online {
             for chat in self.chats.clone() {
                 chat.update(cx, |chat, cx| chat.online(window, cx));
@@ -399,6 +410,11 @@ impl Workspace {
         self.chats.iter().find(|c| c.read(cx).key.as_ref() == Some(key)).cloned()
     }
 
+    /// Whether the user sees this chat.
+    fn is_open(&self, chat: &Entity<Chat>) -> bool {
+        self.page.is_none() && *chat == self.active
+    }
+
     fn sync_activity(&self, chat: &Entity<Chat>, cx: &mut Context<Self>) {
         let chat = chat.read(cx);
         let Some(key) = chat.key.clone() else { return };
@@ -411,6 +427,10 @@ impl Workspace {
     }
 
     fn show(&mut self, chat: Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.take().is_some() {
+            self.plugins.update(cx, |plugins, cx| plugins.show(false, cx));
+            self.sidebar.update(cx, |sidebar, _| sidebar.plugins = false);
+        }
         self.chats.retain(|c| *c != chat);
         self.chats.push(chat.clone());
         let before = std::mem::replace(&mut self.active, chat.clone());
@@ -432,6 +452,29 @@ impl Workspace {
         }
         chat.update(cx, |chat, cx| chat.focus(window, cx));
         cx.notify();
+    }
+
+    fn open_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let page = self.page.clone().unwrap_or_else(|| {
+            let plugins = self.plugins.clone();
+            cx.new(|cx| PluginPage::new(plugins, window, cx))
+        });
+        page.update(cx, |page, cx| page.focus(window, cx));
+        self.page = Some(page);
+        self.active.update(cx, |chat, cx| chat.set_visible(false, window, cx));
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.plugins = true;
+            sidebar.set_active(None, cx);
+            cx.notify();
+        });
+        cx.notify();
+    }
+
+    /// Back to the chat behind the page.
+    fn leave_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_some() {
+            self.show(self.active.clone(), window, cx);
+        }
     }
 
     /// Reading a chat clears its mark for every device.
@@ -576,10 +619,10 @@ impl Workspace {
                     let composer = chat.read(cx).composer.clone();
                     composer.update(cx, |composer, cx| composer.restore(draft, Vec::new(), window, cx));
                 }
-                if *chat == self.active {
-                    if !self.is_read_only(chat, cx) {
-                        self.remember(Some(key.clone()), cx);
-                    }
+                if *chat == self.active && !self.is_read_only(chat, cx) {
+                    self.remember(Some(key.clone()), cx);
+                }
+                if self.is_open(chat) {
                     self.sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(key.clone()), cx));
                 }
                 self.sidebar.update(cx, |sidebar, cx| sidebar.reload(true, Duration::from_millis(400), cx));
@@ -587,7 +630,7 @@ impl Workspace {
             ChatEvent::Open(key) => {
                 self.sidebar.update(cx, |sidebar, cx| sidebar.reload(true, Duration::ZERO, cx));
                 // The user may have gone to another chat while the server worked.
-                if *chat == self.active {
+                if self.is_open(chat) {
                     self.open(key.clone(), false, window, cx);
                 }
             }
@@ -624,13 +667,19 @@ impl Workspace {
                 }
             }
             SidebarEvent::Profile(profile) => self.switch_profile(profile.clone(), window, cx),
+            SidebarEvent::Plugins => self.open_plugins(window, cx),
             SidebarEvent::Settings => self.open_settings(window, cx),
         }
     }
 
     fn switch_profile(&mut self, profile: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.use_profile(profile, window, cx) {
+            let on_page = self.page.is_some();
             self.new_chat(window, cx);
+            // The page goes on with the plugins of the other agent.
+            if on_page {
+                self.open_plugins(window, cx);
+            }
         }
     }
 
@@ -646,6 +695,7 @@ impl Workspace {
         });
         theme::go(Some(Place { connection: self.connection.id.clone(), profile: profile.clone() }), cx);
         self.server.update(cx, |server, cx| server.load_profile(&profile, false, cx));
+        self.plugins.update(cx, |plugins, cx| plugins.set_profile(profile.clone(), cx));
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_profile(profile, window, cx));
         true
     }
@@ -687,7 +737,7 @@ impl Workspace {
             _ => return,
         };
         let read_only = self.is_read_only(chat, cx);
-        let (focused, open) = (window.is_window_active(), *chat == self.active);
+        let (focused, open) = (window.is_window_active(), self.is_open(chat));
         let now = Instant::now();
         if !calls(kind, &Env::get(cx).prefs.notify, read_only, focused, open) || now < self.quiet_until {
             return;
@@ -786,7 +836,8 @@ impl Workspace {
 
     fn render_header(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let tk = Tokens::get(cx);
-        let title = self.title(&self.active, cx);
+        let on_page = self.page.is_some();
+        let title = if on_page { t("plug.title").into() } else { self.title(&self.active, cx) };
         let window_title = format!("{title} · Hermes Light");
         // Windows tells the taskbar and screen readers about each call, also with the same title.
         if self.window_title != window_title {
@@ -794,7 +845,7 @@ impl Workspace {
             self.window_title = window_title;
         }
         let open = Env::get(cx).prefs.sidebar_open;
-        let row = self.active.read(cx).key.as_ref().map(|key| {
+        let row = self.active.read(cx).key.as_ref().filter(|_| !on_page).map(|key| {
             self.sidebar.read(cx).find(key).cloned().unwrap_or_else(|| SessionSummary {
                 id: key.id.clone(),
                 profile: key.profile.clone(),
@@ -847,7 +898,7 @@ impl Workspace {
                             )
                         })
                         .child(div().flex_1())
-                        .children(self.render_context(cx)),
+                        .children(self.render_context(cx).filter(|_| !on_page)),
                 ),
         )
     }
@@ -876,11 +927,15 @@ impl Render for Workspace {
             !focus.contains_focused(window, cx) && !window.has_active_dialog(cx)
         };
         if lost(&self.focus, window, cx) {
-            let (focus, active) = (self.focus.clone(), self.active.downgrade());
+            let (focus, active, page) = (self.focus.clone(), self.active.downgrade(), self.page.clone());
             window.defer(cx, move |window, cx| {
                 // A menu that opens with this frame has the focus and is only found once the frame is drawn.
                 if lost(&focus, window, cx) {
-                    let _ = active.update(cx, |chat, cx| chat.focus(window, cx));
+                    if let Some(page) = page {
+                        page.update(cx, |page, cx| page.focus(window, cx));
+                    } else {
+                        let _ = active.update(cx, |chat, cx| chat.focus(window, cx));
+                    }
                 }
             });
         }
@@ -893,12 +948,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NewChat, window, cx| this.new_chat(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| this.toggle_sidebar(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &OpenPlugins, window, cx| this.open_plugins(window, cx)))
             .on_action(cx.listener(|this, _: &NextChat, window, cx| this.step_chat(1, window, cx)))
             .on_action(cx.listener(|this, _: &PreviousChat, window, cx| this.step_chat(-1, window, cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
+                this.leave_page(window, cx);
                 this.active.update(cx, |chat, cx| chat.focus(window, cx));
             }))
             .on_action(cx.listener(|this, _: &PickModel, window, cx| {
+                this.leave_page(window, cx);
                 this.active.update(cx, |chat, cx| chat.toggle_model_menu(window, cx));
             }))
             .on_action(cx.listener(|this, _: &SearchChats, window, cx| {
@@ -926,7 +984,10 @@ impl Render for Workspace {
                             .border_t_1()
                             .border_color(tk.line)
                             .bg(tk.chat)
-                            .child(self.active.clone()),
+                            .map(|d| match &self.page {
+                                Some(page) => d.child(page.clone()),
+                                None => d.child(self.active.clone()),
+                            }),
                     ),
             )
     }

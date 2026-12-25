@@ -1,7 +1,7 @@
 //! Everything of Hermes Light that is not user interface: connecting and signing in to a remote
 //! gateway, its chats and turns, and turning their events into rows.
 //!
-//! [`client::Client`] is the connection, `api` adds the typed calls to it, [`transcript`] is pure.
+//! [`client::Client`] is the connection, `api` and [`plugins`] add the typed calls to it, [`transcript`] is pure.
 #![deny(unsafe_code)]
 
 pub mod api;
@@ -13,6 +13,7 @@ pub mod error;
 mod http;
 pub mod marketplace;
 pub mod model;
+pub mod plugins;
 mod rpc;
 pub mod store;
 pub mod transcript;

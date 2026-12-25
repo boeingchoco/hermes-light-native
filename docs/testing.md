@@ -24,6 +24,9 @@ A single server for trying things by hand:
     tools/test-server/server.sh restart play                        # like a crash
     tools/test-server/server.sh stop play
 
+`live_plugins` makes a git repository with a harmless plugin beside the home of the test server and installs, sets up,
+switches, updates and removes it. It needs a server on the same computer.
+
 Words in a message steer the mock model, for example `LONG`, `SLOW`, `THINK`, `FAIL` or `CALL(tool)[{…}]`; see the top of
 `tools/test-server/mock_llm.py`.
 

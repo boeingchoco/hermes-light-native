@@ -4,10 +4,10 @@
 
 use crate::auth::on;
 use crate::error::{Error, Result};
-use crate::http::{system_tls, transport};
+use crate::http::{bytes, system_tls, transport};
 use crate::zip::Archive;
+use reqwest::RequestBuilder;
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use reqwest::{RequestBuilder, Response};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::runtime::Handle;
@@ -116,18 +116,11 @@ fn client() -> Result<reqwest::Client> {
 }
 
 async fn body(request: RequestBuilder, limit: usize) -> Result<Vec<u8>> {
-    let mut response: Response = request.send().await.map_err(transport)?;
+    let response = request.send().await.map_err(transport)?;
     if !response.status().is_success() {
         return Err(Error::http(response.status().as_u16(), &Value::Null));
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(transport)? {
-        if bytes.len() + chunk.len() > limit {
-            return Err(Error::Protocol("it is too large".into()));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(bytes)
+    bytes(response, limit).await
 }
 
 fn found(answer: &Value) -> Vec<Found> {

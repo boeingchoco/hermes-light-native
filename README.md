@@ -19,6 +19,8 @@ This is a community project. It is not made or supported by Nous Research.
 - Messages while an answer runs: correct it, steer it, or queue for later
 - Files and pictures by picker, drag and drop, or paste
 - Slash commands, model and effort choice, undo, edit, branch, compress
+- Plugins of the agent: switch on and off, set up, update, remove, and install from the catalogue or a git address after
+  a look at what they may do
 - Sign-in by password, browser, or token, and extra headers for a proxy in front of the server
 - Goes on where it was after sleep, a change of network or a restart of the server
 - The themes of the desktop app in light and dark, with another accent if you like, and colour themes from the VS Code
@@ -55,6 +57,7 @@ It installs beside the official desktop app and shares nothing with it.
 
 - Not code-signed, no automatic update, no support for PAC proxy scripts.
 - A theme sets colours only. Fonts that a theme would load from the web and the style sheet of a server skin are ignored.
+- Plugins run on the server. A screen that a plugin has for the official desktop app is not shown here.
 - Notifications come from chats that were opened since the start. The list marks the others when they wait for an answer.
 - Built and tested on Linux and on Windows Server in CI. Input methods, notifications and mixed monitor scaling are
   checked by hand, see [the Windows checklist](docs/windows-checklist.md).

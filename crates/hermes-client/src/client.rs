@@ -271,6 +271,12 @@ impl Client {
         self.fetch(Request { body, limit, ..Request::new(method, path) }, http::json).await
     }
 
+    /// A GET whose answer may have only so many bytes.
+    pub(crate) async fn get_within(&self, path: &str, bytes: usize, limit: Duration) -> Result<Value> {
+        let request = Request { limit, ..Request::new(Method::GET, path) };
+        self.fetch(request, move |response| http::json_within(response, bytes)).await
+    }
+
     /// A GET with an `If-None-Match`; `None` when the server says that nothing changed.
     pub(crate) async fn get_changed(
         &self,

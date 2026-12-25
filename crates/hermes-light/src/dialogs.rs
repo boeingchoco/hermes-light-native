@@ -50,27 +50,42 @@ pub fn confirm(
 ) {
     let (title, text, run) = (title.into(), text.into(), Rc::new(run) as Run);
     window.open_dialog(cx, move |dialog, _, cx| {
-        let tk = Tokens::get(cx);
         let on_ok = run.clone();
         dialog
             .title(ui::heading(title.clone()))
             .w(px(440.))
-            .child(
-                div()
-                    .id("dialog-text")
-                    .max_h(rems(18.))
-                    .overflow_y_scroll()
-                    .text_size(rems(0.875))
-                    .line_height(relative(1.55))
-                    .text_color(tk.text_soft)
-                    .child(text.clone()),
-            )
+            .child(words(text.clone(), cx))
             .on_ok(move |_, window, cx| {
                 on_ok(window, cx);
                 true
             })
             .footer(footer(ok.into(), danger, run.clone(), cx))
     });
+}
+
+/// Says something that needs no answer.
+pub fn tell(title: impl Into<SharedString>, text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    let (title, text) = (title.into(), text.into());
+    window.open_dialog(cx, move |dialog, _, cx| {
+        dialog.title(ui::heading(title.clone())).w(px(440.)).child(words(text.clone(), cx)).footer(
+            h_flex().w_full().justify_end().child(
+                quiet_button("dialog-close", cx)
+                    .label(t("common.close"))
+                    .on_click(|_, window, cx| window.close_dialog(cx)),
+            ),
+        )
+    });
+}
+
+fn words(text: SharedString, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .id("dialog-text")
+        .max_h(rems(18.))
+        .overflow_y_scroll()
+        .text_size(rems(0.875))
+        .line_height(relative(1.55))
+        .text_color(Tokens::get(cx).text_soft)
+        .child(text)
 }
 
 /// Asks for a text. `lines`: a tall box where Enter makes a new line.
