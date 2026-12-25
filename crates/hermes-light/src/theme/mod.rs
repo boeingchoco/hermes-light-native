@@ -409,3 +409,10 @@ fn color_components(t: &Tokens, k: &mut component::ThemeColor) {
     k.scrollbar_thumb = t.fill_strong;
     k.scrollbar_thumb_hover = t.line_field;
 }
+
+/// Every built-in theme in both modes.
+#[cfg(test)]
+pub fn built_in_tokens() -> Vec<(String, Tokens)> {
+    let both = |theme: &Theme| [false, true].map(|dark| (format!("{} {dark}", theme.name), Tokens::of(theme, dark)));
+    registry::BUILT_IN.iter().flat_map(both).collect()
+}

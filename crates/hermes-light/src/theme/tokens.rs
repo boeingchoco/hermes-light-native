@@ -42,6 +42,8 @@ pub struct Tokens {
     pub ok: Hsla,
     pub warn: Hsla,
     pub bad: Hsla,
+    /// The callout "Important".
+    pub magenta: Hsla,
     /// Fill with white on it.
     pub bad_solid: Hsla,
     pub error_fill: Hsla,
@@ -141,6 +143,7 @@ impl Tokens {
             ok: c(0x0f6d4a),
             warn: c(0x8a4b00),
             bad: c(0xa22a20),
+            magenta: c(0x8a1a8f),
             bad_solid: c(0xa22a20),
             error_fill: ca(0xb3264014),
             error_line: ca(0xb4283c66),
@@ -185,6 +188,7 @@ impl Tokens {
             ok: ca(0x00f27a99),
             warn: c(0xf2c230),
             bad: c(0xff7373),
+            magenta: c(0xe58bf5),
             bad_solid: c(0xa22a20),
             error_fill: ca(0xf299a614),
             error_line: ca(0xf0949e66),
@@ -293,6 +297,7 @@ impl Tokens {
             ok: readable(one(0x4fd69b, 0x0f6d4a), &grounds).into(),
             warn: readable(one(0xf2c230, 0x8a4b00), &grounds).into(),
             bad: bad.into(),
+            magenta: readable(one(0xe58bf5, 0x8a1a8f), &grounds).into(),
             bad_solid: c(0xa22a20),
             error_fill: glass(error, error_fill),
             error_line: glass(one(0xf0949e, 0xb4283c), 0.4),

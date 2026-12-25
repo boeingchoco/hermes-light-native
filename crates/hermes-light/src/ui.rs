@@ -18,7 +18,8 @@ gpui_kit::assets::icon_assets!(pub ExtraIcons, [
     FileText, Image, Terminal, Globe, Wrench, Lightbulb, ListTodo, Bot, ShieldAlert, KeyRound, Send, CircleStop,
     WifiOff, LogOut, Server, Zap, Keyboard, MessageCircleQuestionMark, CalendarClock, MessagesSquare, Gauge, Mail,
     X, ArrowUp, Square, Plus, RefreshCw, PanelLeft, Settings2, Ellipsis, Minimize2, ChevronDown, ChevronRight, Check,
-    CircleAlert, CircleCheck, CircleX, Circle, LoaderCircle, Copy, Puzzle, ArrowLeft, AppWindow, ExternalLink, ShieldCheck
+    CircleAlert, CircleCheck, CircleX, Circle, LoaderCircle, Copy, Puzzle, ArrowLeft, AppWindow, ExternalLink, ShieldCheck,
+    MessageSquareWarning, OctagonAlert
 ]);
 
 /// Component icons first, then the ones above.
