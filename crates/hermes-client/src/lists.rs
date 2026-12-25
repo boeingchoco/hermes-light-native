@@ -213,6 +213,7 @@ const METHODS: &[Method] = &[
                         "parent_id",
                         "depth",
                         "delegation_id",
+                        "task_index",
                         "model",
                         "started_at",
                         "status",
@@ -228,9 +229,12 @@ const METHODS: &[Method] = &[
                 out["goal"] = headline(&row["goal"]);
                 out
             };
-            Some(
-                json!({"subagents": rows(&body["subagents"], agent), "delegations": rows(&body["delegations"], failed)}),
-            )
+            let finished = |row: &Value| fields(row, &["delegation_id", "task_index", "status"]);
+            let mut kept = json!({"subagents": rows(&body["subagents"], agent), "delegations": rows(&body["delegations"], failed)});
+            if body["outcomes"].is_array() {
+                kept["outcomes"] = rows(&body["outcomes"], finished); // From v1.1.1 on.
+            }
+            Some(kept)
         },
     },
     Method {
@@ -484,6 +488,15 @@ mod tests {
         let agents = json!({"subagents": [{"subagent_id": "s", "goal": format!("Look\nSECRET{}", "x".repeat(500))}]});
         let agents = keep("subagent.list", agents).unwrap();
         assert_eq!(agents["subagents"][0]["goal"], "Look");
+        assert!(agents.get("outcomes").is_none(), "a gateway before v1.1.1 has none");
+        let ended = json!({"delegation_id": "d", "task_index": 1, "status": "completed", "summary": "SECRET"});
+        let waits = json!({"subagent_id": "s", "task_index": 2, "started_at": null, "status": "queued"});
+        let agents = keep("subagent.list", json!({"subagents": [waits], "outcomes": [ended]})).unwrap();
+        assert_eq!(agents["outcomes"], json!([{"delegation_id": "d", "task_index": 1, "status": "completed"}]));
+        assert_eq!(
+            (&agents["subagents"][0]["task_index"], &agents["subagents"][0]["status"]),
+            (&json!(2), &json!("queued"))
+        );
         let profiles = keep(
             "profiles.list",
             json!({"profiles": [{"name": "work", "path": "/home/SECRET", "ui_meta": {"a": "SECRET"}}]}),

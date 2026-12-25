@@ -401,17 +401,18 @@ impl Client {
         self.control("session.interrupt", key, json!({"hold_queue": hold_queue})).await.map(drop)
     }
 
-    /// Adds a remark to the running turn at its next step.
-    pub async fn steer(&self, key: &SessionKey, text: &str) -> Result<()> {
+    /// Adds a remark to the running turn at its next step. Gives the id its stored row will have, which only a
+    /// gateway from v1.1.1 on names.
+    pub async fn steer(&self, key: &SessionKey, text: &str) -> Result<Option<String>> {
         self.redirected("session.steer", key, text).await
     }
 
-    /// Cuts the running answer short and continues with this remark.
-    pub async fn redirect(&self, key: &SessionKey, text: &str) -> Result<()> {
+    /// Cuts the running answer short and continues with this remark. The answer is that of [`Client::steer`].
+    pub async fn redirect(&self, key: &SessionKey, text: &str) -> Result<Option<String>> {
         self.redirected("session.redirect", key, text).await
     }
 
-    async fn redirected(&self, method: &str, key: &SessionKey, text: &str) -> Result<()> {
+    async fn redirected(&self, method: &str, key: &SessionKey, text: &str) -> Result<Option<String>> {
         let result = self.control(method, key, json!({"text": text})).await?;
         if result["status"] == "rejected" {
             return Err(Error::Rpc {
@@ -421,13 +422,20 @@ impl Client {
                 data: result,
             });
         }
-        Ok(())
+        Ok(result["submission_id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned))
     }
 
     /// A call that must name the turn it means, so it can never hit a later one.
     async fn control(&self, method: &str, key: &SessionKey, mut params: Value) -> Result<Value> {
         params["execution_generation"] = self.0.shared.generation(&key.id).into();
         self.session_call(method, key, params).await
+    }
+
+    /// The subagents of this chat that run or wait, for [`Transcript::list_tasks`].
+    ///
+    /// [`Transcript::list_tasks`]: crate::transcript::Transcript::list_tasks
+    pub async fn subagents(&self, key: &SessionKey) -> Result<Value> {
+        self.session_call("subagent.list", key, json!({})).await
     }
 
     pub async fn cancel_queued(&self, key: &SessionKey, admission_id: &str) -> Result<Receipt> {

@@ -90,6 +90,7 @@ custom_providers: [{name: Mock, base_url: "http://127.0.0.1:$((port + 1))/v1", k
 auxiliary: {title_generation: {enabled: false}}
 approvals: {mode: "$approvals"}
 onboarding: {run: false}
+delegation: {max_concurrent_children: 2, max_tasks_per_call: 6}
 Y
 case $auth in
   token) ;;

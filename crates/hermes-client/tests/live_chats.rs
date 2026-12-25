@@ -2,7 +2,8 @@
 mod live;
 
 use hermes_client::api::{Applied, NewSession, SidebarQuery, SlashResult, Submit, SubmitMode};
-use hermes_client::model::{Prompt, PromptKind, Question, SessionKey};
+use hermes_client::model::{Prompt, PromptKind, Question, RowKind, SessionKey, Tasks, UserRow};
+use hermes_client::transcript::Transcript;
 use hermes_client::{ClientEvent, ConnState, Error, auth};
 use live::{ask, assert_continuous, backend, connect, deltas, test};
 use serde_json::json;
@@ -201,7 +202,9 @@ fn stop_steer_and_queue() {
         let running = events.until(20, started).await["admission_id"].as_str().unwrap().to_owned();
         assert!(client.active_list("default").await.unwrap().contains_key(&key));
         assert_eq!(client.delete(&key).await.unwrap_err().reason(), "session_busy");
-        client.steer(&key, "짧게").await.unwrap();
+        let steered = client.steer(&key, "짧게").await.unwrap();
+        // A gateway from v1.1.1 on names the words. `has_steer` tells them from a prompt by the form of that id.
+        assert!(steered.is_none_or(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())));
 
         let queue = |text: &str| Submit { mode: SubmitMode::Queue, ..Submit::new(text) };
         let waiting = client.submit(&key, queue("둘째")).await.unwrap();
@@ -228,6 +231,102 @@ fn stop_steer_and_queue() {
         assert_eq!(events.turn(&key).await.pop().unwrap()["payload"]["outcome"], "cancelled");
         assert_eq!(events.turn(&key).await.pop().unwrap()["payload"]["outcome"], "completed");
         client.delete(&key).await.unwrap();
+    });
+}
+
+#[test]
+fn words_for_a_turn_and_messages_of_another_device_are_one_row_each() {
+    let Some(backend) = backend(TOKEN) else {
+        return;
+    };
+    test(async |rt| {
+        let users = |transcript: &Transcript| -> Vec<UserRow> {
+            let user = |kind: &RowKind| if let RowKind::User(user) = kind { Some(user.clone()) } else { None };
+            transcript.rows().iter().filter_map(|row| user(&row.kind)).collect()
+        };
+        let (client, mut events) = connect(&rt, backend.endpoint(), backend.credential());
+        let opened = client.create(NewSession::new("default")).await.unwrap();
+        let key = opened.key;
+        let mut here = Transcript::new();
+        here.load(vec![], &opened.snapshot, &opened.replay);
+        let (other, mut others) = connect(&rt, backend.endpoint(), backend.credential());
+        let mut there = Transcript::new();
+        let opened = other.open(&key).await.unwrap();
+        there.load(vec![], &opened.snapshot, &opened.replay);
+
+        let file = client.upload(&key, "메모.txt", "text/plain", "파일 내용".into()).await.unwrap();
+        let submit = Submit { attachments: vec![file], ..Submit::new("SLOW 첫째") };
+        here.local_send(&submit.submission_id, &submit.text, vec![]);
+        client.submit(&key, submit).await.unwrap();
+        loop {
+            let ClientEvent::Session { event, .. } = events.next(20).await else { continue };
+            here.apply(&event);
+            if event["type"] == "message.delta" {
+                break;
+            }
+        }
+        let mark = here.mark("짧게 해 줘");
+        here.local_steer("local", "짧게 해 줘");
+        let stored = client.redirect(&key, "짧게 해 줘").await.unwrap();
+        here.local_steered("local", stored);
+        for event in events.turn(&key).await {
+            here.apply(&event);
+        }
+        for event in others.turn(&key).await {
+            there.apply(&event);
+            // The words of another device come with the stored rows, its message with the start of the turn.
+            let first = users(&there);
+            assert!(first.len() <= 1 && first.iter().all(|user| user.text == "SLOW 첫째"), "{first:?}");
+        }
+        assert_eq!(users(&there).len(), 1);
+
+        let rows = client.messages(&key, None).await.unwrap().rows;
+        for transcript in [&mut here, &mut there] {
+            transcript.reconcile(rows.clone());
+            let shown = users(transcript);
+            let texts: Vec<_> = shown.iter().map(|user| user.text.as_str()).collect();
+            assert_eq!(texts, ["SLOW 첫째", "짧게 해 줘"]);
+            assert_eq!(shown[0].attachments.len(), 1);
+        }
+        assert!(here.has_steer("짧게 해 줘", mark));
+        client.delete(&key).await.unwrap();
+    });
+}
+
+#[test]
+fn the_tasks_of_a_delegation_end() {
+    let Some(backend) = backend(TOKEN) else {
+        return;
+    };
+    test(async |rt| {
+        let (client, mut events) = connect(&rt, backend.endpoint(), backend.credential());
+        let tasks: Vec<_> = (1..=4).map(|n| json!({"goal": format!("{n}번째 친구에게 짧은 인사말을 쓴다")})).collect();
+        let key = ask(&client, &format!("CALL(delegate_task)[{}]", json!({"tasks": tasks}))).await;
+        let mut chat = Transcript::new();
+        let tasks = |chat: &Transcript| {
+            let tool = |kind: &RowKind| if let RowKind::Tool(tool) = kind { chat.tasks(tool) } else { None };
+            chat.rows().iter().find_map(|row| tool(&row.kind))
+        };
+        let all_done = Tasks { all: 4, done: 4, running: 0, waiting: 0 };
+        while tasks(&chat) != Some(all_done) {
+            let ClientEvent::Session { event, .. } = events.next(30).await else { continue };
+            chat.apply(&event);
+            if event["type"] == "tool.complete"
+                && event["payload"]["result"].as_str().unwrap().contains("Too many tasks")
+            {
+                return; // Before v1.1.1 no task waits for another.
+            }
+            if let Some(now) = tasks(&chat) {
+                assert!(now.running <= 2 && now.done + now.running + now.waiting == 4, "{now:?}");
+            }
+        }
+
+        // Opened later, the server tells which ones are not over yet.
+        let rows = client.messages(&key, None).await.unwrap().rows;
+        chat.load(rows, &json!({}), &[]);
+        assert_eq!((tasks(&chat), chat.has_unknown_tasks()), (None, true));
+        chat.list_tasks(&client.subagents(&key).await.unwrap());
+        assert_eq!(tasks(&chat), Some(all_done));
     });
 }
 

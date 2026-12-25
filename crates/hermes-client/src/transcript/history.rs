@@ -1,4 +1,4 @@
-use super::{Note, Transcript, array, field, stored};
+use super::{Note, Transcript, array, field, parse, stored};
 use crate::model::{Change, Delivery, Row, RowId, RowKind};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -110,7 +110,7 @@ impl Transcript {
                 Some("message.start") if done => {
                     let mut start = e.clone();
                     if let Some(payload) = start["payload"].as_object_mut() {
-                        payload.remove("display_text");
+                        payload.retain(|name, _| name != "display_text" && !name.starts_with("user_"));
                     }
                     self.apply(&start);
                     self.turn.adopt(&tools);
@@ -324,10 +324,12 @@ impl Transcript {
         }
         self.keys = folded.keys;
         let mut old_ids = Vec::new();
+        let is_joined = if reconcile { self.joined(&old[prefix..]) } else { HashSet::new() };
         for (i, row) in old.into_iter().enumerate() {
             old_ids.push(row.id);
             if i >= prefix
                 && !claimed.contains(&row.id)
+                && !is_joined.contains(&row.id)
                 && (!reconcile || self.running || matches!(&row.kind,RowKind::User(u) if u.delivery!=Delivery::Sent))
             {
                 rows.push(row);
@@ -338,6 +340,22 @@ impl Transcript {
         self.positions.clear();
         self.index_from(0);
         changes
+    }
+}
+
+impl Transcript {
+    /// The live messages that the server has stored together with an earlier one, in one row that names them all.
+    fn joined(&self, live: &[Row]) -> HashSet<RowId> {
+        let name = |row: &Row| match &row.kind {
+            RowKind::User(user) if user.delivery == Delivery::Sent => user.submission_id.clone(),
+            _ => None,
+        };
+        let live: HashMap<_, _> = live.iter().filter_map(|row| Some((name(row)?, row.id))).collect();
+        if live.is_empty() {
+            return HashSet::new();
+        }
+        let names = |row: &Value| array(&parse(&row["display_metadata"])["submission_ids"]).to_vec();
+        self.raw.iter().flat_map(names).filter_map(|id| live.get(id.as_str()?).copied()).collect()
     }
 }
 

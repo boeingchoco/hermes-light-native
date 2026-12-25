@@ -1,5 +1,5 @@
-//! Words sent into the running turn. The server has no id for them and sends no event with them, so their
-//! stored row can only be told by what it says and by its place.
+//! Words sent into the running turn. The server sends no event with them and tells their id only in its answer
+//! (from v1.1.1 on), so without that answer their stored row can only be told by what it says and by its place.
 
 use super::{Transcript, text};
 use crate::model::{Change, Delivery, Row, RowKind};
@@ -18,6 +18,12 @@ pub struct Mark {
 fn times(body: &str, words: &str) -> usize {
     let (body, words): (Vec<_>, Vec<_>) = (body.lines().collect(), words.lines().collect());
     body.windows(words.len().max(1)).filter(|lines| *lines == words).count()
+}
+
+/// Whether a prompt was stored under this id. Its client made it: a UUID with dashes. The id of words for the
+/// running turn is made by the gateway: 32 hex digits, or none before v1.1.1.
+fn is_prompt(id: &str) -> bool {
+    id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// The words as they are stored, without the space around them.
@@ -39,10 +45,9 @@ impl Transcript {
     pub fn has_steer(&self, words: &str, mark: Mark) -> bool {
         let words = stored(words);
         let found = |row: &Row| match &row.kind {
-            // A prompt has an id. A redirect is stored like one, but without.
-            RowKind::User(u) if u.submission_id.is_none() && self.stored_id(row.id) > Some(mark.after) => {
-                times(&u.text, &words)
-            }
+            // A redirect is stored like a prompt. Only the id tells them apart.
+            RowKind::User(u) if !u.steer && u.submission_id.as_deref().is_some_and(is_prompt) => 0,
+            RowKind::User(u) if self.stored_id(row.id) > Some(mark.after) => times(&u.text, &words),
             _ => 0,
         };
         self.rows.iter().take(self.keys.len()).map(found).sum::<usize>() > mark.same
@@ -55,12 +60,13 @@ impl Transcript {
         self.draw_sending(id, text::user(words, Some(id), vec![], true), at)
     }
 
-    /// The server took them. From now on they are like the words of any other client.
-    pub fn local_steered(&mut self, id: &str) -> Vec<Change> {
+    /// The server took them, under the id `stored` if it names one. From now on they are like the words of any
+    /// other client.
+    pub fn local_steered(&mut self, id: &str, stored: Option<String>) -> Vec<Change> {
         let Some(index) = self.find_user(id) else { return vec![] };
         if let RowKind::User(user) = &mut self.rows[index].kind {
             user.delivery = Delivery::Sent;
-            user.submission_id = None;
+            user.submission_id = stored;
         }
         vec![Change::Update { index }]
     }

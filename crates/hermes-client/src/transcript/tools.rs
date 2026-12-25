@@ -38,6 +38,7 @@ pub(super) fn call(id: &str, name: &str, args: &Value, label: &str) -> ToolRow {
         detail: ToolDetail::None,
         duration_s: None,
         truncated_row: None,
+        tasks: Vec::new(),
     }
 }
 
@@ -49,6 +50,9 @@ pub(super) fn finish(tool: &mut ToolRow, result: &Value, payload: &Value) {
     }
     tool.status = status(&tool.name, &result, payload["is_error"] == true);
     tool.detail = detail(tool, &result, payload);
+    if tool.name == "delegate_task" {
+        tool.tasks = array(&result["subagent_ids"]).iter().filter_map(Value::as_str).map(str::to_owned).collect();
+    }
 }
 
 fn status(name: &str, r: &Value, flagged: bool) -> ToolStatus {

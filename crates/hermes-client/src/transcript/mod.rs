@@ -7,6 +7,7 @@ mod media;
 mod state;
 mod steer;
 mod stored;
+mod tasks;
 mod text;
 mod tools;
 
@@ -40,7 +41,6 @@ pub struct SessionInfo {
     pub execution_generation: u64,
     pub queue_held: bool,
     pub pending: Vec<Value>,
-    pub subagents: HashMap<String, Value>,
 }
 
 /// Something that was on the screen and that the server does not store, such as the reason why it could
@@ -73,6 +73,10 @@ pub struct Transcript {
     prompts: Vec<Prompt>,
     todos: Vec<Todo>,
     todo_revision: u64,
+    /// The subagents of this chat by their ids.
+    tasks: HashMap<String, tasks::Task>,
+    /// The server has listed all that were not over then.
+    tasks_listed: bool,
     epoch: Option<String>,
     seq: u64,
 }

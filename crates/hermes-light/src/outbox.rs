@@ -28,7 +28,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// Goes into the running turn instead of starting one. The server has no id for these.
+    /// Goes into the running turn instead of starting one. The server does not know these by our id.
     pub fn corrects(self) -> bool {
         matches!(self, Mode::Steer | Mode::Redirect)
     }

@@ -613,7 +613,7 @@ fn late_reasoning_and_steer_are_single_rows() {
     s.apply(&e("message.delta", json!({"text":"before"})));
     let changes = s.transcript.local_steer("s", "change");
     s.check(&changes);
-    let changes = s.transcript.local_steered("s");
+    let changes = s.transcript.local_steered("s", None);
     s.check(&changes);
     s.apply(&e("message.interim", json!({"already_streamed":true,"text":"","segment":0})));
     s.apply(&e("message.delta", json!({"text":"after","segment":1,"offset":0})));
@@ -675,9 +675,134 @@ fn a_prompt_with_the_same_words_is_not_a_remark() {
     let mark = s.transcript.mark("계속");
     s.load(vec![row(5, json!({"submission_id": "p"}))], &Value::Null, &[]);
     assert!(!s.transcript.has_steer("계속", mark));
-    // The server stores a redirect like a prompt, but without an id.
-    s.load(vec![row(6, Value::Null)], &Value::Null, &[]);
-    assert!(s.transcript.has_steer("계속", mark));
+    s.load(vec![row(5, json!({"submission_id": "0d9f0f0a-6a53-4a0c-8a5e-0f3f1a6f1c11"}))], &Value::Null, &[]);
+    assert!(!s.transcript.has_steer("계속", mark));
+    // The server stores a redirect like a prompt, but without an id, or from v1.1.1 on with one of its own.
+    for id in [Value::Null, json!({"submission_id": "0d9f0f0a6a534a0c8a5e0f3f1a6f1c11"})] {
+        s.load(vec![row(6, id)], &Value::Null, &[]);
+        assert!(s.transcript.has_steer("계속", mark));
+    }
+}
+
+#[test]
+fn a_remark_that_the_server_names_is_one_row() {
+    let row = |id: i64, text: &str, ids: &[&str]| {
+        let meta = json!({"submission_id": ids[0], "submission_ids": ids});
+        json!({"id": id, "role": "user", "content": text, "display_kind": "steer", "display_metadata": meta})
+    };
+    let words = |s: &Shadow| {
+        let word = |r: &Row| match &r.kind {
+            RowKind::User(u) => u.text.clone(),
+            other => format!("{other:?}"),
+        };
+        s.rows.iter().map(word).collect::<Vec<_>>()
+    };
+    let (one, two) = ("0d9f0f0a6a534a0c8a5e0f3f1a6f1c11", "1d9f0f0a6a534a0c8a5e0f3f1a6f1c22");
+    let mut s = Shadow::default();
+    s.load(vec![], &json!({"running": true}), &[]);
+    for (local, text, id) in [("a", "더 짧게", one), ("b", "한국어로", two)] {
+        let changes = s.transcript.local_steer(local, text);
+        s.check(&changes);
+        let changes = s.transcript.local_steered(local, Some(id.into()));
+        s.check(&changes);
+    }
+    // The turn goes on. The words are stored as they were sent, or in one row.
+    let mut single = Shadow::default();
+    single.load(vec![], &json!({"running": true}), &[]);
+    let changes = single.transcript.local_steer("a", "더  짧게");
+    single.check(&changes);
+    let changes = single.transcript.local_steered("a", Some(one.into()));
+    single.check(&changes);
+    let changes = single.transcript.reconcile(vec![row(5, "더 짧게", &[one])]);
+    single.check(&changes);
+    assert_eq!(words(&single), ["더 짧게"]);
+    let changes = s.transcript.reconcile(vec![row(5, "더 짧게\n한국어로", &[one, two])]);
+    s.check(&changes);
+    assert_eq!(words(&s), ["더 짧게\n한국어로"]);
+}
+
+#[test]
+fn a_message_of_another_client_is_there_when_its_turn_starts() {
+    let start = |more: Value| {
+        let mut p = json!({"turn_id": "t", "user_submission_id": "p"});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        json!({"type": "message.start", "seq": 5, "payload": p})
+    };
+    let user = |s: &Shadow| match &s.rows[..] {
+        [Row { kind: RowKind::User(user), .. }] => user.clone(),
+        other => panic!("{other:?}"),
+    };
+    let refs = json!(["@image:/srv/media/그림 1.png", "@file:`/srv/my file.pdf`"]);
+    let sent = start(json!({"user_text": "이거 봐줘\n둘째 줄", "user_attachment_refs": refs}));
+    let mut s = Shadow::default();
+    s.apply(&sent);
+    let shown = user(&s);
+    assert_eq!((shown.text.as_str(), shown.delivery.clone()), ("이거 봐줘\n둘째 줄", Delivery::Sent));
+    let chips: Vec<_> = shown.attachments.iter().map(|chip| (chip.name.as_str(), chip.image)).collect();
+    assert_eq!(chips, [("그림 1.png", true), ("my file.pdf", false)]);
+
+    // The list of waiting messages came first. It does not have the attachments.
+    let mut s = Shadow::default();
+    s.apply(&e(
+        "session.info",
+        json!({"pending": [{"admission_id": "a", "input_id": "p", "status": "started", "text": "이거 봐줘\n둘째 줄"}]}),
+    ));
+    s.apply(&sent);
+    assert_eq!(user(&s), shown);
+
+    // Our own message, one that is stored already, and one that the server keeps to itself.
+    let mut s = Shadow::default();
+    let changes = s.transcript.local_send("p", "내 말", vec![]);
+    s.check(&changes);
+    s.apply(&start(json!({"user_text": "내 말"})));
+    assert_eq!(user(&s).text, "내 말");
+    let mut s = Shadow::default();
+    let stored = json!({"id": 1, "role": "user", "content": "같은 말"});
+    s.load(vec![stored], &json!({"running": true}), &[start(json!({"user_text": "같은 말"}))]);
+    assert_eq!(user(&s).text, "같은 말");
+    let mut s = Shadow::default();
+    s.apply(&start(json!({"user_text": "묶음", "user_prompt_deferred": true})));
+    assert!(s.rows.is_empty());
+}
+
+#[test]
+fn the_tasks_of_a_delegation_are_counted_until_all_are_done() {
+    let ids = json!(["one", "two", "three"]);
+    let result = json!({"status": "dispatched", "count": 3, "delegation_id": "d", "subagent_ids": ids}).to_string();
+    let tasks = |s: &Shadow| s.transcript.tasks(s.tools()[0]).map(|t| [t.all, t.done, t.running, t.waiting]);
+    let event = |kind: &str, id: &str, more: Value| {
+        let mut p = json!({"subagent_id": id, "delegation_id": "d"});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        e(&format!("subagent.{kind}"), p)
+    };
+    let mut s = Shadow::default();
+    s.apply(&e("message.start", json!({"turn_id": "t"})));
+    s.apply(&e("tool.start", json!({"tool_id": "c", "name": "delegate_task"})));
+    for id in ["one", "two", "three"] {
+        s.apply(&event("spawn_requested", id, json!({"status": "queued"})));
+    }
+    assert_eq!(tasks(&s), None, "the call has not named them yet");
+    s.apply(&event("start", "one", json!({"status": "running"})));
+    s.apply(&event("start", "two", json!({})));
+    s.apply(&e("tool.complete", json!({"tool_id": "c", "name": "delegate_task", "result": result})));
+    assert_eq!(tasks(&s), Some([3, 0, 2, 1]));
+    assert!(!s.transcript.has_unknown_tasks());
+    s.apply(&event("complete", "one", json!({"status": "completed"})));
+    s.apply(&event("progress", "one", json!({})));
+    s.apply(&event("complete", "three", json!({"status": "interrupted"})));
+    assert_eq!(tasks(&s), Some([3, 2, 1, 0]));
+
+    // Opened again: only the server knows. A task that it does not list any more is done.
+    let call = json!({"id": 1, "role": "assistant", "tool_calls": [{"id": "c", "function": {"name": "delegate_task", "arguments": "{}"}}]});
+    let answer = json!({"id": 2, "role": "tool", "tool_call_id": "c", "content": result});
+    s.load(vec![call, answer], &json!({"running": false}), &[]);
+    assert_eq!((tasks(&s), s.transcript.has_unknown_tasks()), (None, true));
+    s.apply(&event("complete", "two", json!({})));
+    s.transcript.list_tasks(&json!({"subagents": [
+        {"subagent_id": "two", "status": "running", "started_at": 5.0},
+        {"subagent_id": "three", "status": "queued", "started_at": null},
+    ]}));
+    assert_eq!((tasks(&s), s.transcript.has_unknown_tasks()), (Some([3, 2, 0, 1]), false));
 }
 
 #[test]
@@ -732,7 +857,7 @@ fn waiting_messages_stay_below_the_turn_that_runs() {
     s.apply(&e("message.delta", json!({"text": "답"})));
     let changes = s.transcript.local_steer("s", "방향");
     s.check(&changes);
-    let changes = s.transcript.local_steered("s");
+    let changes = s.transcript.local_steered("s", None);
     s.check(&changes);
     s.apply(&e("message.interim", json!({"text": "답", "already_streamed": true, "segment": 0})));
     s.apply(&e("message.delta", json!({"text": "이어서", "segment": 1, "offset": 0})));

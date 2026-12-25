@@ -131,6 +131,18 @@ pub struct ToolRow {
     pub duration_s: Option<f64>,
     /// The result was cut by the server; load the full row with this stored id.
     pub truncated_row: Option<i64>,
+    /// The ids of the subagents that a `delegate_task` call left running.
+    pub tasks: Vec<String>,
+}
+
+/// How far the tasks of a `delegate_task` call are.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Tasks {
+    pub all: usize,
+    pub done: usize,
+    pub running: usize,
+    /// These start when others are done.
+    pub waiting: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

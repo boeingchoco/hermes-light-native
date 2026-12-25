@@ -3,7 +3,7 @@
 Read [CONTRIBUTING.md](CONTRIBUTING.md) and [docs/architecture.md](docs/architecture.md) first. In short:
 
 - `crates/hermes-client` has no UI and `crates/hermes-light` has no protocol. Keep it that way.
-- The app must work with an unmodified Hermes gateway v1.1.0. Check what the server really does in its source
+- The app must work with an unmodified Hermes gateway from v1.1.0 on. Check what the server really does in its source
   before you change what the client sends.
 - Never repeat a call that the server cannot recognise as a repeat. `submission_id` and `request_id` exist for that.
 - Never log message texts, addresses with secrets, headers or tokens.

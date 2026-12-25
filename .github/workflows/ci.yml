@@ -46,12 +46,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test -p hermes-client -p hermes-plugin-host --locked
 
-  # The client against an unmodified Hermes gateway with a mock model.
+  # The client against unmodified Hermes gateways with a mock model: the release it is made for and the oldest one.
   live:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    env:
-      HERMES_VERSION: v1.1.0
+    strategy:
+      fail-fast: false
+      matrix:
+        hermes: [v1.1.1, v1.1.0]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,7 +61,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: NousResearch/hermes-agent
-          ref: ${{ env.HERMES_VERSION }}
+          ref: ${{ matrix.hermes }}
           path: hermes-agent
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

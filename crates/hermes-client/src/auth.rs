@@ -297,7 +297,7 @@ impl Flow {
 
     async fn redeem(&self, http: &Http, code: &str) -> Result<Credential> {
         let body = json!({"code": code, "code_verifier": self.verifier});
-        let (status, body) = http.exchange(Method::POST, "/auth/native/token", Some(&body)).await?;
+        let (status, body) = tokens(http, "/auth/native/token", &body).await?;
         if !status.is_success() {
             return Err(Error::http(status.as_u16(), &body));
         }
@@ -379,6 +379,18 @@ pub(crate) fn authorize(request: RequestBuilder, credential: &Credential) -> Req
         },
         Credential::Bearer { access, .. } => request.bearer_auth(access),
     }
+}
+
+/// Asks for tokens. Signing out later needs the id of the login: a gateway from v1.1.1 on names it in a header,
+/// v1.1.0 in the body.
+async fn tokens(http: &Http, path: &str, body: &Value) -> Result<(StatusCode, Value)> {
+    let response = http::send(http::json_body(http.request(Method::POST, path), body)).await?;
+    let login = response.headers().get("X-Hermes-Login-Id").and_then(|id| id.to_str().ok()).map(str::to_owned);
+    let (status, mut body) = http::read(response).await?;
+    if let (Some(login), Some(body)) = (login, body.as_object_mut()) {
+        body.insert("login_id".into(), login.into());
+    }
+    Ok((status, body))
 }
 
 /// Reads a token answer. `old` fills what a refresh leaves out.
@@ -492,7 +504,7 @@ impl Keeper {
         let body = json!({"refresh_token": refresh, "provider": provider});
         let answer = match refresh.as_str() {
             "" => Err(Error::SignInRequired),
-            _ => self.http.exchange(Method::POST, "/auth/native/refresh", Some(&body)).await,
+            _ => tokens(&self.http, "/auth/native/refresh", &body).await,
         };
         let error = match answer {
             Ok((status, body)) if status.is_success() => {
@@ -614,10 +626,15 @@ mod tests {
                 let mut request = vec![0; 65536];
                 let length = tokio::io::AsyncReadExt::read(&mut stream, &mut request).await.unwrap();
                 let request = String::from_utf8_lossy(&request[..length]).into_owned();
-                let (status, body) = answer(request.split(' ').nth(1).unwrap_or_default());
+                let (status, mut body) = answer(request.split(' ').nth(1).unwrap_or_default());
                 seen.lock().push(request);
+                // As a gateway from v1.1.1 on names the login.
+                let login = body.as_object_mut().and_then(|body| body.remove("login header"));
+                let login =
+                    login.map_or_else(String::new, |id| format!("\r\nx-hermes-login-id: {}", id.as_str().unwrap()));
                 let body = body.to_string();
-                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close", body.len());
+                let length = body.len();
+                let head = format!("HTTP/1.1 {status} X\r\nContent-Length: {length}\r\nConnection: close{login}");
                 stream.write_all(format!("{head}\r\n\r\n{body}").as_bytes()).await.unwrap();
             }
         });
@@ -772,6 +789,24 @@ mod tests {
         assert!(
             path.contains("provider=a+b") && path.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A5555%2Fcallback")
         );
+    }
+
+    #[tokio::test]
+    async fn the_login_is_named_in_a_header_or_in_the_body() {
+        let id = |login: &Credential| match login {
+            Credential::Bearer { login_id, .. } => login_id.clone(),
+            _ => panic!(),
+        };
+        for (field, name) in [("login header", "native:new"), ("login_id", "native:old")] {
+            let answer = json!({"access_token": "A2", "refresh_token": "R2", "expires_at": now() + 3600, field: name});
+            let (endpoint, requests) = gateway(move |_| (200, answer.clone())).await;
+            let flow = Flow::new("http://127.0.0.1:5555/callback").unwrap();
+            let login = flow.redeem(&Http::new(&endpoint).unwrap(), "C").await.unwrap();
+            assert_eq!(id(&login).as_deref(), Some(name));
+            let renewed = keeper(&endpoint, login, |_| {}).renew(Some("A2")).await.unwrap();
+            assert_eq!(id(&renewed).as_deref(), Some(name));
+            assert_eq!(paths(&requests), ["/auth/native/token", "/auth/native/refresh"]);
+        }
     }
 
     #[tokio::test]
